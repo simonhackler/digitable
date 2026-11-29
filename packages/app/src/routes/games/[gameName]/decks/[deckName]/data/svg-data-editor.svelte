@@ -26,11 +26,17 @@
 	import { ImageEditor } from './custom-image';
 	import { getDeckSideIndexContext } from '../svg-context.svelte';
 	import { createPresenceRegionAttachment } from '$lib/collaboration/presence-surfaces';
+	import type { RequiredMember } from '$lib/collaboration/required-documents.svelte';
 
 	const {
 		svgTemplateFront,
-		svgTemplateBack
-	}: { svgTemplateFront: SVGSVGElement; svgTemplateBack: SVGSVGElement } = $props();
+		svgTemplateBack,
+		dataMember
+	}: {
+		svgTemplateFront: SVGSVGElement;
+		svgTemplateBack: SVGSVGElement;
+		dataMember: RequiredMember<'component-data', true>;
+	} = $props();
 
 	type SvgSide = {
 		template: SVGSVGElement;
@@ -55,9 +61,6 @@
 		{ template: svgTemplateFront, columnPrefix: '' },
 		{ template: svgTemplateBack, columnPrefix: 'back_' }
 	]);
-	const dataMember = $derived(
-		project.session.member('component-data', `components/${cardName}/data.csv`)
-	);
 
 	const loadedSvgsAndData = $derived(
 		await loadSvgsAndDataForSidesFromDocument(
@@ -65,7 +68,7 @@
 			cardName,
 			project.session,
 			sides,
-			dataMember?.handle.doc(),
+			dataMember.document ?? undefined,
 			false,
 			{ missingDataCsv: 'generate' }
 		)

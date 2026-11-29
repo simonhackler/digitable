@@ -1,5 +1,6 @@
 import { isValidAutomergeUrl, type AutomergeUrl, type UrlHeads } from '@automerge/automerge-repo';
 import type { SvgDocument } from '@svg-table/svgeditor';
+import type { GameMetadata } from './document-schemas';
 
 export const GAME_METADATA_MEMBER_ID = '$metadata';
 
@@ -86,17 +87,13 @@ export type JsonValue =
 	| JsonValue[]
 	| { [key: string]: JsonValue };
 
-export type GameMetadataDocument = {
+export type GameMetadataDocument = Omit<GameMetadata, 'minPlayers' | 'maxPlayers'> & {
 	type: 'game-metadata';
 	schemaVersion: 1;
-	name: string;
 	players: {
 		min: number;
 		max: number;
 	};
-	description: string;
-	tags: string[];
-	digitableVersion?: string;
 	extra: Record<string, JsonValue>;
 };
 
@@ -169,6 +166,9 @@ export type ProjectMemberPathByKind = {
 export type ProjectMemberDocumentFor<K extends ProjectMemberKind> = ProjectMemberDocumentByKind[K];
 export type ProjectMemberPathFor<K extends ProjectMemberKind> = ProjectMemberPathByKind[K];
 export type ProjectInputPath = ProjectMemberPathByKind[ProjectMemberKind];
+export type ProjectMemberKindFor<P extends ProjectInputPath> = {
+	[K in ProjectMemberKind]: P extends ProjectMemberPathByKind[K] ? K : never;
+}[ProjectMemberKind];
 
 export function isProjectDocument(value: unknown): value is ProjectDocument {
 	if (!isObject(value)) return false;

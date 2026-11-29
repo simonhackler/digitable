@@ -4,7 +4,7 @@ import type { PageLoad } from './$types';
 
 export const load = (() => ({
 	projectNeeds: {
-		table: optional(member('table-setup', 'setup/table.svg')),
+		table: optional(member('setup/table.svg')),
 		svgs: collection('component-svg', 'components'),
 		data: collection('component-data', 'components')
 	}

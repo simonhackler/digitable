@@ -21,6 +21,7 @@ import {
 	type ProjectFileSource
 } from './project-files';
 import { applyMarkdown } from './markdown/markdown-codec';
+import { Err, tryAsync } from 'wellcrafted/result';
 
 export type ProjectGraph = {
 	projectHandle: DocHandle<ProjectDocument>;
@@ -31,7 +32,8 @@ export type ProjectGraph = {
 
 export async function createProjectGraph(
 	repo: Repo,
-	sources: ProjectFileSource[]
+	sources: ProjectFileSource[],
+	onInvalid?: (path: string, cause: unknown) => void
 ): Promise<ProjectGraph> {
 	const metadata = sources.find((source) => source.kind === 'game-metadata');
 	const metadataDocument = await metadata?.document();
@@ -51,8 +53,19 @@ export async function createProjectGraph(
 	);
 	const memberHandles = new Map<string, DocHandle<ProjectMemberDocument>>();
 	for (const source of sources) {
+		const parsed = await tryAsync({ try: () => source.document(), catch: (cause) => Err(cause) });
+		if (parsed.error) {
+			if (!onInvalid || source.kind === 'game-metadata') throw parsed.error;
+			// Keep invalid source files on disk. The loader reports them per file and
+			// creates their documents when the user supplies a valid version.
+			onInvalid(source.path, parsed.error);
+			continue;
+		}
 		const id = source.kind === 'game-metadata' ? GAME_METADATA_MEMBER_ID : projectMemberId();
-		const handle = await createProjectMemberHandle(repo, source);
+		const handle = await createProjectMemberHandle(repo, {
+			...source,
+			document: async () => parsed.data!
+		});
 		const componentId = source.componentName ? componentIds.get(source.componentName) : undefined;
 		members[id] = {
 			kind: source.kind,

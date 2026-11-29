@@ -155,8 +155,8 @@ export async function resolveSessionImageReference(
 	const filePath = getProjectFilePath(projectName, img);
 	if (!filePath) return TRANSPARENT_IMAGE;
 	const path = filePath.replace(new RegExp(`^/${projectName}/`), '') as `assets/${string}`;
-	const { image } = await session.require({ image: optional(member('asset', path)) });
-	const document = image?.handle.doc();
+	const { image } = await session.require({ image: optional(member(path)) });
+	const document = image.document;
 	if (!isBinaryFileDocument(document)) return TRANSPARENT_IMAGE;
 	const blob = new Blob([Uint8Array.from(document.content)], { type: imageMimeType(path) });
 	return useDataUrls ? await blobToDataUrl(blob) : URL.createObjectURL(blob);

@@ -1,5 +1,5 @@
 import { updateText } from '@automerge/automerge-repo';
-import { z } from 'zod';
+import { gameMetadataSchema as metadataSchema } from './document-schemas';
 import type { MemberMaterializer } from './materializer';
 import { isGameMetadataDocument, type GameMetadataDocument, type JsonValue } from './model';
 
@@ -11,20 +11,6 @@ const knownKeys = new Set([
 	'tags',
 	'digitableVersion'
 ]);
-
-const metadataSchema = z
-	.object({
-		name: z.string().min(1).max(80),
-		minPlayers: z.number().int().min(1).max(20),
-		maxPlayers: z.number().int().min(1).max(20),
-		description: z.string().max(500),
-		tags: z.array(z.string()).optional().default([]),
-		digitableVersion: z.string().optional()
-	})
-	.refine((metadata) => metadata.minPlayers <= metadata.maxPlayers, {
-		message: 'minPlayers must be less than or equal to maxPlayers',
-		path: ['maxPlayers']
-	});
 
 export const gameMetadataMaterializer: MemberMaterializer<GameMetadataDocument> = {
 	kind: 'game-metadata',

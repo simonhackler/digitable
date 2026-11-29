@@ -17,15 +17,7 @@
   postgresPort = config.processes.postgres.ports.main.value;
   databaseUrl = "postgres://${dbUser}:${dbPass}@127.0.0.1:${toString postgresPort}/${dbName}";
   garageS3Port = config.processes.garage.ports.s3.value;
-  worktreePath = let
-    devenvRoot = builtins.getEnv "DEVENV_ROOT";
-    pwd = builtins.getEnv "PWD";
-  in
-    if devenvRoot != ""
-    then devenvRoot
-    else if pwd != ""
-    then pwd
-    else toString ./.;
+  worktreePath = config.devenv.root;
   worktreeId = builtins.substring 0 8 (builtins.hashString "sha256" worktreePath);
   gitDir =
     if builtins.pathExists "${worktreePath}/.git/HEAD"

@@ -1,6 +1,8 @@
 export * from './component-data';
 export * from './checkpoint-title';
 export * from './document-state.svelte';
+export * from './document-schemas';
+export type { DocumentError, RequiredMember } from './required-documents.svelte';
 export * from './filesystem';
 export * from './game-metadata';
 export * from './materializer';

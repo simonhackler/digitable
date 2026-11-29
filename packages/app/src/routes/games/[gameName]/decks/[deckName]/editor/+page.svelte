@@ -3,14 +3,12 @@
 	import { page } from '$app/state';
 	import {
 		createEditorController,
-		createSvgDocumentBinding,
 		ReferenceEditor,
 		ReferenceEditorToolbar,
 		type ChangeEvent,
 		type RemoteSvgInteraction,
 		type SvgClaim,
 		type SvgDocument,
-		type SvgDocumentBinding,
 		type SvgInteractionEvent
 	} from '@svg-table/svgeditor';
 	import { hasHeads } from '@automerge/automerge';
@@ -27,7 +25,7 @@
 	import { createEmptySvg } from '$lib/utils/svg-helpers.js';
 	import { isEmbeddedImageReference, resolveSessionImageReference } from '../../../data-loader';
 	import ImageSelector from '../../../image-selector.svelte';
-	import { getDeckSideIndexContext, getToLoadSvgsContext } from '../svg-context.svelte';
+	import { getDeckSideIndexContext } from '../svg-context.svelte';
 	import GameTopBar from '../../../../game-top-bar.svelte';
 	import { Separator } from '$lib/components/ui/separator';
 	import { createPresenceRegionAttachment } from '$lib/collaboration/presence-surfaces';
@@ -141,24 +139,15 @@
 	const containsHeads = (handle: DocHandle<SvgDocument>, heads: UrlHeads) =>
 		hasHeads(handle.fullDoc(), decodeHeads(heads));
 
-	const loadSvgTemplates = getToLoadSvgsContext();
-	const svgs = $derived(await loadSvgTemplates());
-
-	let frontBinding = $state.raw<SvgDocumentBinding | null>(null);
-	let backBinding = $state.raw<SvgDocumentBinding | null>(null);
-	let frontOverride = $state<string | null>(null);
-	let backOverride = $state<string | null>(null);
+	const frontBinding = $derived(documents.front);
+	const backBinding = $derived(documents.back);
 	let interactionSide = $state<Side | null>(null);
 	let interactionSvg = $state<string | null>(null);
 	const front = $derived(
-		interactionSide === 'front' && interactionSvg !== null
-			? interactionSvg
-			: (frontBinding?.current ?? frontOverride ?? svgs.frontText)
+		interactionSide === 'front' && interactionSvg !== null ? interactionSvg : frontBinding.svg
 	);
 	const back = $derived(
-		interactionSide === 'back' && interactionSvg !== null
-			? interactionSvg
-			: (backBinding?.current ?? backOverride ?? svgs.backText)
+		interactionSide === 'back' && interactionSvg !== null ? interactionSvg : backBinding.svg
 	);
 	const frontMeta = $derived(getSvgMeta(front));
 	const backMeta = $derived(getSvgMeta(back));
@@ -182,21 +171,6 @@
 	let activeInteractionBaseHeads: UrlHeads | null = null;
 	let pendingCommitHeads: UrlHeads | null = null;
 	const editorController = createEditorController();
-
-	$effect(() => {
-		const frontHandle = documents.front?.handle;
-		const backHandle = documents.back?.handle;
-		const nextFrontBinding = frontHandle ? createSvgDocumentBinding(frontHandle) : null;
-		const nextBackBinding = backHandle ? createSvgDocumentBinding(backHandle) : null;
-		frontBinding = nextFrontBinding;
-		backBinding = nextBackBinding;
-		frontOverride = null;
-		backOverride = null;
-		return () => {
-			nextFrontBinding?.destroy();
-			nextBackBinding?.destroy();
-		};
-	});
 
 	$effect(() => {
 		const currentSide = side;
@@ -280,29 +254,7 @@
 			console.error(`Upload failed for ${nextSide}.svg`, written.error);
 			return;
 		}
-		const currentBinding = nextSide === 'front' ? frontBinding : backBinding;
-		if (!currentBinding) {
-			const handle = project.session.member(
-				'component-svg',
-				`components/${deck}/${nextSide}.svg`
-			)?.handle;
-			if (handle) {
-				const binding = createSvgDocumentBinding(handle);
-				if (nextSide === 'front') frontBinding = binding;
-				if (nextSide === 'back') backBinding = binding;
-			}
-		}
-		if (updateState) setSvgSide(nextSide, nextValue);
-	};
-
-	const setSvgSide = (nextSide: Side, value: string) => {
-		if (nextSide === 'front') {
-			frontOverride = value;
-		}
-		if (nextSide === 'back') {
-			backOverride = value;
-		}
-		deckSideIndex.setSideIndex(sideIndexForSide(nextSide));
+		if (updateState) deckSideIndex.setSideIndex(sideIndexForSide(nextSide));
 	};
 
 	const getImageHref = (image: SVGImageElement) =>
@@ -489,8 +441,8 @@
 		if (!value) return;
 		const normalizedValue = normalizeEditorSvg(value, activeMeta);
 		const binding = side === 'front' ? frontBinding : backBinding;
-		if (binding) {
-			pendingCommitHeads = binding.change(
+		if (binding.document) {
+			pendingCommitHeads = binding.changeSvg(
 				normalizedValue,
 				activeInteractionBaseHeads ?? binding.heads
 			);

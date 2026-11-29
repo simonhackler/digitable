@@ -96,7 +96,7 @@ test('names member edits from exact checkpoint documents', async ({ page }) => {
 			'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect id="back" width="100" height="100"/></svg>\n',
 		'components/cards/data.csv': 'name,count\nCard,1\n',
 		'setup/table.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"></svg>\n',
-		'feedback/playtests.json': '[]\n',
+		'feedback/playtests.json': '{"version":1,"playtests":[]}\n',
 		'feedback/session-one.md': '# Session one\n',
 		'assets/token.png': 'initial token'
 	});
@@ -126,7 +126,21 @@ test('names member edits from exact checkpoint documents', async ({ page }) => {
 	);
 	await expectCheckpoint(page, 'Edited table setup');
 
-	await writeOpfsText(page, `/${project}/feedback/playtests.json`, '[{"id":"one"}]\n');
+	await writeOpfsText(
+		page,
+		`/${project}/feedback/playtests.json`,
+		JSON.stringify({
+			version: 1,
+			playtests: [
+				{
+					name: 'Session one',
+					playtestId: 'one',
+					createdAt: '2026-01-01T00:00:00Z',
+					importedFeedbackIds: []
+				}
+			]
+		})
+	);
 	await expectCheckpoint(page, 'Updated playtests');
 
 	await writeOpfsText(page, `/${project}/feedback/session-one.md`, '# Edited session\n');

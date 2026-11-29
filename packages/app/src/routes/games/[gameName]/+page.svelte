@@ -1,6 +1,5 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
-	import { createDocumentState } from '$lib/collaboration';
+	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -25,13 +24,12 @@
 	let { data }: import('./$types').PageProps = $props();
 	// The project boundary remounts this page when its route or checkpoint changes.
 	const documents = await project.session.require(untrack(() => data.projectNeeds));
-	const document = createDocumentState(documents.metadata.handle);
-	onDestroy(document.destroy);
+	const document = documents.metadata;
 	const readOnly = project.session.readOnly;
-	const initial = document.current;
+	const initial = document.document;
 	assert(initial, 'Game metadata document is unavailable');
 
-	const metadata = $derived(document.current);
+	const metadata = $derived(document.document);
 	let errors = $state<Partial<Record<keyof CreateGameForm, string>>>({});
 	let saveError = $state<string | null>(null);
 	let successMessage = $state('');
@@ -39,9 +37,6 @@
 	const isCreateMode = $derived(page.url.searchParams.has('gameName'));
 	const saveStatus = $derived(
 		projectState.reconciliation.state === 'syncing' ? 'Saving locally' : 'Saved locally'
-	);
-	const reconciliationError = $derived(
-		projectState.reconciliation.state === 'error' ? projectState.reconciliation.message : null
 	);
 
 	function changeText(field: 'name' | 'description', value: string) {
@@ -58,7 +53,7 @@
 	}
 
 	function changePlayers(field: 'minPlayers' | 'maxPlayers', value: number) {
-		const current = document.current;
+		const current = document.document;
 		if (!current) return;
 		const minPlayers = field === 'minPlayers' ? value : current.players.min;
 		const maxPlayers = field === 'maxPlayers' ? value : current.players.max;
@@ -85,7 +80,7 @@
 	async function saveGame(event: SubmitEvent) {
 		event.preventDefault();
 		if (Object.values(errors).some(Boolean)) return;
-		const current = document.current;
+		const current = document.document;
 		if (!current) return;
 		const parsed = createGameSchema.safeParse({
 			name: current.name,
@@ -148,7 +143,7 @@
 </svelte:head>
 
 <div class="flex min-h-svh flex-col">
-	<GameTopBar status={saveStatus} statusError={saveError ?? reconciliationError} />
+	<GameTopBar status={saveStatus} statusError={saveError} />
 	<div class="mx-auto w-full max-w-4xl p-6">
 		<Card.Root>
 			<Card.Header>

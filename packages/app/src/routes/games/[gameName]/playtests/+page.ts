@@ -3,6 +3,6 @@ import type { PageLoad } from './$types';
 
 export const load = (() => ({
 	projectNeeds: {
-		registry: optional(member('feedback-registry', 'feedback/playtests.json'))
+		registry: optional(member('feedback/playtests.json'))
 	}
 })) satisfies PageLoad;

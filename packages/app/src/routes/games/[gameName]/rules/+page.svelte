@@ -17,17 +17,7 @@
 	let view = $state<EditorView>();
 	let editorState = $state<EditorState>();
 	const rulesStatus = $derived(
-		projectState.reconciliation.state === 'syncing'
-			? 'Saving'
-			: projectState.reconciliation.state === 'error' &&
-				  projectState.reconciliation.path === 'rules.md'
-				? 'Save failed'
-				: 'Saved'
-	);
-	const rulesError = $derived(
-		projectState.reconciliation.state === 'error' && projectState.reconciliation.path === 'rules.md'
-			? projectState.reconciliation.message
-			: null
+		projectState.reconciliation.state === 'syncing' ? 'Saving' : 'Saved'
 	);
 </script>
 
@@ -36,7 +26,7 @@
 </svelte:head>
 
 <div class="bg-background flex h-full min-h-screen flex-col">
-	<GameTopBar title="Rules" status={rulesStatus} statusError={rulesError}>
+	<GameTopBar title="Rules" status={rulesStatus}>
 		<MarkdownToolbar {view} state={editorState} readonly={project.session.readOnly} />
 	</GameTopBar>
 

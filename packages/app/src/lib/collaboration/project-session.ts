@@ -1,6 +1,11 @@
 import type { FsChanges, FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { createProjectLoader } from './project-loader';
 import type { ProjectDependencies, RequiredDocuments } from './dependencies';
+import {
+	createRequiredDocuments,
+	type RequiredDocumentRegistry,
+	type DocumentError
+} from './required-documents.svelte';
 import { includesFsPath, pollDirectory } from '$lib/components/file-browser/adapters/watch';
 import {
 	Repo,
@@ -148,6 +153,8 @@ export type ProjectSession = {
 	readOnly: boolean;
 	canEditStructure: boolean;
 	require<D extends ProjectDependencies>(dependencies: D): Promise<RequiredDocuments<D>>;
+	documents: RequiredDocumentRegistry;
+	restoreFile(error: DocumentError): Promise<Result<void, CollaborationError>>;
 	releasePage(): void;
 	components(): ReadonlyArray<{ id: string; name: string }>;
 	member<K extends ProjectMemberKind>(
@@ -371,6 +378,9 @@ export async function openProjectSession(
 					options.initial,
 					(graph) => {
 						imported = graph;
+					},
+					(path) => {
+						pendingPaths.add(path);
 					}
 				)
 			);
@@ -509,6 +519,34 @@ export async function openProjectSession(
 				});
 				return checkpointPromise;
 			}
+			const documents = createRequiredDocuments({
+				find: (path) => {
+					const kind = classifyProjectFile(path)?.kind;
+					return kind ? graphMember(graph, kind, path as ProjectInputPath) : undefined;
+				},
+				members: () =>
+					Object.values(graph.projectHandle.doc()!.members).flatMap((member) => {
+						const ref = graphMember(graph, member.kind, member.path as ProjectInputPath);
+						return ref ? [ref] : [];
+					}),
+				readOnly: false
+			});
+			async function reportFile(path: string, cause?: unknown) {
+				if (!cause) {
+					documents.report(path, null);
+					return;
+				}
+				const snapshot = await tryAsync({
+					try: () => snapshotFile(project, path),
+					catch: (cause) =>
+						CollaborationError.SynchronizationFailed({ project: project.name, cause })
+				});
+				documents.report(path, {
+					path,
+					message: cause instanceof Error ? cause.message : String(cause),
+					hash: snapshot.error ? undefined : (snapshot.data?.hash ?? null)
+				});
+			}
 			const members = managedMembers(graph, config);
 			const reconciler = createProjectReconciler({
 				fs: project,
@@ -516,6 +554,7 @@ export async function openProjectSession(
 				initialConfig: config,
 				members,
 				onExternalChange: changed,
+				onMemberStatus: reportFile,
 				onStatus: (status) => {
 					const nextBranchId = historyHandle.doc()?.checkedOutBranchId;
 					if (status.state === 'error' && nextBranchId && nextBranchId !== branchId) {
@@ -527,7 +566,7 @@ export async function openProjectSession(
 				saveDebounceMs: options.saveDebounceMs
 			});
 			const handles = new Map<string, Promise<DocHandle<ProjectMemberDocument>>>();
-			const loader = createProjectLoader(async (path) => {
+			async function loadFile(path: string) {
 				const started = fileRevision(path);
 				// File reads and document loading happen outside the project lock.
 				const listed = path === '@components' ? await project.list('components') : undefined;
@@ -599,7 +638,16 @@ export async function openProjectSession(
 				)
 					checked.set(path, current?.[1].url ?? 'absent');
 				if (rescan || pendingPaths.size) requestRefresh();
-			});
+			}
+			const loader = createProjectLoader((path) =>
+				loadFile(path).then(
+					() => reportFile(path),
+					async (cause: unknown) => {
+						await reportFile(path, cause);
+						throw cause;
+					}
+				)
+			);
 			let refreshPromise: Promise<void> | undefined;
 			let refreshAgain = false;
 			let refreshPriority = false;
@@ -742,12 +790,20 @@ export async function openProjectSession(
 				dependencies: D
 			): Promise<RequiredDocuments<D>> {
 				if (closed || closePromise) throw new Error('The project session is closing.');
-				const resolved = await Promise.all(
+				const snapshots: Record<string, ProjectSnapshot> = {};
+				await Promise.all(
 					Object.entries(dependencies).map(async ([key, dependency]) => {
 						if (dependency.type === 'snapshot') {
-							await synchronize(true);
+							const synchronized = await tryAsync({
+								try: () => synchronize(true),
+								catch: (cause) =>
+									CollaborationError.SynchronizationFailed({ project: project.name, cause })
+							});
+							if (synchronized.error && !documents.errors.length) throw synchronized.error;
+							if (documents.errors.length) return;
 							graph = await resolveProjectGraph(projectRepo, graph.projectHandle);
-							return [key, snapshotGraph(graph)];
+							snapshots[key] = snapshotGraph(graph);
+							return;
 						}
 						const paths =
 							dependency.type === 'member'
@@ -758,7 +814,7 @@ export async function openProjectSession(
 											.filter((member) => includesFsPath([dependency.scope], member.path))
 											.map((member) => member.path)
 									];
-						await Promise.all(
+						await Promise.allSettled(
 							[...new Set(paths)]
 								.filter(
 									(path) =>
@@ -775,24 +831,13 @@ export async function openProjectSession(
 									}
 								})
 						);
-						if (dependency.type === 'collection')
-							return [
-								key,
-								graphMembers(graph, dependency.kind).filter((member) =>
-									includesFsPath([dependency.scope], member.path)
-								)
-							];
-						const ref = graphMember(graph, dependency.kind, dependency.path);
-						if (!ref && !dependency.optional)
-							throw new Error(`Required project file ${dependency.path} is unavailable.`);
-						return [key, ref];
 					})
 				).finally(() => {
 					// Let the first view establish readiness before spending I/O on unrelated members.
 					backgroundStarted = true;
 					requestRefresh();
 				});
-				return Object.fromEntries(resolved) as RequiredDocuments<D>;
+				return documents.resolve(dependencies, snapshots);
 			}
 			async function explicitCheckpointOperation<T>(operation: () => Promise<T>): Promise<T> {
 				checkpointPaused = true;
@@ -1088,6 +1133,19 @@ export async function openProjectSession(
 				readOnly: false,
 				canEditStructure: true,
 				require: requireDocuments,
+				documents,
+				restoreFile: (error: DocumentError) =>
+					tryAsync({
+						try: async () => {
+							if (error.hash === undefined)
+								throw new Error('The rejected file could not be read. Retry before restoring it.');
+							await reconciler.restoreFile(error.path, error.hash);
+							checked.delete(error.path);
+							await loader.request(error.path, true);
+						},
+						catch: (cause) =>
+							CollaborationError.SynchronizationFailed({ project: project.name, cause })
+					}),
 				releasePage: () => {
 					refreshPriority = false;
 					loader.demote();
@@ -1296,10 +1354,22 @@ export async function openProjectSession(
 						clearTimeout(checkpointTimer);
 						checkpointTimer = undefined;
 					}
+					async function finish(operation: () => Promise<unknown>) {
+						const result = await tryAsync({
+							try: operation,
+							catch: (cause) =>
+								CollaborationError.ProjectCloseFailed({ project: project.name, cause })
+						});
+						if (!result.error) return true;
+						const cause = result.error.cause;
+						const message = cause instanceof Error ? cause.message : String(cause);
+						if (documents.errors.some((error) => error.message === message)) return false;
+						throw result.error;
+					}
 					closePromise = tryAsync({
 						try: async () => {
 							await branchOperationPromise;
-							await checkpointPromise;
+							await finish(async () => checkpointPromise);
 							presence.close();
 							svgInteractions.close();
 							if (historyHandle.doc()?.checkedOutBranchId !== branchId) {
@@ -1310,17 +1380,25 @@ export async function openProjectSession(
 							}
 							do {
 								checkpointDirty = false;
-								await synchronize();
+								if (!(await finish(synchronize))) break;
 								await recordProjectCheckpoint(projectRepo, historyHandle, branchId, graph);
 							} while (checkpointDirty);
 							await reconciler.stop();
 							await loader.close();
+							// A rejected external file must not prevent leaving the project. Persist
+							// accepted documents without replacing that file or checkpointing it.
+							await projectRepo.flush([
+								historyHandle.documentId,
+								graph.projectHandle.documentId,
+								...Array.from(graph.memberHandles.values(), (handle) => handle.documentId)
+							]);
 							await projectRepo.shutdown();
 						},
 						catch: (cause) =>
 							CollaborationError.ProjectCloseFailed({ project: project.name, cause })
 					});
 					const closedSession = await closePromise;
+					documents.destroy();
 					closed = true;
 					presence.close();
 					svgInteractions.close();
@@ -1364,6 +1442,18 @@ function createHistoricalProjectSession({
 	const presence = createProjectPresence(graph.projectHandle);
 	const svgInteractions = createProjectSvgInteractions(graph.projectHandle);
 	const checkpoint = historyHandle.doc()!.checkpoints[options.checkpointId!];
+	const documents = createRequiredDocuments({
+		find: (path) => {
+			const kind = classifyProjectFile(path)?.kind;
+			return kind ? graphMember(graph, kind, path as ProjectInputPath) : undefined;
+		},
+		members: () =>
+			Object.values(graph.project.members).flatMap((member) => {
+				const ref = graphMember(graph, member.kind, member.path as ProjectInputPath);
+				return ref ? [ref] : [];
+			}),
+		readOnly: true
+	});
 	const loader = createProjectLoader(async (id) => {
 		const member = graph.project.members[id];
 		const version = checkpoint.members[id];
@@ -1374,6 +1464,7 @@ function createHistoricalProjectSession({
 		if (!isProjectMemberDocument(member.kind, handle.doc()))
 			throw new Error(`Checkpoint member ${member.path} is unavailable.`);
 		graph.memberHandles.set(id, handle);
+		documents.report(member.path, null);
 	});
 	async function loadMembers(ids: string[], priority = false): Promise<void> {
 		await Promise.all(
@@ -1428,6 +1519,8 @@ function createHistoricalProjectSession({
 		branchId,
 		readOnly: true,
 		canEditStructure: false,
+		documents,
+		restoreFile: () => readOnly<void>(),
 		releasePage: loader.demote,
 		components: () =>
 			Object.entries(graph.project.components).map(([id, component]) => ({
@@ -1438,11 +1531,13 @@ function createHistoricalProjectSession({
 			dependencies: D
 		): Promise<RequiredDocuments<D>> => {
 			if (closed) throw new Error('The project session is closed.');
-			const entries = await Promise.all(
+			const snapshots: Record<string, ProjectSnapshot> = {};
+			await Promise.all(
 				Object.entries(dependencies).map(async ([key, dependency]) => {
 					if (dependency.type === 'snapshot') {
 						await loadMembers(Object.keys(graph.project.members), true);
-						return [key, snapshotGraph(graph)];
+						snapshots[key] = snapshotGraph(graph);
+						return;
 					}
 					const ids = Object.entries(graph.project.members)
 						.filter(
@@ -1454,22 +1549,10 @@ function createHistoricalProjectSession({
 						)
 						.map(([id]) => id);
 					await loadMembers(ids, true);
-					if (dependency.type === 'collection')
-						return [
-							key,
-							graphMembers(graph, dependency.kind).filter((member) =>
-								includesFsPath([dependency.scope], member.path)
-							)
-						];
-					const ref = graphMember(graph, dependency.kind, dependency.path);
-					if (!ref && !dependency.optional)
-						throw new Error(
-							`Required project file ${dependency.path} is unavailable at this checkpoint.`
-						);
-					return [key, ref];
+					if (dependency.type === 'member') documents.report(dependency.path, null);
 				})
 			);
-			return Object.fromEntries(entries) as RequiredDocuments<D>;
+			return documents.resolve(dependencies, snapshots);
 		},
 		member: <K extends ProjectMemberKind>(kind: K, path: ProjectMemberPathFor<K>) =>
 			graphMember(graph, kind, path),
@@ -1532,6 +1615,7 @@ function createHistoricalProjectSession({
 			if (closed) return { data: undefined, error: null };
 			closed = true;
 			clearTimeout(background);
+			documents.destroy();
 			await loader.close();
 			historyHandle.off('change', historyListener);
 			presence.close();
@@ -1550,7 +1634,8 @@ async function restoreOrCreateProject(
 	hadStoredData: boolean,
 	joinHistoryUrl?: AutomergeUrl,
 	initial?: ProjectInput[],
-	onCreate?: (graph: ProjectGraph) => void
+	onCreate?: (graph: ProjectGraph) => void,
+	onInvalid?: (path: string, cause: unknown) => void
 ): Promise<ProjectConfig> {
 	const existing = await readProjectConfig(project);
 	if (initial && (existing || hadStoredData))
@@ -1605,7 +1690,7 @@ async function restoreOrCreateProject(
 	}
 	if (!pending) await writePendingBootstrap(project, { version: 1, sources: sourceHashes });
 
-	const graph = await createProjectGraph(repo, sources.files);
+	const graph = await createProjectGraph(repo, sources.files, initial ? undefined : onInvalid);
 	onCreate?.(graph);
 	const history = await createProjectHistory(repo, graph);
 	const config = configFromGraph(

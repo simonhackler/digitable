@@ -159,6 +159,7 @@ gamesTest('game metadata reconciles through Automerge', async (page) => {
 	await expect(page.getByRole('alert')).toContainText('game.json is not valid JSON', {
 		timeout: 10_000
 	});
+	await expect(page.getByRole('heading', { name: 'Required files need attention' })).toBeVisible();
 	expect(await readOpfsText(page, '/western-cards/game.json')).toBe('{ invalid json');
 
 	const recoveredDescription = 'Metadata recovered after an invalid external edit.';
@@ -170,6 +171,17 @@ gamesTest('game metadata reconciles through Automerge', async (page) => {
 	await expect(page.getByRole('textbox', { name: 'Game Description' })).toHaveValue(
 		recoveredDescription,
 		{ timeout: 10_000 }
+	);
+
+	await writeOpfsText(page, '/western-cards/game.json', '{ invalid again');
+	await page.getByRole('button', { name: 'Restore game.json' }).click();
+	await expect(page.getByRole('dialog')).toContainText('game.json');
+	await page.getByRole('dialog').getByRole('button', { name: 'Restore file' }).click();
+	await expect(page.getByRole('textbox', { name: 'Game Description' })).toHaveValue(
+		recoveredDescription
+	);
+	expect(JSON.parse(await readOpfsText(page, '/western-cards/game.json')).description).toBe(
+		recoveredDescription
 	);
 });
 

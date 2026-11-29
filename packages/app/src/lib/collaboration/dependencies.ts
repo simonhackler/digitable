@@ -1,5 +1,12 @@
-import type { ProjectMemberKind, ProjectMemberPathFor } from './model';
-import type { ProjectMemberRef, ProjectSnapshot } from './project-session';
+import type {
+	ProjectInputPath,
+	ProjectMemberKind,
+	ProjectMemberKindFor,
+	ProjectMemberPathFor
+} from './model';
+import type { ProjectSnapshot } from './project-session';
+import type { RequiredMember } from './required-documents.svelte';
+import { classifyProjectFile } from './project-files';
 
 export type MemberDependency<K extends ProjectMemberKind = ProjectMemberKind> = {
 	type: 'member';
@@ -8,11 +15,15 @@ export type MemberDependency<K extends ProjectMemberKind = ProjectMemberKind> = 
 	optional: boolean;
 };
 
-export function member<K extends ProjectMemberKind>(
-	kind: K,
-	path: ProjectMemberPathFor<NoInfer<K>>
-) {
-	return { type: 'member', kind, path, optional: false } as const;
+export function member<const P extends ProjectInputPath>(path: P) {
+	const classification = classifyProjectFile(path);
+	if (!classification) throw new Error(`Unrecognized project file: ${path}`);
+	return {
+		type: 'member',
+		kind: classification.kind as ProjectMemberKindFor<P>,
+		path,
+		optional: false
+	} as const;
 }
 
 export function optional<K extends ProjectMemberKind>(dependency: MemberDependency<K>) {
@@ -39,9 +50,9 @@ export type ProjectDependencies = Record<string, ProjectDependency>;
 type RequiredDocument<D extends ProjectDependency> = D extends { type: 'snapshot' }
 	? ProjectSnapshot
 	: D extends { type: 'collection'; kind: infer K extends ProjectMemberKind }
-		? ProjectMemberRef<K>[]
+		? RequiredMember<K>[]
 		: D extends MemberDependency<infer K>
-			? ProjectMemberRef<K> | (true extends D['optional'] ? undefined : never)
+			? RequiredMember<K, D['optional']>
 			: never;
 export type RequiredDocuments<D extends ProjectDependencies> = {
 	[P in keyof D]: RequiredDocument<D[P]>;

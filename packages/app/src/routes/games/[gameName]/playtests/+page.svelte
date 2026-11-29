@@ -6,9 +6,7 @@
 	import { Input } from '$lib/components/ui/input';
 	import {
 		importRegisteredPlaytestFeedback,
-		readPlaytestFeedbackRegistry,
 		registerPlaytestFeedbackImport,
-		type PlaytestFeedbackRegistry,
 		type RemotePlaytestFeedback
 	} from '$lib/playtests/feedback';
 	import { exportProjectSnapshotForPlaytest } from '$lib/playtests/project-transfer';
@@ -19,18 +17,16 @@
 	import { getActiveProjectContext } from '../../context';
 	import CreateRoomModal from '../../../playtests/[playtestId]/create-room-modal.svelte';
 
-	type RegisteredPlaytest = PlaytestFeedbackRegistry['playtests'][number];
-
 	const project = getActiveProjectContext();
 	let { data }: import('./$types').PageProps = $props();
-	const loading = project.session.require(untrack(() => data.projectNeeds));
+	const documents = await project.session.require(untrack(() => data.projectNeeds));
 	const projectName = $derived(requireParam('gameName'));
 	const dateFormatter = new Intl.DateTimeFormat(undefined, {
 		dateStyle: 'medium',
 		timeStyle: 'short'
 	});
 
-	let playtests = $state<RegisteredPlaytest[]>([]);
+	const playtests = $derived(documents.registry.document?.playtests ?? []);
 	let feedbackByPlaytest = $state<Record<string, RemotePlaytestFeedback[]>>({});
 	let feedbackErrors = $state<Record<string, string>>({});
 	let loadingFeedback = $state<Record<string, boolean>>({});
@@ -106,11 +102,8 @@
 	}
 
 	async function loadPlaytests() {
-		await loading;
 		errorMessage = null;
-		const registry = readPlaytestFeedbackRegistry(project.session);
-		playtests = registry.playtests;
-		await Promise.all(registry.playtests.map((playtest) => loadFeedbackFor(playtest.playtestId)));
+		await Promise.all(playtests.map((playtest) => loadFeedbackFor(playtest.playtestId)));
 		await importFeedback();
 	}
 

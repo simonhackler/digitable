@@ -36,6 +36,7 @@ import {
 	type ProjectConfig
 } from './project-config';
 import { withProjectLock } from './project-lock';
+import { Ok, trySync } from 'wellcrafted/result';
 
 type MetadataMember = {
 	id: string;
@@ -182,6 +183,7 @@ export function createProjectReconciler({
 	members: initialMembers,
 	onStatus = () => undefined,
 	onExternalChange,
+	onMemberStatus = async () => undefined,
 	saveDebounceMs = 400
 }: {
 	fs: FsDir;
@@ -190,6 +192,7 @@ export function createProjectReconciler({
 	members: ManagedMember[];
 	onStatus?: (status: ReconciliationStatus) => void;
 	onExternalChange: (paths: string[]) => void;
+	onMemberStatus?: (path: string, cause?: unknown) => Promise<void>;
 	saveDebounceMs?: number;
 }) {
 	let config = initialConfig;
@@ -200,6 +203,7 @@ export function createProjectReconciler({
 	let runPromise: Promise<void> | undefined;
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
 	let lastError: Error | undefined;
+	const memberErrors = new Map<string, Error>();
 	const listeners = new Map<string, { member: ManagedMember; listener: () => void }>();
 
 	function replaceMembers(nextMembers: ManagedMember[], nextConfig: ProjectConfig): void {
@@ -211,6 +215,9 @@ export function createProjectReconciler({
 			listeners.delete(id);
 		}
 		members = nextMembers;
+		for (const path of memberErrors.keys()) {
+			if (!members.some((member) => member.path === path)) memberErrors.delete(path);
+		}
 		config = nextConfig;
 		if (stopped) return;
 		for (const member of members) {
@@ -247,12 +254,15 @@ export function createProjectReconciler({
 		await removePendingMaterialization(fs, member.id);
 	}
 
-	async function reconcileTyped<T extends object, Source>(member: {
-		id: string;
-		path: string;
-		handle: DocHandle<T>;
-		materializer: MemberMaterializer<T, Source>;
-	}): Promise<void> {
+	async function reconcileTyped<T extends object, Source>(
+		member: {
+			id: string;
+			path: string;
+			handle: DocHandle<T>;
+			materializer: MemberMaterializer<T, Source>;
+		},
+		restoreHash?: string | null
+	): Promise<void> {
 		await recoverMember(member as ManagedMember);
 		let projection = config.projections[member.id];
 		if (!projection) throw new Error(`Missing projection configuration for ${member.id}.`);
@@ -270,6 +280,10 @@ export function createProjectReconciler({
 
 		const actual = await snapshotFile(fs, member.path);
 		const actualHash = actual?.hash ?? null;
+		if (restoreHash !== undefined && actualHash !== restoreHash)
+			throw new Error(
+				`${member.path} changed since the error was shown. Review the file before restoring it.`
+			);
 		if (
 			!actual &&
 			projection.hash !== null &&
@@ -291,7 +305,12 @@ export function createProjectReconciler({
 		) {
 			return;
 		}
-		if (!projection.materializeOnly && actual && actualHash !== projection.hash) {
+		if (
+			restoreHash === undefined &&
+			!projection.materializeOnly &&
+			actual &&
+			actualHash !== projection.hash
+		) {
 			const incoming = member.materializer.parse(decodeText(actual.bytes), { hash: actual.hash });
 			const imported = member.handle.changeAt(
 				projection.heads,
@@ -319,6 +338,7 @@ export function createProjectReconciler({
 
 		const beforeWriteHash = (await snapshotFile(fs, member.path))?.hash ?? null;
 		if (beforeWriteHash !== actualHash) {
+			if (restoreHash !== undefined) throw new Error(`${member.path} changed while restoring it.`);
 			dirty = true;
 			dirtyMemberIds.add(member.id);
 			return;
@@ -334,6 +354,7 @@ export function createProjectReconciler({
 		const revalidatedHash = (await snapshotFile(fs, member.path))?.hash ?? null;
 		if (revalidatedHash !== actualHash) {
 			await removePendingMaterialization(fs, member.id);
+			if (restoreHash !== undefined) throw new Error(`${member.path} changed while restoring it.`);
 			dirty = true;
 			dirtyMemberIds.add(member.id);
 			return;
@@ -343,6 +364,8 @@ export function createProjectReconciler({
 			const writtenHash = (await snapshotFile(fs, member.path))?.hash ?? null;
 			if (writtenHash !== desiredHash) {
 				await removePendingMaterialization(fs, member.id);
+				if (restoreHash !== undefined)
+					throw new Error(`${member.path} changed while restoring it.`);
 				dirty = true;
 				dirtyMemberIds.add(member.id);
 				return;
@@ -364,25 +387,28 @@ export function createProjectReconciler({
 		await removePendingMaterialization(fs, member.id);
 	}
 
-	async function reconcileMember(member: ManagedMember): Promise<void> {
+	async function reconcileMemberContent(
+		member: ManagedMember,
+		restoreHash?: string | null
+	): Promise<void> {
 		if ('materializer' in member) {
 			if (member.materializer.kind === 'game-metadata') {
-				await reconcileTyped(member as MetadataMember);
+				await reconcileTyped(member as MetadataMember, restoreHash);
 				return;
 			}
 			if (member.materializer.kind === 'component-data') {
-				await reconcileTyped(member as ComponentDataMember);
+				await reconcileTyped(member as ComponentDataMember, restoreHash);
 				return;
 			}
 			if (member.materializer.kind === 'rules') {
-				await reconcileTyped(member as MarkdownMember);
+				await reconcileTyped(member as MarkdownMember, restoreHash);
 				return;
 			}
 			if (member.materializer.kind === 'component-svg') {
-				await reconcileTyped(member as SvgMember);
+				await reconcileTyped(member as SvgMember, restoreHash);
 				return;
 			}
-			await reconcileTyped(member as TextMember);
+			await reconcileTyped(member as TextMember, restoreHash);
 			return;
 		}
 		await recoverMember(member);
@@ -450,6 +476,24 @@ export function createProjectReconciler({
 		await removePendingMaterialization(fs, member.id);
 	}
 
+	async function reconcileMember(
+		member: ManagedMember,
+		restoreHash?: string | null
+	): Promise<void> {
+		await reconcileMemberContent(member, restoreHash).then(
+			async () => {
+				memberErrors.delete(member.path);
+				await onMemberStatus(member.path);
+			},
+			async (cause: unknown) => {
+				const error = cause instanceof Error ? cause : new Error(String(cause));
+				memberErrors.set(member.path, error);
+				await onMemberStatus(member.path, error);
+				throw error;
+			}
+		);
+	}
+
 	async function run(): Promise<void> {
 		onStatus({ state: 'syncing' });
 		lastError = undefined;
@@ -480,7 +524,6 @@ export function createProjectReconciler({
 							await reconcileMember(member);
 						} catch (cause) {
 							const error = cause instanceof Error ? cause : new Error(String(cause));
-							lastError ??= error;
 							onStatus({
 								state: 'error',
 								scope: 'member',
@@ -492,7 +535,7 @@ export function createProjectReconciler({
 					});
 				}
 			}
-			if (!stopped && !lastError) onStatus({ state: 'idle' });
+			if (!stopped && !lastError && !memberErrors.size) onStatus({ state: 'idle' });
 		} catch (cause) {
 			dirty = false;
 			lastError = cause instanceof Error ? cause : new Error(String(cause));
@@ -564,10 +607,46 @@ export function createProjectReconciler({
 			}
 			await removePathsWhileLocked(unique);
 		});
-		if (!lastError) onStatus({ state: 'idle' });
+		if (!lastError && !memberErrors.size) onStatus({ state: 'idle' });
 	}
 
 	return {
+		async restoreFile(path: string, hash: string | null): Promise<void> {
+			await withProjectLock(initialConfig.historyUrl, async () => {
+				const latest = await readProjectConfig(fs);
+				if (
+					!latest ||
+					latest.rootUrl !== initialConfig.rootUrl ||
+					latest.branchId !== initialConfig.branchId
+				)
+					throw new Error('The project branch changed. Reopen the page before restoring.');
+				config = latest;
+				const member = members.find((member) => member.path === path);
+				if (!member || !('materializer' in member))
+					throw new Error(`No valid version of ${path} is available.`);
+				const actual = await snapshotFile(fs, path);
+				if ((actual?.hash ?? null) !== hash)
+					throw new Error(
+						`${path} changed since the error was shown. Review the file before restoring it.`
+					);
+				// A valid edit may have arrived before the failed import was reported. Import it;
+				// never replace a now-valid file with an older document.
+				const valid =
+					actual &&
+					trySync({
+						try: () => {
+							member.materializer.parse(decodeText(actual.bytes), { hash: actual.hash });
+							return true;
+						},
+						catch: () => Ok(false)
+					}).data;
+				if (valid) {
+					await reconcileMember(member);
+					return;
+				}
+				await reconcileMember(member, hash);
+			});
+		},
 		async reconcilePathsWhileLocked(
 			paths: readonly string[],
 			latest: ProjectConfig
@@ -597,6 +676,8 @@ export function createProjectReconciler({
 				if (dirty) await requestReconcile(dirtyMemberIds);
 			} while (dirty && !stopped);
 			if (lastError) throw lastError;
+			const memberError = memberErrors.values().next().value;
+			if (memberError) throw memberError;
 		},
 		async stop(): Promise<void> {
 			stopped = true;

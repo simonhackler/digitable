@@ -31,6 +31,7 @@
 	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 	import { Ok } from 'wellcrafted/result';
 	import CollaborativeCursorLayer from '$lib/collaboration/collaborative-cursor-layer.svelte';
+	import ProjectDocuments from './project-documents.svelte';
 
 	let fileSystemState: { adapter: FsDir | null } = $state({ adapter: null });
 	const fileSystem = $derived(fileSystemState.adapter);
@@ -317,20 +318,33 @@
 			</div>
 		{:else if !activeGameName || activeProjectState.current?.key === activeGameName}
 			{#key activeProjectState.current?.viewKey}
-				<svelte:boundary>
-					{#snippet pending()}
-						<p role="status" class="text-muted-foreground p-6 text-sm">Loading page...</p>
-					{/snippet}
-					{#snippet failed(error, reset)}
-						<div class="space-y-3 p-6">
-							<p role="alert">
-								{error instanceof Error ? error.message : 'Could not load this page.'}
-							</p>
-							<Button onclick={reset}>Retry</Button>
-						</div>
-					{/snippet}
-					{@render children?.()}
-				</svelte:boundary>
+				{#if activeProjectState.current}
+					<ProjectDocuments
+						session={activeProjectState.current.session}
+						dependencies={{
+							...page.data.projectNeeds,
+							...page.data.componentNeeds,
+							...page.data.exportNeeds
+						}}
+					>
+						{@render children?.()}
+					</ProjectDocuments>
+				{:else}
+					<svelte:boundary>
+						{#snippet pending()}
+							<p role="status" class="text-muted-foreground p-6 text-sm">Loading page...</p>
+						{/snippet}
+						{#snippet failed(error, reset)}
+							<div class="space-y-3 p-6">
+								<p role="alert">
+									{error instanceof Error ? error.message : 'Could not load this page.'}
+								</p>
+								<Button onclick={reset}>Retry</Button>
+							</div>
+						{/snippet}
+						{@render children?.()}
+					</svelte:boundary>
+				{/if}
 			{/key}
 		{/if}
 		{#if activeProjectState.current && !activeProjectState.current.session.readOnly && presencePage.pointerEnabled}

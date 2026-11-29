@@ -189,9 +189,9 @@
 	async function loadDeckEntry(deckName: string, frontSvgText: string): Promise<DeckEntry> {
 		const frontTemplate = loadSvgTemplate(frontSvgText);
 		const svgData = getSvgDataMapForSides([{ template: frontTemplate }]);
-		const dataDocument = documents.data
-			.find((member) => member.path === `components/${deckName}/data.csv`)
-			?.handle.doc();
+		const dataDocument =
+			documents.data.find((member) => member.path === `components/${deckName}/data.csv`)
+				?.document ?? undefined;
 		const loadedSpreadsheetData = loadSpreadsheetDataFromDocument(svgData, deckName, dataDocument);
 		if (loadedSpreadsheetData.error) throw new Error(loadedSpreadsheetData.error.message);
 		const spreadsheetData = loadedSpreadsheetData.data;
@@ -232,19 +232,15 @@
 				.sort((a, b) => a.path.localeCompare(b.path))
 				.map(async (member) => {
 					const deckName = member.path.split('/')[1];
-					const document = member.handle.doc();
-					if (!deckName || !document) return null;
-					return loadDeckEntry(
-						deckName,
-						decodeText(serializeProjectMember('component-svg', document))
-					);
+					if (!deckName || !member.document) return null;
+					return loadDeckEntry(deckName, member.svg);
 				})
 		);
 		return decks.filter((deck) => deck !== null);
 	}
 
 	async function loadEditorSvg(): Promise<string> {
-		const document = documents.table?.handle.doc();
+		const document = documents.table.document;
 		if (!document) return emptyTableSvg(createDefaultTable().table);
 		return resolveSvgImagesForEditor(
 			decodeText(serializeProjectMember('table-setup', document)),

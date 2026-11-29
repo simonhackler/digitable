@@ -1,17 +1,10 @@
 import type { ProjectSession } from '$lib/collaboration';
 import { Err, Ok, tryAsync, trySync, type Result } from 'wellcrafted/result';
+import { parseFeedbackRegistry, type FeedbackRegistry } from '$lib/collaboration/document-schemas';
 
 const REGISTRY_PATH = 'feedback/playtests.json';
 
-export type PlaytestFeedbackRegistry = {
-	version: 1;
-	playtests: {
-		name: string;
-		playtestId: string;
-		createdAt: string;
-		importedFeedbackIds: string[];
-	}[];
-};
+export type PlaytestFeedbackRegistry = FeedbackRegistry;
 
 export type RemotePlaytestFeedback = {
 	id: string;
@@ -74,12 +67,10 @@ export function readPlaytestFeedbackRegistry(session: ProjectSession): PlaytestF
 	const document = session.member('feedback-registry', REGISTRY_PATH)?.handle.doc();
 	if (!document) return emptyRegistry();
 	const parsedResult = trySync({
-		try: () => JSON.parse(document.content) as PlaytestFeedbackRegistry,
+		try: () => parseFeedbackRegistry(document.content),
 		catch: () => Ok(emptyRegistry())
 	});
-	const parsed = parsedResult.data;
-	if (parsed.version !== 1 || !Array.isArray(parsed.playtests)) return emptyRegistry();
-	return parsed;
+	return parsedResult.data;
 }
 
 export async function registerPlaytestFeedbackImport(
