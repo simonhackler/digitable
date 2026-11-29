@@ -23,7 +23,9 @@ export function getFileSystemContext(): FsDir {
 	return context.adapter;
 }
 
-export const [getGamesContext, setGamesContext] = createContext<{ existingGames: Game[] | null }>();
+export const [getGamesContext, setGamesContext] = createContext<{
+	readonly existingGames: Game[] | null;
+}>();
 
 export type ActiveProject = {
 	key: string;

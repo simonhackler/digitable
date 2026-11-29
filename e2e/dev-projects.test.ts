@@ -1,6 +1,66 @@
 import { expect, test } from '@playwright/test';
 
+test('removing an open worktree project updates both tabs without recreating its folder', async ({
+	page
+}) => {
+	const project = `dev-projects-e2e-${crypto.randomUUID()}`;
+	await page.goto('/app/games');
+	await page.evaluate(async (project) => {
+		for (const name of [project, `${project}-remaining`]) {
+			const response = await fetch(`/app/api/dev-projects?operation=write&path=${name}/game.json`, {
+				method: 'POST',
+				body: JSON.stringify({
+					name,
+					minPlayers: 1,
+					maxPlayers: 4,
+					description: 'Temporary project',
+					tags: []
+				})
+			});
+			if (!response.ok) throw new Error(await response.text());
+		}
+	}, project);
+	const peer = await page.context().newPage();
+	try {
+		await expect(page.getByRole('main').getByText(project, { exact: true })).toBeVisible();
+		await peer.goto(`/app/games/${project}`);
+		await expect(peer.getByLabel('Game Description')).toHaveValue('Temporary project');
+		await page.evaluate(async (project) => {
+			const response = await fetch(`/app/api/dev-projects?path=${project}`, {
+				method: 'DELETE',
+				headers: { 'X-Recursive': 'true' }
+			});
+			if (!response.ok) throw new Error(await response.text());
+		}, project);
+		await expect(page.getByRole('main').getByText(project, { exact: true })).toHaveCount(0);
+		await peer.getByRole('link', { name: 'Back to games', exact: true }).click();
+		await expect(peer.getByRole('heading', { name: 'Board Games' })).toBeVisible();
+		await peer.getByRole('main').getByText(`${project}-remaining`, { exact: true }).click();
+		await expect(peer.getByLabel('Game Name', { exact: true })).toBeVisible();
+		expect(
+			await page.evaluate(
+				async (project) =>
+					(await fetch(`/app/api/dev-projects?operation=list&path=${project}`)).status,
+				project
+			)
+		).toBe(404);
+	} finally {
+		await peer.close();
+		await page.goto('/app/games');
+		await page.evaluate(async (project) => {
+			for (const name of [project, `${project}-remaining`]) {
+				const response = await fetch(`/app/api/dev-projects?path=${name}`, {
+					method: 'DELETE',
+					headers: { 'X-Recursive': 'true' }
+				});
+				if (!response.ok && response.status !== 404) throw new Error(await response.text());
+			}
+		}, project);
+	}
+});
+
 test('observes external project edits without rereading idle project files', async ({ page }) => {
+	test.setTimeout(45000);
 	const project = `dev-projects-e2e-${crypto.randomUUID()}`;
 	await page.goto('/app/games');
 	const metadata = {
@@ -26,22 +86,6 @@ test('observes external project edits without rereading idle project files', asy
 	try {
 		await page.goto(`/app/games/${project}`);
 		await expect(page.getByLabel('Game Description')).toHaveValue(metadata.description);
-		await page.evaluate(
-			async ({ project, metadata }) => {
-				const response = await fetch(
-					`/app/api/dev-projects?operation=write&path=${project}/game.json`,
-					{
-						method: 'POST',
-						body: JSON.stringify({ ...metadata, description: 'After external edit' })
-					}
-				);
-				if (!response.ok) throw new Error(await response.text());
-			},
-			{ project, metadata }
-		);
-		await expect(page.getByLabel('Game Description')).toHaveValue('After external edit');
-		// Let the completed save settle, then measure an interval spanning two old polling ticks.
-		await page.waitForTimeout(1000);
 		const reads: string[] = [];
 		page.on('request', (request) => {
 			const url = new URL(request.url());
@@ -52,8 +96,29 @@ test('observes external project edits without rereading idle project files', asy
 			)
 				reads.push(request.url());
 		});
-		await page.waitForTimeout(4500);
-		expect(reads).toEqual([]);
+		for (const description of ['After external edit', 'After becoming idle']) {
+			await page.evaluate(
+				async ({ project, metadata, description }) => {
+					const response = await fetch(
+						`/app/api/dev-projects?operation=write&path=${project}/game.json`,
+						{
+							method: 'POST',
+							body: JSON.stringify({ ...metadata, description })
+						}
+					);
+					if (!response.ok) throw new Error(await response.text());
+				},
+				{ project, metadata, description }
+			);
+			await expect(page.getByLabel('Game Description')).toHaveValue(description);
+			// Allow reconciliation to finish, then require an uninterrupted idle window.
+			// A recurring two-second content poll would fail every attempt.
+			await expect(async () => {
+				const before = reads.length;
+				await page.waitForTimeout(4500);
+				expect(reads.length).toBe(before);
+			}).toPass({ timeout: 15000 });
+		}
 	} finally {
 		await page.goto('/app/games');
 		await page.evaluate(async (project) => {

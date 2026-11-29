@@ -7,7 +7,7 @@
 	import Input from '$lib/components/ui/input/input.svelte';
 	import { navigateToCreateGameSchema } from './schemas.js';
 	import type { Snippet } from 'svelte';
-	import { getFileSystemContext, getGamesContext } from './context.js';
+	import { getFileSystemContext } from './context.js';
 	import { parseFsPath } from '$lib/components/file-browser/adapters/adapter';
 	import {
 		createProject,
@@ -24,7 +24,6 @@
 
 	let { trigger, open = $bindable(false) }: Props = $props();
 	const fileSystem = getFileSystemContext();
-	const games = getGamesContext();
 	let gameName = $state('');
 	let nameError = $state('');
 	let creationError = $state('');
@@ -75,12 +74,6 @@
 			return;
 		}
 
-		if (games.existingGames) {
-			games.existingGames = [
-				...games.existingGames,
-				{ name: folderName, description: '', tags: [], decks: [] }
-			].sort((left, right) => left.name.localeCompare(right.name));
-		}
 		open = false;
 		const searchParams = new URLSearchParams({ gameName });
 		await goto(resolve(`/games/${folderName}?${searchParams}`));

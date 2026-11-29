@@ -15,13 +15,11 @@
 	import {
 		getActiveProjectContext,
 		getActiveProjectState,
-		getFileSystemContext,
-		getGamesContext
+		getFileSystemContext
 	} from '../context.js';
 	import GameTopBar from '../game-top-bar.svelte';
 
 	const fileSystem = getFileSystemContext();
-	const games = getGamesContext();
 	const projectState = getActiveProjectState();
 	const project = getActiveProjectContext();
 	let { data }: import('./$types').PageProps = $props();
@@ -140,9 +138,6 @@
 		if (removed.error) {
 			saveError = removed.error.message;
 			return;
-		}
-		if (games.existingGames) {
-			games.existingGames = games.existingGames.filter((game) => game.name !== project.key);
 		}
 		await goto(resolve('/games'));
 	}

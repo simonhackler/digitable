@@ -31,6 +31,7 @@ export class DevProjectsAdapter implements FsDir {
 					url.searchParams.set('operation', 'watch');
 					url.searchParams.set('path', this.root);
 					for (const path of options.ignore ?? []) url.searchParams.append('ignore', path);
+					if (options.depth !== undefined) url.searchParams.set('depth', String(options.depth));
 					const events = new EventSource(url);
 					let connected = false;
 					events.onopen = () => {
@@ -53,6 +54,7 @@ export class DevProjectsAdapter implements FsDir {
 			const url = new URL(resolve('/api/dev-projects'), window.location.origin);
 			url.searchParams.set('operation', operation);
 			url.searchParams.set('path', joinFsPath(this.root, path));
+			if (this.root) url.searchParams.set('root', this.root);
 			return fetch(url, init);
 		});
 		if (response.error) return response;

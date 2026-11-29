@@ -102,8 +102,7 @@ export async function saveOpfsStoragePreference(page: Page) {
 }
 
 export async function openOpfsSeedPage(page: Page) {
-	await page.goto('/placeholder.svg');
-	await page.setContent('<!doctype html><html><body><h1>OPFS seed</h1></body></html>');
+	await page.goto('/app/placeholder.svg');
 }
 
 export async function seedProjects(

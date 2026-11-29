@@ -13,14 +13,12 @@
 	import { parseFsPath } from '$lib/components/file-browser/adapters/adapter';
 	import { Button } from '$lib/components/ui/button';
 	import Input from '$lib/components/ui/input/input.svelte';
-	import { listProjectComponents } from '$lib/workspace/project-layout';
 	import { onMount } from 'svelte';
 	import { Ok, tryAsync } from 'wellcrafted/result';
 	import GameTopBar from '../game-top-bar.svelte';
-	import { getFileSystemContext, getGamesContext } from '../context';
+	import { getFileSystemContext } from '../context';
 
 	const fileSystem = getFileSystemContext();
-	const games = getGamesContext();
 	let invitationInput = $state('');
 	let folderName = $state('shared-project');
 	let errorMessage = $state('');
@@ -117,7 +115,6 @@
 			return;
 		}
 		const metadata = opened.data.metadataHandle.doc();
-		const components = await listProjectComponents(directory.data);
 		const closed = await opened.data.close();
 		if (!metadata || closed.error) {
 			errorMessage = closed.error?.message ?? 'The shared project metadata is unavailable.';
@@ -125,21 +122,6 @@
 			return;
 		}
 
-		if (games.existingGames && !games.existingGames.some((game) => game.name === name)) {
-			games.existingGames = [
-				...games.existingGames,
-				{
-					name,
-					description: metadata.description,
-					tags: [...metadata.tags],
-					decks: components.error
-						? []
-						: components.data
-								.filter((entry) => entry.kind === 'directory')
-								.map((entry) => ({ name: entry.name }))
-				}
-			].sort((left, right) => left.name.localeCompare(right.name));
-		}
 		await goto(resolve(`/games/${name}`));
 	}
 </script>

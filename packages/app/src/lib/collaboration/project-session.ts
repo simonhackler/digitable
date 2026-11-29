@@ -4,12 +4,14 @@ import type { ProjectDependencies, RequiredDocuments } from './dependencies';
 import { includesFsPath, pollDirectory } from '$lib/components/file-browser/adapters/watch';
 import {
 	Repo,
+	decodeHeads,
 	type AutomergeUrl,
 	type Doc,
 	type DocHandle,
 	type NetworkAdapterInterface,
 	type UrlHeads
 } from '@automerge/automerge-repo';
+import { hasHeads } from '@automerge/automerge';
 import { BroadcastChannelNetworkAdapter } from '@automerge/automerge-repo-network-broadcastchannel';
 import { createProjectPresence, type ProjectPresence } from './project-presence';
 import {
@@ -418,8 +420,13 @@ export async function openProjectSession(
 				) {
 					await waitForRootHeads(rootHandle, latestConfig.rootHeads);
 				}
-				let graph = imported?.projectHandle.url === rootHandle.url ? imported : activeBranch.graph;
-				if (checkingOut) graph = await resolveProjectGraph(projectRepo, rootHandle);
+				const retained =
+					imported?.projectHandle.url === rootHandle.url ? imported : activeBranch.graph;
+				let graph = await resolveProjectGraph(
+					projectRepo,
+					rootHandle,
+					checkingOut ? undefined : retained.memberHandles
+				);
 				const ensured = await ensureRulesDocument(
 					project,
 					projectRepo,
@@ -444,9 +451,6 @@ export async function openProjectSession(
 			let checkpointDirty = false;
 			let checkpointPaused = false;
 			const inventoryListeners = new Set<() => void>();
-			const notifyInventory = () => {
-				for (const listener of inventoryListeners) listener();
-			};
 			const checkpointListeners = new Map<DocHandle<unknown>, () => void>();
 			function replaceCheckpointListeners(): void {
 				const handles: DocHandle<unknown>[] = [
@@ -525,7 +529,6 @@ export async function openProjectSession(
 			const handles = new Map<string, Promise<DocHandle<ProjectMemberDocument>>>();
 			const loader = createProjectLoader(async (path) => {
 				const started = fileRevision(path);
-				const inventory = graph.project;
 				// File reads and document loading happen outside the project lock.
 				const listed = path === '@components' ? await project.list('components') : undefined;
 				if (listed?.error && listed.error.name !== 'NotFoundError')
@@ -595,7 +598,6 @@ export async function openProjectSession(
 					(!current || graph.memberHandles.get(current[0])?.url === current[1].url)
 				)
 					checked.set(path, current?.[1].url ?? 'absent');
-				if (inventory !== graph.project) notifyInventory();
 				if (rescan || pendingPaths.size) requestRefresh();
 			});
 			let refreshPromise: Promise<void> | undefined;
@@ -642,8 +644,12 @@ export async function openProjectSession(
 						for (const [id, member] of Object.entries(graph.projectHandle.doc()!.members))
 							if (graph.memberHandles.get(id)?.url !== member.url) expanded.add(member.path);
 						const components = expanded.delete('@components');
-						await Promise.all([...expanded].map((path) => loader.request(path, refreshPriority)));
+						const results = await Promise.allSettled(
+							[...expanded].map((path) => loader.request(path, refreshPriority))
+						);
 						if (components) await loader.request('@components', refreshPriority);
+						const failed = results.find((result) => result.status === 'rejected');
+						if (failed?.status === 'rejected') throw failed.reason;
 					} while (refreshAgain || rescan || pendingPaths.size);
 				})().finally(() => {
 					refreshPromise = undefined;
@@ -691,6 +697,7 @@ export async function openProjectSession(
 			for (const id of repaired.reconcileMemberIds)
 				pendingPaths.add(graph.project.members[id].path);
 			const rootListener = () => {
+				for (const listener of inventoryListeners) listener();
 				const current = graph.projectHandle.doc()!;
 				for (const [id, member] of Object.entries(current.members)) {
 					if (
@@ -996,7 +1003,6 @@ export async function openProjectSession(
 					replaceCheckpointListeners();
 					reconciler.replaceMembers(managedMembers(graph, config), config);
 					await reconciler.removePathsWhileLocked(removedPaths);
-					notifyInventory();
 				});
 				void reconciler.requestReconcile(changedIds);
 			}
@@ -1044,7 +1050,6 @@ export async function openProjectSession(
 					replaceCheckpointListeners();
 					reconciler.replaceMembers(managedMembers(graph, config), config);
 					await reconciler.removePathsWhileLocked(removedPaths);
-					notifyInventory();
 				});
 				await reconciler.requestReconcile(reconcileMemberIds);
 				await reconciler.reconcileOrThrow();
@@ -1071,7 +1076,6 @@ export async function openProjectSession(
 					replaceCheckpointListeners();
 					reconciler.replaceMembers(managedMembers(graph, config), config);
 					await reconciler.removePathsWhileLocked(removedPaths);
-					notifyInventory();
 				});
 				await reconciler.requestReconcile(reconcileMemberIds);
 				await reconciler.reconcileOrThrow();
@@ -1791,19 +1795,21 @@ function memberHandle(graph: ProjectGraph, memberId: string): DocHandle<ProjectM
 }
 
 async function waitForRootHeads<T>(handle: DocHandle<T>, heads: UrlHeads): Promise<void> {
-	if (!heads.length || handle.view(heads).doc()) return;
+	const expected = decodeHeads(heads);
 	await new Promise<void>((resolve, reject) => {
 		const timeout = setTimeout(() => {
-			handle.off('change', check);
+			handle.off('heads-changed', check);
 			reject(new Error('Timed out waiting for the Automerge project root to synchronize.'));
 		}, 10_000);
 		const check = () => {
-			if (!handle.view(heads).doc()) return;
+			const document = handle.doc();
+			if (!document || !hasHeads(document, expected)) return;
 			clearTimeout(timeout);
-			handle.off('change', check);
+			handle.off('heads-changed', check);
 			resolve();
 		};
-		handle.on('change', check);
+		handle.on('heads-changed', check);
+		check();
 	});
 }
 

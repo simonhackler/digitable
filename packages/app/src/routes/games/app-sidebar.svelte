@@ -98,12 +98,14 @@
 	{:else}
 		<Sidebar.Content>
 			{#if projectSession}
-				<CreateMenu
-					activeGame={activeProject}
-					fileSystem={projectFolderResult.data}
-					{projectSession}
-					{peers}
-				/>
+				{#key projectSession}
+					<CreateMenu
+						activeGame={activeProject}
+						fileSystem={projectFolderResult.data}
+						{projectSession}
+						{peers}
+					/>
+				{/key}
 			{/if}
 			<ExportMenu activeGame={activeProject} {peers} />
 			<PlaySidebarMenu activeGame={activeProject} {peers} />

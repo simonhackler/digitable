@@ -52,6 +52,7 @@ the resolved references rather than a separate, unused readiness promise.
   use this when they need the whole project. `session.snapshot()` provides the same
   complete-snapshot guarantee to imperative callers.
 - `components()` reads the root inventory without loading component documents.
+  Its subscription follows root changes directly, including remote deletions.
   Sidebar updates must not take full project snapshots.
 - Historical dependencies load checkpoint versions and never reconcile live files.
 
@@ -59,6 +60,10 @@ Background work is bounded, and foreground requests have priority. File discover
 and document loading happen outside the project lock; inventory updates and file
 reconciliation run in bounded units under it. Page loading and local saving have
 their own UI; background loading status is tracked without a banner above the top bar.
+Transactions wait for the stored root revisions with Automerge's `hasHeads` before
+changing inventory. Creating a historical view is not a readiness check. A failed
+member load does not prevent the remaining files and component directory inventory
+from being reconciled.
 
 Fresh imports still initialize a complete graph. Branch checkout finishes replacing
 the working tree before publishing its new session. Close drains synchronization,
@@ -73,3 +78,9 @@ copied legacy projects are not incorrectly treated as current.
 
 Workspace discovery reads names, descriptions, and tags progressively. It neither
 migrates projects nor loads component inventories, and does not gate opening.
+`observeProjects` owns the projects list and observes directory membership and
+`game.json` changes, with depth-limited polling when native observation is unavailable.
+Create, join, and delete flows update the filesystem rather than maintaining their
+own copies of the list. Removing an open project closes its session and offers a
+route back to the games overview. Worktree writes may create children of an opened
+directory, but cannot recreate the directory after it has been deleted.

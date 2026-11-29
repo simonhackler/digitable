@@ -1,8 +1,8 @@
 import { dev } from '$app/environment';
 import { error, json, type RequestHandler } from '@sveltejs/kit';
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
-import { watch } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
+import { watch } from 'chokidar';
+import { dirname, join, relative, sep } from 'node:path';
 import { parseFsPath } from '$lib/components/file-browser/adapters/adapter';
 import { includesFsPath } from '$lib/components/file-browser/adapters/watch';
 
@@ -39,18 +39,31 @@ export const GET: RequestHandler = async ({ url, request }) => {
 	const operation = url.searchParams.get('operation');
 	if (operation === 'watch') {
 		const ignore = url.searchParams.getAll('ignore');
+		const depth = Number(url.searchParams.get('depth') ?? Infinity);
 		const encoder = new TextEncoder();
 		let stop = () => {};
 		const stream = new ReadableStream<Uint8Array>({
 			start(controller) {
 				let stopped = false;
-				const watcher = watch(path, { recursive: true }, (_event, filename) => {
+				// Atomic saves replace file inodes. Chokidar reattaches their watches;
+				// Node's recursive fs.watch can keep watching the replaced inode instead.
+				const watcher = watch(path, {
+					ignoreInitial: true,
+					followSymlinks: false,
+					depth: Number.isFinite(depth) ? Math.max(0, depth - 1) : undefined,
+					ignored: (filename) => {
+						const child = relative(path, filename).split(sep).join('/');
+						return (
+							includesFsPath(ignore, child) ||
+							child.split('/').some((part) => part.startsWith('.digitable-write-'))
+						);
+					}
+				});
+				watcher.on('all', (_event, filename) => {
 					if (stopped) return;
-					const relative = filename?.toString().split(sep).join('/');
-					if (relative && includesFsPath(ignore, relative)) return;
-					controller.enqueue(
-						encoder.encode(`data: ${JSON.stringify(relative ? [relative] : null)}\n\n`)
-					);
+					const child = relative(path, filename).split(sep).join('/');
+					if (child && child.split('/').length > depth) return;
+					controller.enqueue(encoder.encode(`data: ${JSON.stringify(child ? [child] : null)}\n\n`));
 				});
 				const heartbeat = setInterval(
 					() => controller.enqueue(encoder.encode(': keepalive\n\n')),
@@ -59,7 +72,7 @@ export const GET: RequestHandler = async ({ url, request }) => {
 				stop = () => {
 					if (stopped) return;
 					stopped = true;
-					watcher.close();
+					void watcher.close();
 					clearInterval(heartbeat);
 					request.signal.removeEventListener('abort', stop);
 				};
@@ -68,7 +81,10 @@ export const GET: RequestHandler = async ({ url, request }) => {
 					controller.error(cause);
 				});
 				request.signal.addEventListener('abort', stop, { once: true });
-				controller.enqueue(encoder.encode(': watching\n\n'));
+				watcher.on('ready', () => {
+					// Cover changes during the initial directory traversal.
+					if (!stopped) controller.enqueue(encoder.encode('data: null\n\n'));
+				});
 				if (request.signal.aborted) stop();
 			},
 			cancel() {
@@ -106,6 +122,9 @@ export const GET: RequestHandler = async ({ url, request }) => {
 export const POST: RequestHandler = async ({ request, url }) => {
 	const root = await realpath(projectsPath());
 	if (request.headers.get('origin') !== url.origin) error(403, 'Invalid origin.');
+	// An opened directory can create children, but must never recreate its own deleted root.
+	const directory = url.searchParams.get('root');
+	if (directory) await pathInProjects(root, directory);
 	const operation = url.searchParams.get('operation');
 	const path = await pathInProjects(
 		root,

@@ -13,7 +13,7 @@
 	} from './context';
 	import { generateAgentFiles } from '$lib/utils/agent-generator.js';
 	import { DevProjectsAdapter } from '$lib/dev-projects/adapter';
-	import { isPlaytestImportFolderName } from '$lib/playtests/project-transfer';
+	import { observeProjects } from '$lib/workspace/project-discovery';
 	import { Button } from '$lib/components/ui/button';
 	import { migrateProjectLayout } from '$lib/workspace/project-layout';
 	import { onDestroy } from 'svelte';
@@ -23,14 +23,13 @@
 		createProjectNetwork,
 		createDocumentState,
 		createProjectPresenceState,
-		gameMetadataMaterializer,
 		openProjectSession,
 		projectPresencePage,
 		setPresenceSurfaceRegistry,
 		type ProjectSession
 	} from '$lib/collaboration';
 	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
-	import { Ok, trySync } from 'wellcrafted/result';
+	import { Ok } from 'wellcrafted/result';
 	import CollaborativeCursorLayer from '$lib/collaboration/collaborative-cursor-layer.svelte';
 
 	let fileSystemState: { adapter: FsDir | null } = $state({ adapter: null });
@@ -38,7 +37,20 @@
 	let viewFileSystemState: { adapter: FsDir | null } = $state({ adapter: null });
 	setFileSystemContext(viewFileSystemState);
 	const gamesState: { existingGames: Game[] | null } = $state({ existingGames: null });
-	const games = $derived(gamesState.existingGames);
+	let decks: Game['decks'] = $state([]);
+	const games = $derived(
+		gamesState.existingGames?.map((game) => {
+			const active = activeProjectState.current;
+			if (active?.key !== game.name) return game;
+			const metadata = active.metadata.current;
+			return {
+				...game,
+				description: metadata?.description ?? game.description,
+				tags: metadata?.tags ?? game.tags,
+				decks
+			};
+		}) ?? null
+	);
 	setGamesContext(gamesState);
 	const activeProjectState: ActiveProjectState = $state({
 		phase: 'idle',
@@ -59,6 +71,7 @@
 	setPresenceSurfaceRegistry(surfaces);
 	let projectGeneration = 0;
 	let workspaceGeneration = 0;
+	let stopDiscovery: (() => void) | undefined;
 	let closing = Promise.resolve<Awaited<ReturnType<ProjectSession['close']>>>(Ok(undefined));
 	let opening: Promise<void> = Promise.resolve();
 	let openingTarget: { adapter: FsDir | null; view: string } | undefined;
@@ -197,97 +210,51 @@
 			return;
 		}
 
-		const metadata = opened.data.metadataHandle.doc()!;
-		gamesState.existingGames = [
-			...(gamesState.existingGames ?? []).filter((game) => game.name !== gameName),
-			{
-				name: gameName,
-				description: metadata.description,
-				tags: [...metadata.tags],
-				decks: opened.data.components().map(({ name }) => ({ name }))
-			}
-		];
 		activeProjectState.current = {
 			key: gameName,
 			viewKey: activeViewKey,
 			session: opened.data,
 			presence: createProjectPresenceState(opened.data.presence),
-			metadata: createDocumentState(opened.data.metadataHandle, (metadata) => {
-				if (generation !== projectGeneration || !metadata || !gamesState.existingGames) return;
-				gamesState.existingGames = gamesState.existingGames.map((game) =>
-					game.name === gameName
-						? { ...game, description: metadata.description, tags: [...metadata.tags] }
-						: game
-				);
-			})
+			metadata: createDocumentState(opened.data.metadataHandle)
 		};
 		viewFileSystemState.adapter = fileSystem;
 		configurePresence(opened.data);
 		opened.data.subscribeInventory(() => {
-			if (generation !== projectGeneration || !gamesState.existingGames) return;
-			const decks = opened.data.components().map(({ name }) => ({ name }));
-			const current = gamesState.existingGames.find((game) => game.name === gameName);
-			if (
-				current &&
-				current.decks.length === decks.length &&
-				current.decks.every((deck, index) => deck.name === decks[index].name)
-			)
-				return;
-			gamesState.existingGames = gamesState.existingGames.map((game) =>
-				game.name === gameName ? { ...game, decks } : game
-			);
+			if (generation === projectGeneration)
+				decks = opened.data.components().map(({ name }) => ({ name }));
 		});
 		activeProjectState.phase = 'ready';
-	}
-	async function getGames(fileSystem: Readonly<FsDir>, generation: number) {
-		const root = await fileSystem.list();
-		if (root.error) {
-			if (generation !== workspaceGeneration) return;
-			discoveryError = root.error.message;
-			gamesState.existingGames ??= [];
-			return;
-		}
-
-		for (const entry of root.data) {
-			if (generation !== workspaceGeneration) return;
-			if (entry.kind !== 'directory') continue;
-			if (isPlaytestImportFolderName(entry.name)) continue;
-
-			const projectPath = entry.name;
-			const projectDir = await fileSystem.openDir(projectPath);
-			if (projectDir.error) continue;
-
-			const gameFile = await projectDir.data.readText('game.json');
-			if (gameFile.error) continue;
-			const { data: metadata } = trySync({
-				try: () => gameMetadataMaterializer.parse(gameFile.data, { hash: '' }),
-				catch: () => Ok(null)
-			});
-
-			if (generation !== workspaceGeneration) return;
-			if (gamesState.existingGames?.some((game) => game.name === entry.name)) continue;
-			gamesState.existingGames = [
-				...(gamesState.existingGames ?? []),
-				{
-					name: entry.name,
-					decks: [],
-					description: metadata?.description ?? '',
-					tags: metadata?.tags ?? []
-				}
-			];
-		}
-		if (generation === workspaceGeneration) gamesState.existingGames ??= [];
 	}
 
 	async function onSetProjectsAdapter(adapter: FsDir) {
 		const generation = ++workspaceGeneration;
+		stopDiscovery?.();
 		await closeActiveProject();
 		if (generation !== workspaceGeneration) return;
 		discoveryError = '';
 		gamesState.existingGames = null;
 		fileSystemState.adapter = adapter;
 		viewFileSystemState.adapter = adapter;
-		void getGames(adapter, generation);
+		void observeProjects(adapter, {
+			onChange: (projects) => {
+				if (generation === workspaceGeneration)
+					gamesState.existingGames = projects.map((project) => ({ ...project, decks: [] }));
+			},
+			onRemove: (name) => {
+				if (generation !== workspaceGeneration || activeProjectState.current?.key !== name) return;
+				void closeActiveProject();
+				// The directory is gone; a failed flush must not prevent opening another project.
+				closing = closing.then(() => Ok(undefined));
+				activeProjectState.phase = 'error';
+				activeProjectState.error = `Project "${name}" was removed from this workspace.`;
+			},
+			onError: (message) => {
+				if (generation === workspaceGeneration) discoveryError = message;
+			}
+		}).then((stop) => {
+			if (generation !== workspaceGeneration) return stop();
+			stopDiscovery = stop;
+		});
 		if (!(adapter instanceof DevProjectsAdapter)) void generateAgentFiles(adapter);
 		await openActiveProject(adapter, page.params.gameName);
 	}
@@ -306,6 +273,7 @@
 
 	onDestroy(() => {
 		workspaceGeneration += 1;
+		stopDiscovery?.();
 		surfaces.close();
 		void closeActiveProject();
 	});

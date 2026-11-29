@@ -14,7 +14,7 @@ export type FsOperation =
 
 /** null means the watcher lost detail and the directory must be rescanned. */
 export type FsChanges = readonly string[] | null;
-export type FsWatchOptions = { ignore?: readonly string[] };
+export type FsWatchOptions = { ignore?: readonly string[]; depth?: number };
 
 export type FsEntry = {
 	name: string;

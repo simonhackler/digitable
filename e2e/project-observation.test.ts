@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test as base } from '@playwright/test';
 import {
 	openOpfsSeedPage,
 	readOpfsText,
@@ -7,13 +7,10 @@ import {
 	writeOpfsText
 } from './helpers/opfs';
 
-for (const observation of ['native', 'fallback']) {
-	test(`${observation} observation imports directory changes and preserves app edits across tabs`, async ({
-		playwright,
-		browser: defaultBrowser
-	}, testInfo) => {
-		test.setTimeout(60000);
-		const browser =
+const test = base.extend<{ observation: 'native' | 'fallback' }>({
+	observation: ['native', { option: true }],
+	context: async ({ browser, playwright, observation, baseURL }, use) => {
+		const fallback =
 			observation === 'fallback'
 				? await playwright.chromium.launch({
 						executablePath: process.env.PLAYWRIGHT_LAUNCH_OPTIONS_EXECUTABLE_PATH,
@@ -23,10 +20,59 @@ for (const observation of ['native', 'fallback']) {
 							'--disable-blink-features=FileSystemObserver'
 						]
 					})
-				: defaultBrowser;
-		const context = await browser.newContext({ baseURL: testInfo.project.use.baseURL });
-		try {
-			const page = await context.newPage();
+				: undefined;
+		const context = await (fallback ?? browser).newContext({ baseURL });
+		await use(context);
+		await context.close();
+		await fallback?.close();
+	}
+});
+
+for (const observation of ['native', 'fallback'] as const) {
+	test.describe(observation, () => {
+		test.use({ observation });
+
+		test('workspace discovery follows project additions and deletion across open tabs', async ({
+			page
+		}) => {
+			await openOpfsSeedPage(page);
+			const metadata = JSON.stringify({
+				name: 'Observed game',
+				minPlayers: 1,
+				maxPlayers: 4,
+				description: 'Existing project',
+				tags: []
+			});
+			await writeOpfsFiles(page, {
+				'/removed/game.json': metadata,
+				'/remaining/game.json': metadata
+			});
+			await useBrowserStorage(page);
+			await expect(page.getByRole('main').getByText('removed', { exact: true })).toBeVisible();
+			const peer = await page.context().newPage();
+			await peer.goto('/app/games/removed');
+			await expect(peer.getByLabel('Game Description')).toHaveValue('Existing project');
+			await page.evaluate(async () => {
+				const root = await navigator.storage.getDirectory();
+				await root.removeEntry('removed', { recursive: true });
+			});
+			await expect(page.getByRole('main').getByText('removed', { exact: true })).toHaveCount(0);
+			await peer.getByRole('link', { name: 'Back to games', exact: true }).click();
+			await peer.getByText('remaining', { exact: true }).click();
+			await expect(peer.getByLabel('Game Description')).toHaveValue('Existing project');
+			await peer.getByLabel('Game Description').fill('Still editable after deletion');
+			await peer.getByRole('button', { name: 'Update', exact: true }).click();
+			await expect(peer.getByText('Game updated successfully!')).toBeVisible();
+			await writeOpfsFiles(page, { '/added/game.json': metadata });
+			await page.getByRole('main').getByText('added', { exact: true }).click();
+			await expect(page.getByLabel('Game Description')).toHaveValue('Existing project');
+		});
+
+		test('observation imports directory changes and preserves app edits across tabs', async ({
+			page,
+			context
+		}) => {
+			test.setTimeout(60000);
 			const project = 'observed-project';
 			await openOpfsSeedPage(page);
 			expect(await page.evaluate(() => 'FileSystemObserver' in globalThis)).toBe(
@@ -101,9 +147,6 @@ for (const observation of ['native', 'fallback']) {
 			);
 			await peer.reload();
 			await expect(peer.getByLabel('Game Description')).toHaveValue('Edited through Automerge');
-		} finally {
-			await context.close();
-			if (observation === 'fallback') await browser.close();
-		}
+		});
 	});
 }

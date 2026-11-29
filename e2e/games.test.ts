@@ -214,6 +214,15 @@ gamesTest('create new deck and delete it', async (page) => {
 
 	await expect(page).toHaveURL(new RegExp(`/app/games/western-cards/decks/${deckName}/editor`));
 	await expect(page.getByRole('link', { name: deckName, exact: true })).toBeVisible();
+	for (let attempt = 0; attempt < 3; attempt++) {
+		await page.reload();
+		await showDeckInSidebar(page, deckName);
+		await page.getByRole('button', { name: `More for ${deckName}` }).click();
+		await page.getByRole('menuitem', { name: 'Spreadsheet', exact: true }).click();
+		await expect(page).toHaveURL(new RegExp(`/app/games/western-cards/decks/${deckName}/data`));
+		await page.getByRole('link', { name: deckName, exact: true }).click();
+		await expect(page).toHaveURL(new RegExp(`/app/games/western-cards/decks/${deckName}/editor`));
+	}
 	await page.reload();
 	await expect(page).toHaveURL(new RegExp(`/app/games/western-cards/decks/${deckName}/editor`));
 	await showDeckInSidebar(page, deckName);

@@ -18,7 +18,11 @@ export async function pollDirectory(
 			entries.data.map(async (entry): Promise<Array<[string, string]>> => {
 				const child = joinFsPath(path, entry.name);
 				if (includesFsPath(options.ignore ?? [], child)) return [];
-				if (entry.kind === 'directory') return [[child, 'directory'], ...(await snapshot(child))];
+				if (entry.kind === 'directory')
+					return [
+						[child, 'directory'],
+						...(child.split('/').length < (options.depth ?? Infinity) ? await snapshot(child) : [])
+					];
 				const file = await fs.read(child);
 				if (file.error?.name === 'NotFoundError') return [];
 				if (file.error) throw new Error(file.error.message);
@@ -114,7 +118,11 @@ export async function observeDirectory(
 					...(record.relativePathMovedFrom ? [record.relativePathMovedFrom.join('/')] : [])
 				])
 			)
-		].filter((path) => !includesFsPath(options.ignore ?? [], path));
+		].filter(
+			(path) =>
+				path.split('/').length <= (options.depth ?? Infinity) &&
+				!includesFsPath(options.ignore ?? [], path)
+		);
 		if (paths.length) onChange(paths);
 	});
 	const observed = await tryAsync({

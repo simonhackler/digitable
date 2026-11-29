@@ -27,11 +27,13 @@
 	import SidebarPresenceAvatars from './sidebar-presence-avatars.svelte';
 	import { page } from '$app/state';
 	import { projectViewHref } from './project-view-url';
+	import { untrack } from 'svelte';
+	import { assert } from '$lib/utils/assert';
 
 	let {
 		activeGame,
 		fileSystem,
-		projectSession,
+		projectSession: session,
 		peers
 	}: {
 		activeGame: Game | null;
@@ -39,6 +41,10 @@
 		projectSession: ProjectSession;
 		peers: RemotePresenceState[];
 	} = $props();
+	// The parent keys this component by session. Portalled content must retain
+	// that session rather than reading the parent's nullable loading state.
+	const projectSession = untrack(() => session);
+	assert(projectSession, 'Deck menus require an open project session.');
 
 	function pagePeers(routeIds: string | string[], deckName?: string): RemotePresenceState[] {
 		return peersOnProjectPages(peers, routeIds, {
@@ -137,7 +143,7 @@
 										{/snippet}
 									</DropdownMenu.Trigger>
 									<DropdownMenu.Content class="w-24 rounded-lg">
-										{@const path = `/games/${activeGame!.name}/decks/${deck.name}`}
+										{@const path = `/games/${projectSession.name}/decks/${deck.name}`}
 										{/* @ts-expect-error paths*/ null}
 										<DropdownMenu.Item
 											onSelect={() => goto(projectViewHref(resolve(`${path}/editor`), page.url))}
@@ -170,7 +176,7 @@
 											<DropdownMenu.Separator />
 											<DropdownMenu.Item
 												variant="destructive"
-												onSelect={() => deleteDeck(activeGame!.name, deck)}
+												onSelect={() => deleteDeck(projectSession.name, deck)}
 												class="flex w-full justify-start gap-2"
 											>
 												<Trash2 />

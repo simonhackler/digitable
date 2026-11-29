@@ -55,18 +55,9 @@
   googleClientSecret = builtins.getEnv "GOOGLE_CLIENT_SECRET";
   discordClientId = builtins.getEnv "DISCORD_CLIENT_ID";
   discordClientSecret = builtins.getEnv "DISCORD_CLIENT_SECRET";
-  playwrightChromium = pkgs.runCommand "playwright-chromium-executable" {} ''
-    chromium_dir="$(echo ${pkgs.playwright-driver.browsers}/chromium-*)"
-
-    if [ -x "$chromium_dir/chrome-linux/chrome" ]; then
-      ln -s "$chromium_dir/chrome-linux/chrome" "$out"
-    elif [ -x "$chromium_dir/chrome-linux64/chrome" ]; then
-      ln -s "$chromium_dir/chrome-linux64/chrome" "$out"
-    else
-      echo "Could not find Playwright Chromium executable in $chromium_dir" >&2
-      exit 1
-    fi
-  '';
+  # The bundled Playwright Chromium 153 crashes when IndexedDB restores directory
+  # handles. Use the newer stable Chromium from the same pinned nixpkgs instead.
+  playwrightChromium = lib.getExe pkgs.chromium;
   caddyfile = pkgs.writeText "digitable-devenv.Caddyfile" ''
     {
       admin off

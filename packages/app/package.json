@@ -55,6 +55,7 @@
 		"@zumer/snapdom": "^2.0.1",
 		"better-auth": "1.6.23",
 		"boardgame-server": "workspace:*",
+		"chokidar": "^6.0.0",
 		"client-zip": "^2.5.0",
 		"html-to-image": "^1.11.13",
 		"idb-keyval": "^6.2.2",
