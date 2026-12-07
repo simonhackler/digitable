@@ -146,7 +146,7 @@ export type ProjectMemberDocumentByKind = {
 	'component-data': ComponentDataDocument;
 	'component-svg': SvgDocument;
 	rules: MarkdownFileDocument;
-	'table-setup': TextFileDocument;
+	'table-setup': SvgDocument | TextFileDocument;
 	'feedback-registry': TextFileDocument;
 	'feedback-markdown': TextFileDocument;
 	asset: BinaryFileDocument;

@@ -1,0 +1,129 @@
+import { page } from '$app/state';
+import { hasHeads } from '@automerge/automerge';
+import { decodeHeads, type UrlHeads } from '@automerge/automerge-repo';
+import type { RemoteSvgInteraction, SvgClaim, SvgInteractionEvent } from '@svg-table/svgeditor';
+import { projectPresencePage } from './presence-page';
+import { presenceColor } from './project-presence';
+import type { ProjectSession } from './project-session';
+import type {
+	ProjectSvgInteractionChannel,
+	ProjectSvgInteractionLease
+} from './project-svg-interactions';
+import type { RequiredMember } from './required-documents.svelte';
+
+type SvgBinding = Pick<
+	RequiredMember<'component-svg', true>,
+	'svg' | 'svgHandle' | 'heads' | 'changeSvg'
+>;
+
+/** Shared document commits and ephemeral interaction handoff for SVG editors. */
+export function createSvgEditorCollaboration(
+	session: () => ProjectSession,
+	binding: () => SvgBinding
+) {
+	let remoteInteractions = $state.raw<RemoteSvgInteraction[]>([]);
+	let blockedClaims = $state.raw<SvgClaim[]>([]);
+	let channel = $state.raw<ProjectSvgInteractionChannel | null>(null);
+	let frozen = $state.raw<{ binding: SvgBinding; svg: string } | null>(null);
+	let activeId: string | null = null;
+	let lease: ProjectSvgInteractionLease | null = null;
+	let baseHeads: UrlHeads | null = null;
+	let commitHeads: UrlHeads | null = null;
+	const svg = $derived(frozen?.binding === binding() ? frozen.svg : binding().svg);
+
+	$effect(() => {
+		const handle = binding().svgHandle;
+		const project = session();
+		if (!handle || project.readOnly) return;
+		const pageId = projectPresencePage(page.route.id, page.params).id;
+		const current = project.svgInteractions.forDocument(String(handle.documentId), pageId);
+		channel = current;
+		const unsubscribe = current.subscribe((state) => {
+			queueMicrotask(() => {
+				if (channel !== current) return;
+				remoteInteractions = [...state.handoffs, ...state.active].map((interaction) => ({
+					...interaction,
+					color: presenceColor(interaction.instanceId)
+				}));
+				blockedClaims = state.claims;
+			});
+		});
+		const observeHeads = () =>
+			current.observeHeads((heads) => hasHeads(handle.fullDoc(), decodeHeads(heads)));
+		handle.on('change', observeHeads);
+		observeHeads();
+		return () => {
+			lease?.cancel();
+			lease = null;
+			activeId = null;
+			baseHeads = null;
+			commitHeads = null;
+			frozen = null;
+			if (channel === current) channel = null;
+			unsubscribe();
+			handle.off('change', observeHeads);
+			current.dispose();
+			remoteInteractions = [];
+			blockedClaims = [];
+		};
+	});
+
+	return {
+		get svg() {
+			return svg;
+		},
+		get remoteInteractions() {
+			return remoteInteractions;
+		},
+		get blockedClaims() {
+			return blockedClaims;
+		},
+		commit(source: string) {
+			const current = binding();
+			if (!current.svgHandle) return false;
+			commitHeads = current.changeSvg(source, baseHeads ?? current.heads);
+			return true;
+		},
+		interaction(event: CustomEvent<SvgInteractionEvent>) {
+			const interaction = event.detail;
+			const current = binding();
+			if (interaction.phase === 'start') {
+				commitHeads = null;
+				frozen = { binding: current, svg };
+				activeId = interaction.interactionId;
+				baseHeads = [...current.heads] as UrlHeads;
+				lease = null;
+				const active = channel;
+				if (active) {
+					queueMicrotask(() => {
+						if (activeId !== interaction.interactionId || channel !== active) return;
+						lease = active.begin({
+							interactionId: interaction.interactionId,
+							kind: interaction.preview.kind,
+							nodeIds: interaction.nodeIds,
+							claims: interaction.claims,
+							baseHeads: current.heads,
+							preview: interaction.preview
+						});
+					});
+				}
+				return;
+			}
+			if (interaction.interactionId !== activeId) return;
+			if (interaction.phase === 'update') {
+				lease?.update(interaction.preview);
+				return;
+			}
+			if (interaction.phase === 'commit') {
+				lease?.update(interaction.preview);
+				lease?.handoff(commitHeads ?? current.heads);
+			}
+			if (interaction.phase === 'cancel') lease?.cancel();
+			lease = null;
+			activeId = null;
+			baseHeads = null;
+			commitHeads = null;
+			frozen = null;
+		}
+	};
+}

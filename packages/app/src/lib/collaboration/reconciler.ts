@@ -24,7 +24,7 @@ import {
 	type TextFileDocument
 } from './model';
 import { textFileMaterializer } from './text-file';
-import { svgFileMaterializer } from './svg-file';
+import { svgFileMaterializer, tableSvgMaterializer } from './svg-file';
 import {
 	materializedStatesEqual,
 	readPendingMaterialization,
@@ -66,6 +66,13 @@ type SvgMember = {
 	materializer: typeof svgFileMaterializer;
 };
 
+type TableMember = {
+	id: string;
+	path: string;
+	handle: DocHandle<SvgDocument | TextFileDocument>;
+	materializer: typeof tableSvgMaterializer;
+};
+
 type MarkdownMember = {
 	id: string;
 	path: string;
@@ -84,6 +91,7 @@ export type ManagedMember =
 	| MetadataMember
 	| ComponentDataMember
 	| SvgMember
+	| TableMember
 	| TextMember
 	| MarkdownMember
 	| BinaryMember;
@@ -121,6 +129,14 @@ export function managedMember(
 			path: member.path,
 			handle: handle as DocHandle<SvgDocument>,
 			materializer: svgFileMaterializer
+		};
+	}
+	if (member.kind === 'table-setup') {
+		return {
+			id,
+			path: member.path,
+			handle: handle as DocHandle<SvgDocument | TextFileDocument>,
+			materializer: tableSvgMaterializer
 		};
 	}
 	if (member.kind === 'rules') {
@@ -161,6 +177,7 @@ export function serializeManagedMember(member: ManagedMember): Uint8Array {
 		return serializeTyped(member as ComponentDataMember);
 	if (member.materializer.kind === 'rules') return serializeTyped(member as MarkdownMember);
 	if (member.materializer.kind === 'component-svg') return serializeTyped(member as SvgMember);
+	if (member.materializer.kind === 'table-setup') return serializeTyped(member as TableMember);
 	return serializeTyped(member as TextMember);
 }
 
@@ -406,6 +423,10 @@ export function createProjectReconciler({
 			}
 			if (member.materializer.kind === 'component-svg') {
 				await reconcileTyped(member as SvgMember, restoreHash);
+				return;
+			}
+			if (member.materializer.kind === 'table-setup') {
+				await reconcileTyped(member as TableMember, restoreHash);
 				return;
 			}
 			await reconcileTyped(member as TextMember, restoreHash);

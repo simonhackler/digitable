@@ -215,6 +215,15 @@ in {
 
   processes.postgres.ready = lib.mkForce null;
 
+  tasks."dev:urls" = {
+    exec = ''
+      printf 'Frontend: %s/app\nStudio:   %s\nDocs:     %s\n' \
+        '${studioOrigin}' '${studioOrigin}' '${docsOrigin}'
+    '';
+    showOutput = true;
+    before = ["devenv:enterShell"];
+  };
+
   tasks."svgcanvas:build" = {
     exec = ''
       cd svgedit

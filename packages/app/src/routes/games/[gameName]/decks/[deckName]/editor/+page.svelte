@@ -1,18 +1,11 @@
 <script lang="ts">
 	import { asset } from '$app/paths';
-	import { page } from '$app/state';
 	import {
 		createEditorController,
 		ReferenceEditor,
 		ReferenceEditorToolbar,
-		type ChangeEvent,
-		type RemoteSvgInteraction,
-		type SvgClaim,
-		type SvgDocument,
-		type SvgInteractionEvent
+		type ChangeEvent
 	} from '@svg-table/svgeditor';
-	import { hasHeads } from '@automerge/automerge';
-	import { decodeHeads, type DocHandle, type UrlHeads } from '@automerge/automerge-repo';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Card, CardContent } from '$lib/components/ui/card/index.js';
 	import { Input } from '$lib/components/ui/input/index.js';
@@ -29,12 +22,12 @@
 	import GameTopBar from '../../../../game-top-bar.svelte';
 	import { Separator } from '$lib/components/ui/separator';
 	import { createPresenceRegionAttachment } from '$lib/collaboration/presence-surfaces';
-	import { projectPresencePage } from '$lib/collaboration/presence-page';
-	import { presenceColor } from '$lib/collaboration/project-presence';
-	import type {
-		ProjectSvgInteractionChannel,
-		ProjectSvgInteractionLease
-	} from '$lib/collaboration/project-svg-interactions';
+	import { createSvgEditorCollaboration } from '$lib/collaboration/svg-editor.svelte';
+	import {
+		ORIGINAL_HREF_ATTR,
+		resolveSvgEditorImages,
+		restoreSvgEditorImages
+	} from '$lib/collaboration/svg-editor-images';
 
 	const SVG_EDITOR_ASSET_BASE_PATH = asset('/svgedit/images');
 
@@ -52,8 +45,6 @@
 
 	const DEFAULT_TEXT_FONT_SIZE = 24;
 	const SVG_MIME_TYPE = 'image/svg+xml';
-	const XLINK_NS = 'http://www.w3.org/1999/xlink';
-	const ORIGINAL_HREF_ATTR = 'data-digitable-original-href';
 
 	const project = getActiveProjectContext();
 	let { data }: import('./$types').PageProps = $props();
@@ -136,19 +127,10 @@
 		applySvgMetaToRoot(root, meta);
 		return new XMLSerializer().serializeToString(doc);
 	};
-	const containsHeads = (handle: DocHandle<SvgDocument>, heads: UrlHeads) =>
-		hasHeads(handle.fullDoc(), decodeHeads(heads));
-
 	const frontBinding = $derived(documents.front);
 	const backBinding = $derived(documents.back);
-	let interactionSide = $state<Side | null>(null);
-	let interactionSvg = $state<string | null>(null);
-	const front = $derived(
-		interactionSide === 'front' && interactionSvg !== null ? interactionSvg : frontBinding.svg
-	);
-	const back = $derived(
-		interactionSide === 'back' && interactionSvg !== null ? interactionSvg : backBinding.svg
-	);
+	const front = $derived(frontBinding.svg);
+	const back = $derived(backBinding.svg);
 	const frontMeta = $derived(getSvgMeta(front));
 	const backMeta = $derived(getSvgMeta(back));
 	const sideIndex = $derived(deckSideIndex.sideIndex);
@@ -163,62 +145,18 @@
 	let uploadInput: HTMLInputElement | null = $state(null);
 	let imageSelectorOpen = $state(false);
 	let imagePickerTarget = $state<ImagePickerTarget | null>(null);
-	let remoteInteractions = $state.raw<RemoteSvgInteraction[]>([]);
-	let blockedClaims = $state.raw<SvgClaim[]>([]);
-	let interactionChannel = $state.raw<ProjectSvgInteractionChannel | null>(null);
-	let activeInteractionId: string | null = null;
-	let activeInteractionLease: ProjectSvgInteractionLease | null = null;
-	let activeInteractionBaseHeads: UrlHeads | null = null;
-	let pendingCommitHeads: UrlHeads | null = null;
 	const editorController = createEditorController();
-
-	$effect(() => {
-		const currentSide = side;
-		const handle = documents[currentSide]?.handle;
-		const pageId = projectPresencePage(page.route.id, page.params).id;
-		if (!handle) {
-			interactionChannel = null;
-			remoteInteractions = [];
-			blockedClaims = [];
-			return;
-		}
-		const channel = project.session.svgInteractions.forDocument(String(handle.documentId), pageId);
-		interactionChannel = channel;
-		const unsubscribe = channel.subscribe((state) => {
-			queueMicrotask(() => {
-				if (interactionChannel !== channel) return;
-				remoteInteractions = [...state.handoffs, ...state.active].map((interaction) => ({
-					...interaction,
-					color: presenceColor(interaction.instanceId)
-				}));
-				blockedClaims = state.claims;
-			});
-		});
-		const observeHeads = () =>
-			channel.observeHeads((commitHeads) => containsHeads(handle, commitHeads));
-		handle.on('change', observeHeads);
-		observeHeads();
-
-		return () => {
-			if (activeInteractionLease) activeInteractionLease.cancel();
-			activeInteractionLease = null;
-			activeInteractionId = null;
-			activeInteractionBaseHeads = null;
-			pendingCommitHeads = null;
-			interactionSide = null;
-			interactionSvg = null;
-			if (interactionChannel === channel) interactionChannel = null;
-			unsubscribe();
-			handle.off('change', observeHeads);
-			channel.dispose();
-			remoteInteractions = [];
-			blockedClaims = [];
-		};
-	});
-
-	const svg = $derived(side === 'front' ? front : back);
-	const editorSvg = $derived(await resolveSvgImagesForEditor(svg, game));
-	const activeMeta = $derived(side === 'front' ? frontMeta : backMeta);
+	const collaboration = createSvgEditorCollaboration(
+		() => project.session,
+		() => (side === 'front' ? frontBinding : backBinding)
+	);
+	const svg = $derived(collaboration.svg);
+	const editorSvg = $derived(
+		await resolveSvgEditorImages(svg, (href) =>
+			resolveSessionImageReference(project.session, game, href)
+		)
+	);
+	const activeMeta = $derived(getSvgMeta(svg));
 	const hasAnySvg = $derived(Boolean(front || back));
 	const preferredBlankSize = $derived(
 		getSvgCanvasSize(frontMeta) ??
@@ -255,20 +193,6 @@
 			return;
 		}
 		if (updateState) deckSideIndex.setSideIndex(sideIndexForSide(nextSide));
-	};
-
-	const getImageHref = (image: SVGImageElement) =>
-		image.getAttribute('href') ?? image.getAttribute('xlink:href') ?? '';
-
-	const setImageHref = (image: SVGImageElement, value: string) => {
-		const svgRoot =
-			image.ownerSVGElement ??
-			(image.ownerDocument.documentElement as unknown as SVGSVGElement | null);
-		if (svgRoot && !svgRoot.hasAttribute('xmlns:xlink')) {
-			svgRoot.setAttribute('xmlns:xlink', XLINK_NS);
-		}
-		image.setAttribute('href', value);
-		image.setAttributeNS(XLINK_NS, 'xlink:href', value);
 	};
 
 	const projectImagePathToSvgHref = (imagePath: string) =>
@@ -315,32 +239,6 @@
 		});
 	}
 
-	async function resolveSvgImagesForEditor(value: string, projectName: string) {
-		if (!value) return { value, objectUrls: [] };
-
-		const doc = new DOMParser().parseFromString(value, SVG_MIME_TYPE);
-		const root = doc.documentElement;
-		if (!root || root.tagName.toLowerCase() !== 'svg') return { value, objectUrls: [] };
-
-		const objectUrls: string[] = [];
-		await Promise.all(
-			Array.from(root.querySelectorAll<SVGImageElement>('image')).map(async (image) => {
-				const href = getImageHref(image).trim();
-				if (!href || isEmbeddedImageReference(href)) return;
-
-				const resolvedHref = await resolveSessionImageReference(project.session, projectName, href);
-				image.setAttribute(ORIGINAL_HREF_ATTR, href);
-				setImageHref(image, resolvedHref);
-				if (resolvedHref.startsWith('blob:')) objectUrls.push(resolvedHref);
-			})
-		);
-
-		return {
-			value: new XMLSerializer().serializeToString(doc),
-			objectUrls
-		};
-	}
-
 	function normalizeEditorSvg(value: string, meta: SvgMeta) {
 		if (!value) return value;
 
@@ -348,12 +246,7 @@
 		const root = doc.documentElement;
 		if (!root || root.tagName.toLowerCase() !== 'svg') return value;
 
-		for (const image of Array.from(root.querySelectorAll<SVGImageElement>('image'))) {
-			const originalHref = image.getAttribute(ORIGINAL_HREF_ATTR);
-			if (!originalHref) continue;
-			setImageHref(image, originalHref);
-			image.removeAttribute(ORIGINAL_HREF_ATTR);
-		}
+		restoreSvgEditorImages(root);
 		applySvgMetaToRoot(root, meta);
 
 		return new XMLSerializer().serializeToString(doc);
@@ -440,66 +333,8 @@
 		if (source === 'external') return;
 		if (!value) return;
 		const normalizedValue = normalizeEditorSvg(value, activeMeta);
-		const binding = side === 'front' ? frontBinding : backBinding;
-		if (binding.document) {
-			pendingCommitHeads = binding.changeSvg(
-				normalizedValue,
-				activeInteractionBaseHeads ?? binding.heads
-			);
-			return;
-		}
+		if (collaboration.commit(normalizedValue)) return;
 		void writeSvgSide(side, normalizedValue, { updateState: false });
-	};
-
-	const handleInteraction = (event: CustomEvent<SvgInteractionEvent>) => {
-		const interaction = event.detail;
-		const binding = side === 'front' ? frontBinding : backBinding;
-		if (interaction.phase === 'start') {
-			pendingCommitHeads = null;
-			interactionSide = side;
-			interactionSvg = svg;
-			activeInteractionId = interaction.interactionId;
-			activeInteractionBaseHeads = binding ? ([...binding.heads] as UrlHeads) : null;
-			activeInteractionLease = null;
-			const channel = interactionChannel;
-			if (channel && binding) {
-				queueMicrotask(() => {
-					if (activeInteractionId !== interaction.interactionId || interactionChannel !== channel)
-						return;
-					activeInteractionLease = channel.begin({
-						interactionId: interaction.interactionId,
-						kind: interaction.preview.kind,
-						nodeIds: interaction.nodeIds,
-						claims: interaction.claims,
-						baseHeads: binding.heads,
-						preview: interaction.preview
-					});
-				});
-			}
-			return;
-		}
-		if (interaction.interactionId !== activeInteractionId) return;
-		if (interaction.phase === 'update') {
-			activeInteractionLease?.update(interaction.preview);
-			return;
-		}
-		if (interaction.phase === 'commit') {
-			const commitHeads = pendingCommitHeads ?? binding?.heads;
-			if (commitHeads) {
-				activeInteractionLease?.update(interaction.preview);
-				activeInteractionLease?.handoff(commitHeads);
-			} else {
-				activeInteractionLease?.cancel();
-			}
-		} else {
-			activeInteractionLease?.cancel();
-		}
-		activeInteractionLease = null;
-		activeInteractionId = null;
-		activeInteractionBaseHeads = null;
-		pendingCommitHeads = null;
-		interactionSide = null;
-		interactionSvg = null;
 	};
 </script>
 
@@ -553,13 +388,13 @@
 					syncExternalValueUpdates={true}
 					centerOnExternalValueChange={false}
 					readonly={project.session.readOnly}
-					{remoteInteractions}
-					{blockedClaims}
+					remoteInteractions={collaboration.remoteInteractions}
+					blockedClaims={collaboration.blockedClaims}
 					imageToolAction={(controller) => openImagePicker('insert', controller)}
 					selectedImageChangeAction={(controller) => openImagePicker('replace', controller)}
 					selectedImageHrefApplyAction={applySvgEditorImageHref}
 					on:change={handleChange}
-					on:interaction={handleInteraction}
+					on:interaction={collaboration.interaction}
 				/>
 			</div>
 		{/key}

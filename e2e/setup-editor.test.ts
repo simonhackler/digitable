@@ -41,7 +41,22 @@ test('map table setup remains usable after moving a card', async ({ page }) => {
 	const moved = await card.getAttribute('transform');
 	expect(moved).not.toBe(before);
 	const saved = await readOpfsText(page, '/map/setup/table.svg');
-	expect(saved.length).toBeLessThan(original.length * 2);
+	// Structured SVG adds per-path-command CRDT identities; compare the artwork itself.
+	const sizes = await page.evaluate(
+		(sources) =>
+			sources.map((source) => {
+				const doc = new DOMParser().parseFromString(source, 'image/svg+xml');
+				for (const element of doc.querySelectorAll('*')) {
+					for (const attribute of Array.from(element.attributes)) {
+						if (attribute.name.startsWith('data-svg-table-'))
+							element.removeAttribute(attribute.name);
+					}
+				}
+				return new XMLSerializer().serializeToString(doc).replace(/>\s+</g, '><').length;
+			}),
+		[original, saved]
+	);
+	expect(sizes[1]).toBeLessThan(sizes[0] * 2);
 	expect(
 		await page.evaluate((svg) => {
 			const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');

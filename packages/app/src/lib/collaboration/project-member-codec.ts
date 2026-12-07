@@ -11,7 +11,7 @@ import {
 	type ProjectMemberKind
 } from './model';
 import { textFileMaterializer } from './text-file';
-import { svgFileMaterializer } from './svg-file';
+import { svgFileMaterializer, tableSvgMaterializer } from './svg-file';
 
 export type ProjectMemberSeed = {
 	document: ProjectMemberDocument;
@@ -122,7 +122,7 @@ export const projectMemberCodecs: Record<ProjectMemberKind, ProjectMemberCodec> 
 	'component-data': materializerCodec(componentDataMaterializer),
 	'component-svg': materializerCodec(svgFileMaterializer),
 	rules: rulesCodec,
-	'table-setup': materializerCodec(textFileMaterializer('table-setup')),
+	'table-setup': materializerCodec(tableSvgMaterializer),
 	'feedback-registry': materializerCodec(textFileMaterializer('feedback-registry')),
 	'feedback-markdown': materializerCodec(textFileMaterializer('feedback-markdown')),
 	asset: assetCodec

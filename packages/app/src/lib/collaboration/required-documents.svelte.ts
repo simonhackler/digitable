@@ -1,6 +1,7 @@
 import { updateText, type ChangeFn, type Doc, type DocHandle } from '@automerge/automerge-repo';
 import {
 	createSvgDocumentBinding,
+	isSvgDocument,
 	type SvgDocumentBinding,
 	type SvgDocument
 } from '@svg-table/svgeditor';
@@ -22,6 +23,7 @@ import {
 	type FeedbackRegistry
 } from './document-schemas';
 import { projectMemberCodec } from './project-member-codec';
+import { tableSvgMaterializer } from './svg-file';
 import { Ok, trySync } from 'wellcrafted/result';
 
 type DocumentValue<K extends ProjectMemberKind> = K extends 'feedback-registry'
@@ -46,10 +48,11 @@ export type RequiredMember<K extends ProjectMemberKind, Optional extends boolean
 	readonly error: DocumentError | null;
 	readonly canRestore: boolean;
 	change(change: ChangeFn<DocumentValue<K>>): void;
-} & (K extends 'component-svg'
+} & (K extends 'component-svg' | 'table-setup'
 	? {
 			readonly svg: string;
 			readonly heads: SvgDocumentBinding['heads'];
+			readonly svgHandle: DocHandle<SvgDocument> | undefined;
 			changeSvg: SvgDocumentBinding['change'];
 		}
 	: object);
@@ -98,6 +101,18 @@ export function createRequiredDocuments({
 			const next = find(path);
 			if (next?.handle === reference?.handle) return;
 			destroy();
+			const previous = next?.handle.doc();
+			if (next?.kind === 'table-setup' && isTextFileDocument(previous) && !readOnly) {
+				const incoming = tableSvgMaterializer.parse(previous.content, {
+					hash: String(next.handle.documentId)
+				});
+				next.handle.change(
+					(document) => {
+						if (isTextFileDocument(document)) tableSvgMaterializer.apply(document, incoming);
+					},
+					{ message: 'Upgrade table setup to structured SVG' }
+				);
+			}
 			reference = next;
 			state = next
 				? createDocumentState(next.handle, (current) => {
@@ -112,7 +127,7 @@ export function createRequiredDocuments({
 				: undefined;
 			if (!next) feedback = null;
 			svg =
-				next?.kind === 'component-svg'
+				next && isSvgDocument(next.handle.doc())
 					? createSvgDocumentBinding(next.handle as DocHandle<SvgDocument>)
 					: undefined;
 		}
@@ -155,7 +170,15 @@ export function createRequiredDocuments({
 				}).data;
 			},
 			get svg() {
-				return svg?.current ?? '';
+				return (
+					svg?.current ??
+					(kind === 'table-setup' && isTextFileDocument(state?.current)
+						? state.current.content
+						: '')
+				);
+			},
+			get svgHandle() {
+				return svg ? (reference?.handle as DocHandle<SvgDocument>) : undefined;
 			},
 			get heads() {
 				return svg?.heads ?? [];

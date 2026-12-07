@@ -6,6 +6,8 @@ import {
 	type SvgDocument
 } from '@svg-table/svgeditor';
 import type { MemberMaterializer } from './materializer';
+import { isTextFileDocument, type TextFileDocument } from './model';
+import { textFileMaterializer } from './text-file';
 
 export const svgFileMaterializer: MemberMaterializer<SvgDocument> = {
 	kind: 'component-svg',
@@ -19,3 +21,25 @@ export const svgFileMaterializer: MemberMaterializer<SvgDocument> = {
 	serialize: serializeSvgDocument,
 	isDocument: isSvgDocument
 };
+
+/** Old checkpoints retain their text document; new writes use the shared SVG schema. */
+export const tableSvgMaterializer: MemberMaterializer<SvgDocument | TextFileDocument, SvgDocument> =
+	{
+		...svgFileMaterializer,
+		kind: 'table-setup',
+		isDocument: (value): value is SvgDocument | TextFileDocument =>
+			isSvgDocument(value) || isTextFileDocument(value),
+		serialize(document) {
+			return isTextFileDocument(document)
+				? textFileMaterializer('table-setup').serialize(document)
+				: svgFileMaterializer.serialize(document);
+		},
+		apply(document, incoming) {
+			if (isTextFileDocument(document)) {
+				Reflect.deleteProperty(document, 'content');
+				Object.assign(document, incoming);
+				return;
+			}
+			svgFileMaterializer.apply(document, incoming);
+		}
+	};

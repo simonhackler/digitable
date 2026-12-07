@@ -2412,6 +2412,8 @@ export const createSvgCanvas = ({
 			if (!generated) return false;
 			const after = generated.cloneNode(true) as Element;
 			after.setAttribute('id', id);
+			const nodeId = existing.getAttribute(SVG_NODE_ID_ATTRIBUTE);
+			if (nodeId) after.setAttribute(SVG_NODE_ID_ATTRIBUTE, nodeId);
 			generated.parentNode?.removeChild(generated);
 			const shouldSelect = opts?.select ?? true;
 			let current: Element | null =

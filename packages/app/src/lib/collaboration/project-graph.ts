@@ -214,6 +214,7 @@ export function isProjectMemberDocument(
 	if (kind === 'asset') return isBinaryFileDocument(value);
 	if (kind === 'rules') return isMarkdownFileDocument(value);
 	if (kind === 'component-svg') return isSvgDocument(value);
+	if (kind === 'table-setup') return isSvgDocument(value) || isTextFileDocument(value);
 	return isTextFileDocument(value);
 }
 
