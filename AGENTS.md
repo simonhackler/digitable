@@ -14,6 +14,7 @@ This project is a boardgame design and testing tool
 ## Development environment and tests
 
 - Use Bun inside devenv for project commands: `devenv shell -- bun run check`, `devenv shell -- bun run lint`, etc. `devenv shell --quiet` opens an interactive shell if needed. Do not use npm.
+- Use Oxfmt for formatting: `devenv shell -- bun run format` writes supported source files, and `devenv shell -- bun run format:check` checks without writing. Both accept file paths for focused runs.
 - `devenv up` starts the integrated stack (Postgres, Garage/S3, studio, app, docs, game server, sync server, and Caddy proxy). It is usually already running; do not start another copy unnecessarily. Startup also builds svgcanvas and migrates and seeds the database.
 - Use `http://<branch>.digitable.localhost` as the site entry point: `/app` goes to the app, `/app/sync` to the sync server, and the site root to studio. Docs are at `http://docs.<branch>.digitable.localhost`. Devenv allocates backend ports; the URLs remain stable per Git branch. Branch names with characters unsuitable for hostnames are normalized and get a short hash suffix.
 - The portless proxy listens on port 80 and may request sudo authentication on Linux. After changing branches or editing `devenv.nix`, restart the process manager to pick up the new hostnames (`devenv down`, then `devenv up`); attaching to a running manager does not reload its configuration.

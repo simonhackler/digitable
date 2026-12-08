@@ -99,25 +99,33 @@ in {
     ];
 
     hooks = {
-      "00-prettier" = {
+      "00-oxfmt" = {
         enable = true;
-        name = "Format with Prettier (staged files)";
-        entry = "bunx prettier --write";
+        name = "Format with Oxfmt (staged files)";
+        entry = "bun run format --no-error-on-unmatched-pattern";
         language = "system";
-        files = "\\.(js|ts|jsx|tsx|svelte|json|css|scss|md|yaml|yml)$";
+        files = "\\.([cm]?[jt]sx?|svelte|json[5c]?|css|scss|less|pcss|postcss|mdx?|ya?ml|html?|toml|graphql|gql|hbs|handlebars|vue|astro)$";
       };
 
-      "10-bun-lint" = {
+      "10-oxlint" = {
         enable = true;
-        name = "ESLint (staged files)";
-        entry = "bunx eslint --max-warnings 0";
+        name = "Oxlint (staged files)";
+        entry = "bun run oxlint --deny-warnings --no-error-on-unmatched-pattern";
         language = "system";
-        files = "\\.(js|ts|jsx|tsx|svelte)$";
+        files = "\\.[cm]?[jt]sx?$";
+      };
+
+      "11-svelte-eslint" = {
+        enable = true;
+        name = "Svelte ESLint (staged files)";
+        entry = "bun run eslint --max-warnings 0";
+        language = "system";
+        files = "\\.svelte(\\.[jt]s)?$";
       };
 
       "20-bun-check" = {
         enable = true;
-        name = "Svelte Type Check (project-wide)";
+        name = "Svelte + Rust TypeScript Check (project-wide)";
         entry = "bun run check";
         language = "system";
         files = "\\.(js|ts|jsx|tsx|svelte)$";
@@ -276,24 +284,12 @@ in {
   };
 
   tasks."test:format" = {
-    exec = ''
-      git ls-files -co --exclude-standard -z -- \
-        '*.js' '*.ts' '*.jsx' '*.tsx' '*.svelte' '*.json' '*.css' '*.scss' '*.md' '*.yaml' '*.yml' |
-        while IFS= read -r -d ''' file; do
-          if [ ! -L "$file" ]; then
-            printf '%s\0' "$file"
-          fi
-        done |
-        xargs -0r bunx prettier --write --log-level warn
-    '';
+    exec = "bun run format";
     before = [ "test:lint" ];
   };
 
   tasks."test:lint" = {
-    exec = ''
-      git ls-files -co --exclude-standard -z -- '*.js' '*.ts' '*.jsx' '*.tsx' '*.svelte' |
-        xargs -0r bunx eslint --max-warnings 0 --cache --cache-location .devenv/state/eslintcache
-    '';
+    exec = "bun run lint:ci";
     before = [ "test:check" ];
   };
 

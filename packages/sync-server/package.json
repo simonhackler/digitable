@@ -9,7 +9,7 @@
 	"scripts": {
 		"start": "tsx watch src/index.ts",
 		"build": "tsc",
-		"check": "tsc --noEmit"
+		"check": "tsrs --noEmit --composite false --incremental false -p tsconfig.json"
 	},
 	"dependencies": {
 		"@automerge/automerge-repo": "^2.6.0-alpha.3",

@@ -1,0 +1,25 @@
+{
+	"$schema": "./node_modules/oxfmt/configuration_schema.json",
+	"useTabs": true,
+	"singleQuote": true,
+	"trailingComma": "none",
+	"printWidth": 100,
+	"sortPackageJson": false,
+	"sortTailwindcss": true,
+	"svelte": true,
+	"ignorePatterns": [
+		"package-lock.json",
+		"pnpm-lock.yaml",
+		"yarn.lock",
+		"bun.lock",
+		"bun.lockb",
+		"**/.svelte-kit/",
+		"**/.astro/",
+		"**/build/",
+		"**/dist/",
+		"**/storybook-static/",
+		"projects/",
+		"svgedit/",
+		"packages/svgeditor/src/lib/paraglide/"
+	]
+}

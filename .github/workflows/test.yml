@@ -36,7 +36,7 @@ jobs:
           devenv up -d
           devenv processes wait --timeout 300
 
-      - name: Test
+      - name: Test (Oxfmt, Oxlint, Svelte, tsrs, and Playwright)
         run: devenv test
 
       - name: Check formatting
