@@ -1,5 +1,6 @@
 import { expect, test, type BrowserContext } from '@playwright/test';
 import { signUp } from './helpers/auth';
+import { joinProject, readDeckMembers } from './helpers/collaboration';
 import {
 	openOpfsSeedPage,
 	readOpfsBytes,
@@ -110,7 +111,7 @@ test('syncs an authenticated project between isolated browser contexts', async (
 	}
 });
 
-test('shares and joins a project between different signed-in users', async ({
+test('shares a project and syncs deck rename, deletion, and recreation between users', async ({
 	browser
 }, testInfo) => {
 	const baseURL = testInfo.project.use.baseURL as string;
@@ -143,22 +144,8 @@ test('shares and joins a project between different signed-in users', async ({
 		await ownerPage.goto(`/app/games/${project}`);
 		await expect(ownerPage.getByText('Edit Board Game')).toBeVisible();
 
-		await ownerPage.getByRole('button', { name: 'Share project' }).click();
-		const invitation = await ownerPage.getByLabel('Project sharing link').inputValue();
-		expect(invitation).toContain('/app/games/join#automerge:');
-
 		const collaboratorPage = await collaborator.newPage();
-		await openOpfsSeedPage(collaboratorPage);
-		await saveOpfsStoragePreference(collaboratorPage);
-		await collaboratorPage.goto(invitation);
-		await expect(
-			collaboratorPage.getByRole('heading', { name: 'Join Project' }).last()
-		).toBeVisible();
-		await collaboratorPage.getByLabel('Project folder name').fill('joined-shared-project');
-		await collaboratorPage.getByRole('button', { name: 'Join project' }).click();
-
-		await expect(collaboratorPage).toHaveURL(/\/app\/games\/joined-shared-project$/);
-		await expect(collaboratorPage.getByText('Edit Board Game')).toBeVisible();
+		await joinProject(ownerPage, collaboratorPage, 'joined-shared-project');
 		await expect(collaboratorPage.getByLabel('Game Description')).toHaveValue(
 			'Created by the owner'
 		);
@@ -182,7 +169,6 @@ test('shares and joins a project between different signed-in users', async ({
 		await collaboratorPage.getByRole('button', { name: /^joined-shared-project/ }).click();
 		await collaboratorPage.getByRole('menuitem', { name: /joined-shared-project/ }).click();
 		await expect(collaboratorPage.getByLabel('Game Description')).toHaveValue(description);
-		await ownerPage.keyboard.press('Escape');
 		await ownerPage.getByRole('button', { name: 'Decks', exact: true }).click();
 		await ownerPage.getByRole('button', { name: 'More for cards' }).click();
 		await ownerPage.getByRole('menuitem', { name: 'Rename' }).click();
@@ -193,6 +179,49 @@ test('shares and joins a project between different signed-in users', async ({
 				opfsEntryExists(collaboratorPage, '/joined-shared-project/components/renamed/front.svg')
 			)
 			.toBe(true);
+
+		const original = await readDeckMembers(ownerPage, project, 'renamed');
+		expect(original).toHaveLength(2);
+		await ownerPage.getByRole('button', { name: 'More for renamed' }).click();
+		await ownerPage.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+		await expect(collaboratorPage.locator('a[href$="/decks/renamed/editor"]')).toHaveCount(0);
+		// A separate synced edit is a round-trip barrier after deletion.
+		await ownerPage.getByLabel('Game Description').fill('After deck deletion');
+		await ownerPage.getByRole('main').getByRole('button', { name: 'Update', exact: true }).click();
+		await expect(collaboratorPage.getByLabel('Game Description')).toHaveValue(
+			'After deck deletion'
+		);
+		await collaboratorPage.reload();
+		await collaboratorPage.getByRole('button', { name: 'Decks', exact: true }).click();
+		await collaboratorPage.getByRole('button', { name: 'New', exact: true }).click();
+		await collaboratorPage.getByPlaceholder('deck name').fill('renamed');
+		await collaboratorPage.getByRole('button', { name: 'Create new deck' }).click();
+		await expect(
+			collaboratorPage.getByRole('toolbar', { name: 'Layout editor toolbar' })
+		).toBeVisible();
+		await expect
+			.poll(
+				async () =>
+					(await readDeckMembers(collaboratorPage, 'joined-shared-project', 'renamed')).length
+			)
+			.toBe(2);
+		const replacement = await readDeckMembers(collaboratorPage, 'joined-shared-project', 'renamed');
+		expect(replacement.every(([id]) => !original.some(([previous]) => previous === id))).toBe(true);
+		await expect
+			.poll(async () =>
+				(await readDeckMembers(ownerPage, project, 'renamed')).map(([id]) => id).sort()
+			)
+			.toEqual(replacement.map(([id]) => id).sort());
+		const front = await readOpfsText(
+			collaboratorPage,
+			'/joined-shared-project/components/renamed/front.svg'
+		);
+		await expect(async () => {
+			expect(await readOpfsText(ownerPage, `/${project}/components/renamed/front.svg`)).toBe(front);
+		}).toPass({ timeout: 10_000 });
+		await ownerPage.reload();
+		await ownerPage.getByRole('button', { name: 'Decks', exact: true }).click();
+		await expect(ownerPage.locator('a[href$="/decks/renamed/editor"]')).toHaveCount(1);
 	} finally {
 		await closeContexts(contexts);
 	}
@@ -330,74 +359,4 @@ test('bootstraps every recognized project file into Automerge', async ({ page })
 	expect(JSON.parse(await readOpfsText(page, `/${project}/.automerge/config.json`)).rootUrl).toBe(
 		rootUrl
 	);
-});
-
-test('creates a component through the Automerge project command', async ({ page }) => {
-	const project = 'automerge-component-command';
-	await openOpfsSeedPage(page);
-	await writeOpfsText(
-		page,
-		`/${project}/game.json`,
-		`${JSON.stringify({
-			name: 'Automerge component command',
-			minPlayers: 1,
-			maxPlayers: 4,
-			description: 'A project command fixture.',
-			tags: []
-		})}\n`
-	);
-	await saveOpfsStoragePreference(page);
-	await page.goto('/app/games');
-	await migrateProjectsIfPrompted(page);
-	await page.goto(`/app/games/${project}`);
-	await expect(page.getByText('Edit Board Game')).toBeVisible();
-
-	if (!(await page.getByRole('link', { name: 'command_cards', exact: true }).isVisible())) {
-		await page.getByRole('button', { name: 'Decks' }).click();
-	}
-	await page.getByRole('button', { name: 'New' }).click();
-	await page.getByPlaceholder('deck name').fill('command_cards');
-	await page.getByRole('button', { name: 'Create new deck' }).click();
-
-	await expect(page).toHaveURL(new RegExp(`/app/games/${project}/decks/command_cards/editor`));
-	await expect
-		.poll(async () => {
-			const config = JSON.parse(await readOpfsText(page, `/${project}/.automerge/config.json`));
-			return Object.values(config.projections).map(
-				(projection) => (projection as { path: string }).path
-			);
-		})
-		.toEqual(
-			expect.arrayContaining([
-				'components/command_cards/front.svg',
-				'components/command_cards/back.svg'
-			])
-		);
-	const created = JSON.parse(await readOpfsText(page, `/${project}/.automerge/config.json`));
-	const memberIds = Object.entries(created.projections)
-		.filter(([, projection]) =>
-			(projection as { path: string }).path.startsWith('components/command_cards/')
-		)
-		.map(([id]) => id)
-		.sort();
-
-	if (!(await page.getByRole('link', { name: 'command_cards', exact: true }).isVisible())) {
-		await page.getByRole('button', { name: 'Decks' }).click();
-	}
-	await page.getByRole('button', { name: 'More for command_cards' }).click();
-	await page.getByRole('menuitem', { name: 'Rename' }).click();
-	await page.getByRole('textbox', { name: 'Deck name' }).fill('renamed_cards');
-	await page.getByRole('button', { name: 'Rename deck' }).click();
-	await expect(page).toHaveURL(new RegExp(`/app/games/${project}/decks/renamed_cards/editor`));
-	await expect
-		.poll(async () => {
-			const renamed = JSON.parse(await readOpfsText(page, `/${project}/.automerge/config.json`));
-			return Object.entries(renamed.projections)
-				.filter(([, projection]) =>
-					(projection as { path: string }).path.startsWith('components/renamed_cards/')
-				)
-				.map(([id]) => id)
-				.sort();
-		})
-		.toEqual(memberIds);
 });

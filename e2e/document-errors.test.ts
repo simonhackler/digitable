@@ -47,20 +47,38 @@ test('required SVG errors recover independently and do not block unrelated pages
 	).toBeVisible();
 });
 
-test('metadata invalid before page load recovers without overwriting the file', async ({
+test('invalid metadata survives reload and recovers through external edits and restoration', async ({
 	page
 }) => {
 	await page.goto('/app/games/western-cards');
 	await expect(page.getByRole('textbox', { name: 'Game Name' })).toBeVisible();
 	const source = await readOpfsText(page, '/western-cards/game.json');
 	await writeOpfsText(page, '/western-cards/game.json', '{ invalid json');
+	await expect(page.getByRole('alert')).toContainText('game.json is not valid JSON', {
+		timeout: 10_000
+	});
 	await expect(page.getByRole('heading', { name: 'Required files need attention' })).toBeVisible();
 	await page.reload();
 	await expect(page.getByRole('heading', { name: 'Required files need attention' })).toBeVisible();
 	expect(await readOpfsText(page, '/western-cards/game.json')).toBe('{ invalid json');
-	await writeOpfsText(page, '/western-cards/game.json', source);
-	await expect(page.getByRole('textbox', { name: 'Game Name' })).toHaveValue(
-		JSON.parse(source).name
+	const recovered = {
+		...JSON.parse(source),
+		description: 'Metadata recovered after an invalid external edit.'
+	};
+	await writeOpfsText(page, '/western-cards/game.json', JSON.stringify(recovered));
+	await expect(page.getByRole('textbox', { name: 'Game Name' })).toHaveValue(recovered.name);
+	await expect(page.getByRole('textbox', { name: 'Game Description' })).toHaveValue(
+		recovered.description
+	);
+	await writeOpfsText(page, '/western-cards/game.json', '{ invalid again');
+	await page.getByRole('button', { name: 'Restore game.json' }).click();
+	await expect(page.getByRole('dialog')).toContainText('game.json');
+	await page.getByRole('dialog').getByRole('button', { name: 'Restore file' }).click();
+	await expect(page.getByRole('textbox', { name: 'Game Description' })).toHaveValue(
+		recovered.description
+	);
+	expect(JSON.parse(await readOpfsText(page, '/western-cards/game.json')).description).toBe(
+		recovered.description
 	);
 });
 

@@ -29,7 +29,6 @@ export async function scanProjectFiles(
 	requestedPaths?: readonly string[]
 ): Promise<{
 	files: ProjectFileSource[];
-	components?: string[];
 	scope: readonly string[] | null;
 }> {
 	const paths = requestedPaths
@@ -45,14 +44,6 @@ export async function scanProjectFiles(
 				)
 			]
 		: await walkKnownFiles(project);
-	const components =
-		!requestedPaths ||
-		requestedPaths.some(
-			(path) =>
-				path === 'components' || (path.startsWith('components/') && !classifyProjectFile(path))
-		)
-			? await listComponents(project)
-			: undefined;
 	const files: ProjectFileSource[] = [];
 	for (let index = 0; index < paths.length; index += 4) {
 		files.push(
@@ -68,7 +59,7 @@ export async function scanProjectFiles(
 			).flat()
 		);
 	}
-	return { files, components, scope: requestedPaths ?? null };
+	return { files, scope: requestedPaths ?? null };
 }
 
 export async function projectFileSource(
@@ -89,13 +80,6 @@ export async function projectFileSource(
 				.document;
 		}
 	};
-}
-
-async function listComponents(project: FsDir): Promise<string[]> {
-	const listed = await project.list('components');
-	if (listed.error?.name === 'NotFoundError') return [];
-	if (listed.error) throw new Error(listed.error.message, { cause: listed.error });
-	return listed.data.filter((entry) => entry.kind === 'directory').map((entry) => entry.name);
 }
 
 export function classifyProjectFile(path: string):

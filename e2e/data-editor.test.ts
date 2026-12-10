@@ -172,10 +172,6 @@ test.describe.serial('data editor', () => {
 		await page.getByRole('menuitem', { name: 'Insert a new row before' }).click();
 	});
 
-	dataEditorTest('go to spreadsheet editor', async (page) => {
-		await expect(page.locator('h1')).toBeVisible();
-	});
-
 	dataEditorTest('generated fallback spreadsheet data is saved to csv', async (page) => {
 		const frontSvg = await readOpfsText(page, '/pixi-play-smoke/components/western/front.svg');
 		const expectedColumn = frontSvg.match(/<text\b[^>]*\bid="([^"]+)"/)?.[1];
@@ -435,105 +431,62 @@ test.describe.serial('data editor', () => {
 		}
 	);
 
-	dataEditorTest('creates a pre-made French playing card deck', async (page) => {
-		test.setTimeout(60000);
-		await page.getByRole('main').getByText('western-cards').click();
-		await page.getByRole('button', { name: 'Decks' }).click();
-		await openNewDeckDialog(page);
-
-		await page.getByRole('button', { name: 'Blank deck' }).click();
-		await page.getByRole('option', { name: 'Pre-made deck' }).click();
-		await page.getByPlaceholder('deck name').fill('french_builtin');
-		await page.getByRole('button', { name: 'Create new deck' }).click();
-
-		await expect(page).toHaveURL(/\/app\/games\/western-cards\/decks\/french_builtin\/data/, {
-			timeout: 30000
+	for (const deck of [
+		{
+			title: 'creates a pre-made French playing card deck',
+			name: 'french_builtin',
+			preset: 'French playing cards',
+			asset: 'french-playing-cards/ace_of_spades.png',
+			values: ['card_face', 'ace_of_spades.png'],
+			rows: 55
+		},
+		{
+			title: 'creates a generated number and color deck',
+			name: 'numbers_builtin',
+			preset: 'Number and color deck',
+			asset: 'number-color/red_1.svg',
+			values: ['Red 1', 'Yellow 13'],
+			rows: 53
+		},
+		{
+			title: 'creates a pre-made French Tarot deck',
+			name: 'tarot_builtin',
+			preset: 'French Tarot',
+			asset: 'french-tarot/tarot_trump_21.svg',
+			values: ['tarot_group', 'tarot_fool.svg'],
+			rows: 79
+		}
+	]) {
+		dataEditorTest(deck.title, async (page) => {
+			test.setTimeout(60000);
+			await page.getByRole('main').getByText('western-cards').click();
+			await page.getByRole('button', { name: 'Decks' }).click();
+			await openNewDeckDialog(page);
+			await page.getByRole('button', { name: 'Blank deck' }).click();
+			await page.getByRole('option', { name: 'Pre-made deck' }).click();
+			if (deck.preset !== 'French playing cards') {
+				await page.getByRole('button', { name: 'French playing cards' }).click();
+				await page.getByRole('option', { name: deck.preset }).click();
+			}
+			await page.getByPlaceholder('deck name').fill(deck.name);
+			await page.getByRole('button', { name: 'Create new deck' }).click();
+			await expect(page).toHaveURL(new RegExp(`/app/games/western-cards/decks/${deck.name}/data`), {
+				timeout: 30000
+			});
+			await expect(page.getByRole('toolbar', { name: 'Spreadsheet editor toolbar' })).toBeVisible({
+				timeout: 30000
+			});
+			await expect(page.getByRole('link', { name: deck.name, exact: true })).toBeVisible();
+			await expect
+				.poll(() => opfsEntryExists(page, `/western-cards/components/${deck.name}/front.svg`))
+				.toBe(true);
+			await expect
+				.poll(() => opfsEntryExists(page, `/western-cards/assets/premade-decks/${deck.asset}`))
+				.toBe(true);
+			const data = await readOpfsText(page, `/western-cards/components/${deck.name}/data.csv`);
+			for (const value of deck.values) expect(data).toContain(value);
+			expect(data.trimEnd().split('\n')).toHaveLength(deck.rows);
+			await expect(page.locator('main svg image').first()).toBeVisible();
 		});
-		await expect(page.getByRole('toolbar', { name: 'Spreadsheet editor toolbar' })).toBeVisible({
-			timeout: 30000
-		});
-		await expect(page.getByRole('link', { name: 'french_builtin', exact: true })).toBeVisible();
-
-		await expect
-			.poll(() => opfsEntryExists(page, '/western-cards/components/french_builtin/front.svg'))
-			.toBe(true);
-		await expect
-			.poll(() =>
-				opfsEntryExists(
-					page,
-					'/western-cards/assets/premade-decks/french-playing-cards/ace_of_spades.png'
-				)
-			)
-			.toBe(true);
-
-		const data = await readOpfsText(page, '/western-cards/components/french_builtin/data.csv');
-		expect(data).toContain('card_face');
-		expect(data).toContain('ace_of_spades.png');
-		expect(data.trimEnd().split('\n')).toHaveLength(55);
-		await expect(page.locator('main svg image').first()).toBeVisible();
-	});
-
-	dataEditorTest('creates a generated number and color deck', async (page) => {
-		test.setTimeout(60000);
-		await page.getByRole('main').getByText('western-cards').click();
-		await page.getByRole('button', { name: 'Decks' }).click();
-		await openNewDeckDialog(page);
-
-		await page.getByRole('button', { name: 'Blank deck' }).click();
-		await page.getByRole('option', { name: 'Pre-made deck' }).click();
-		await page.getByRole('button', { name: 'French playing cards' }).click();
-		await page.getByRole('option', { name: 'Number and color deck' }).click();
-		await page.getByPlaceholder('deck name').fill('numbers_builtin');
-		await page.getByRole('button', { name: 'Create new deck' }).click();
-
-		await expect(page).toHaveURL(/\/app\/games\/western-cards\/decks\/numbers_builtin\/data/, {
-			timeout: 30000
-		});
-		await expect(page.getByRole('toolbar', { name: 'Spreadsheet editor toolbar' })).toBeVisible({
-			timeout: 30000
-		});
-		await expect
-			.poll(() =>
-				opfsEntryExists(page, '/western-cards/assets/premade-decks/number-color/red_1.svg')
-			)
-			.toBe(true);
-
-		const data = await readOpfsText(page, '/western-cards/components/numbers_builtin/data.csv');
-		expect(data).toContain('Red 1');
-		expect(data).toContain('Yellow 13');
-		expect(data.trimEnd().split('\n')).toHaveLength(53);
-		await expect(page.locator('main svg image').first()).toBeVisible();
-	});
-
-	dataEditorTest('creates a pre-made French Tarot deck', async (page) => {
-		test.setTimeout(60000);
-		await page.getByRole('main').getByText('western-cards').click();
-		await page.getByRole('button', { name: 'Decks' }).click();
-		await openNewDeckDialog(page);
-
-		await page.getByRole('button', { name: 'Blank deck' }).click();
-		await page.getByRole('option', { name: 'Pre-made deck' }).click();
-		await page.getByRole('button', { name: 'French playing cards' }).click();
-		await page.getByRole('option', { name: 'French Tarot' }).click();
-		await page.getByPlaceholder('deck name').fill('tarot_builtin');
-		await page.getByRole('button', { name: 'Create new deck' }).click();
-
-		await expect(page).toHaveURL(/\/app\/games\/western-cards\/decks\/tarot_builtin\/data/, {
-			timeout: 30000
-		});
-		await expect(page.getByRole('toolbar', { name: 'Spreadsheet editor toolbar' })).toBeVisible({
-			timeout: 30000
-		});
-		await expect
-			.poll(() =>
-				opfsEntryExists(page, '/western-cards/assets/premade-decks/french-tarot/tarot_trump_21.svg')
-			)
-			.toBe(true);
-
-		const data = await readOpfsText(page, '/western-cards/components/tarot_builtin/data.csv');
-		expect(data).toContain('tarot_group');
-		expect(data).toContain('tarot_fool.svg');
-		expect(data.trimEnd().split('\n')).toHaveLength(79);
-		await expect(page.locator('main svg image').first()).toBeVisible();
-	});
+	}
 });

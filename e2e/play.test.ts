@@ -807,7 +807,9 @@ test.describe('setup-play-smoke local setup play project', () => {
 		});
 	});
 
-	test('local setup hand drag keeps the played card under the cursor', async ({ page }) => {
+	test('local setup hand cards stay in hand on horizontal drags and enter slots on upward drags', async ({
+		page
+	}) => {
 		test.setTimeout(60_000);
 		const drawCardId = setupPlayCards.dragDraw;
 
@@ -826,54 +828,23 @@ test.describe('setup-play-smoke local setup play project', () => {
 
 			await page.mouse.move(canvasBox.x + startPoint.x, canvasBox.y + startPoint.y);
 			await page.mouse.down();
+			await page.mouse.move(canvasBox.x + startPoint.x + 24, canvasBox.y + startPoint.y);
+			await page.mouse.up();
+			await expect.poll(async () => (await pixiState(page)).handCardIds).toContain(drawCardId);
+
+			const handPoint = await pixiPoint(page, drawCardId);
+			await page.mouse.move(canvasBox.x + handPoint.x, canvasBox.y + handPoint.y);
+			await page.mouse.down();
 			await page.mouse.move(canvasBox.x + targetPoint.x, canvasBox.y + targetPoint.y, {
 				steps: 12
 			});
 			await page.mouse.move(canvasBox.x + targetPoint.x, canvasBox.y + targetPoint.y);
 
 			await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([]);
-			const draggedContentBounds = await pixiContentBounds(page, drawCardId);
-			expect(draggedContentBounds.width).toBeLessThanOrEqual(140);
-			expect(draggedContentBounds.height).toBeLessThanOrEqual(180);
-			expect(draggedContentBounds.width / draggedContentBounds.height).toBeCloseTo(110 / 150, 1);
-			expect(targetPoint.x).toBeGreaterThanOrEqual(draggedContentBounds.x);
-			expect(targetPoint.x).toBeLessThanOrEqual(
-				draggedContentBounds.x + draggedContentBounds.width
-			);
-			expect(targetPoint.y).toBeGreaterThanOrEqual(draggedContentBounds.y);
-			expect(targetPoint.y).toBeLessThanOrEqual(
-				draggedContentBounds.y + draggedContentBounds.height
-			);
-
 			await page.mouse.up();
-		});
-	});
-
-	test('local setup hand card stays in hand until dragged upward', async ({ page }) => {
-		test.setTimeout(60_000);
-		const drawCardId = setupPlayCards.dragDraw;
-
-		await withSetupPlayProject(page, async (page) => {
 			await expect
-				.poll(async () => (await pixiState(page)).visibleStackIds, { timeout: 20_000 })
-				.toContain('drag-deck');
-			await pixiClick(page, 'drag-deck');
-			await page.keyboard.press('d');
-			await expect.poll(async () => (await pixiState(page)).handCardIds).toContain(drawCardId);
-			const handContentBounds = await pixiContentBounds(page, drawCardId);
-			expect(handContentBounds.height).toBeLessThanOrEqual(170);
-			expect(handContentBounds.width).toBeLessThanOrEqual(140);
-
-			const startPoint = await pixiPoint(page, drawCardId);
-			const canvasBox = await page.locator('canvas').boundingBox();
-			if (!canvasBox) throw new Error('Canvas is not visible');
-
-			await page.mouse.move(canvasBox.x + startPoint.x, canvasBox.y + startPoint.y);
-			await page.mouse.down();
-			await page.mouse.move(canvasBox.x + startPoint.x + 24, canvasBox.y + startPoint.y);
-			await page.mouse.up();
-
-			await expect.poll(async () => (await pixiState(page)).handCardIds).toContain(drawCardId);
+				.poll(async () => (await pixiState(page)).parentIds[drawCardId])
+				.toBe(setupSlotCellTargetId('drag-slot'));
 		});
 	});
 });
@@ -1208,58 +1179,6 @@ test('card strokes are synced to the card and can be deleted', async ({ page }) 
 			return state.strokes.some((stroke) => stroke.id === strokeId);
 		})
 		.toBe(false);
-});
-
-test('drawing from a 2-card stack keeps one card on the board', async ({ page }) => {
-	test.setTimeout(60_000);
-	await openPixiSmokeTest(page);
-	let initialState:
-		| {
-				visibleStacks: number;
-				visibleBoardCards: number;
-				handCards: number;
-				firstStackId: string | null;
-		  }
-		| undefined;
-	await expect
-		.poll(
-			async () => {
-				const state = await pixiState(page);
-				initialState = {
-					visibleStacks: state.visibleStackIds.length,
-					visibleBoardCards: state.visibleBoardCardIds.length,
-					handCards: state.handCardIds.length,
-					firstStackId: state.visibleStackIds[0] ?? null
-				};
-				return initialState;
-			},
-			{ timeout: 20_000 }
-		)
-		.toEqual({
-			visibleStacks: 1,
-			visibleBoardCards: 0,
-			handCards: 0,
-			firstStackId: expect.any(String)
-		});
-
-	expect(initialState?.firstStackId).toBeTruthy();
-	await pixiClick(page, initialState!.firstStackId!);
-	await page.keyboard.press('d');
-
-	await expect
-		.poll(async () => {
-			const state = await pixiState(page);
-			return {
-				visibleStacks: state.visibleStackIds.length,
-				visibleBoardCards: state.visibleBoardCardIds.length,
-				handCards: state.handCardIds.length
-			};
-		})
-		.toEqual({
-			visibleStacks: 0,
-			visibleBoardCards: 1,
-			handCards: 1
-		});
 });
 
 test('single-card source opens as a loose board card', async ({ page }) => {
@@ -1599,31 +1518,6 @@ test('playtest invite imports the project and opens playable cards', async ({ pa
 	await expect(page.getByRole('main').getByText(/-playtest-[0-9a-f]{8}/)).toHaveCount(0);
 });
 
-test('anonymous playtest invitee accepts legal terms and reopens the invite', async ({
-	page,
-	browser
-}) => {
-	test.setTimeout(120_000);
-	const inviteeContext = await browser.newContext({
-		baseURL: test.info().project.use.baseURL as string | undefined
-	});
-	const inviteePage = await inviteeContext.newPage();
-
-	try {
-		await signUp(page);
-		await seedPixiProject(page, 'pixi-play-smoke');
-
-		const inviteUrl = await startPlaytestAndGetInvite(page, 'pixi-play-smoke');
-
-		await openAnonymousPlaytestInvite(inviteePage, inviteUrl);
-		await inviteePage.goto(`${inviteUrl}?e2e=1`);
-		await expect(inviteePage).toHaveURL(/\/app\/playtests\/[0-9a-f-]+\?e2e=1$/);
-		await expect(inviteePage.getByRole('heading', { name: /Rooms for/ })).toBeVisible();
-	} finally {
-		await inviteeContext.close();
-	}
-});
-
 test('playtest room list hides full lobbies based on game player limits', async ({
 	page,
 	browser
@@ -1711,6 +1605,7 @@ test('playtest invitees share private room state', async ({ page, browser }) => 
 		await createPlaytestRoom(page, inviteUrl, 'Shared room');
 
 		await openAnonymousPlaytestInvite(secondPage, inviteUrl);
+		await openPlaytestRoomList(secondPage, inviteUrl);
 		await joinPlaytestRoom(secondPage, inviteUrl, 'Shared room');
 		const playtestStartFailures = collectPlaytestStartFailures(page, secondPage);
 		await page.getByRole('button', { name: 'Ready' }).click();

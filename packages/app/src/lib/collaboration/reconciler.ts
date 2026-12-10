@@ -2,14 +2,7 @@ import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
 import type { DocHandle, Repo } from '@automerge/automerge-repo';
 import type { SvgDocument } from '@svg-table/svgeditor';
 import { componentDataMaterializer } from './component-data';
-import {
-	decodeText,
-	encodeText,
-	hashBytes,
-	removeFile,
-	snapshotFile,
-	writeFile
-} from './filesystem';
+import { decodeText, encodeText, hashBytes, snapshotFile, writeFile } from './filesystem';
 import { gameMetadataMaterializer } from './game-metadata';
 import { markdownFileMaterializer } from './markdown/markdown-file';
 import type { MemberMaterializer } from './materializer';
@@ -20,6 +13,7 @@ import {
 	type GameMetadataDocument,
 	type MarkdownFileDocument,
 	type ProjectMember,
+	type ProjectDocument,
 	type ProjectMemberDocument,
 	type TextFileDocument
 } from './model';
@@ -36,6 +30,7 @@ import {
 	type ProjectConfig
 } from './project-config';
 import { withProjectLock } from './project-lock';
+import { preserveFile } from './project-projection';
 import { Ok, trySync } from 'wellcrafted/result';
 
 type MetadataMember = {
@@ -196,6 +191,7 @@ function serializeTyped<T extends object, Source>(member: {
 export function createProjectReconciler({
 	fs,
 	repo,
+	root,
 	initialConfig,
 	members: initialMembers,
 	onStatus = () => undefined,
@@ -205,6 +201,7 @@ export function createProjectReconciler({
 }: {
 	fs: FsDir;
 	repo: Repo;
+	root: DocHandle<ProjectDocument>;
 	initialConfig: ProjectConfig;
 	members: ManagedMember[];
 	onStatus?: (status: ReconciliationStatus) => void;
@@ -222,6 +219,13 @@ export function createProjectReconciler({
 	let lastError: Error | undefined;
 	const memberErrors = new Map<string, Error>();
 	const listeners = new Map<string, { member: ManagedMember; listener: () => void }>();
+
+	function isCurrent(member: { id: string; path: string; handle: DocHandle<unknown> }): boolean {
+		const current = root.doc()?.members[member.id];
+		if (current?.path === member.path && current.url === member.handle.url) return true;
+		onExternalChange([member.path]);
+		return false;
+	}
 
 	function replaceMembers(nextMembers: ManagedMember[], nextConfig: ProjectConfig): void {
 		const nextIds = new Set(nextMembers.map((member) => member.id));
@@ -280,6 +284,7 @@ export function createProjectReconciler({
 		},
 		restoreHash?: string | null
 	): Promise<void> {
+		if (!isCurrent(member)) return;
 		await recoverMember(member as ManagedMember);
 		let projection = config.projections[member.id];
 		if (!projection) throw new Error(`Missing projection configuration for ${member.id}.`);
@@ -297,6 +302,9 @@ export function createProjectReconciler({
 
 		const actual = await snapshotFile(fs, member.path);
 		const actualHash = actual?.hash ?? null;
+		if (projection.materializeOnly && actual && actualHash !== projection.hash) {
+			await preserveFile(fs, member.id, member.path, actual);
+		}
 		if (restoreHash !== undefined && actualHash !== restoreHash)
 			throw new Error(
 				`${member.path} changed since the error was shown. Review the file before restoring it.`
@@ -328,6 +336,7 @@ export function createProjectReconciler({
 			actual &&
 			actualHash !== projection.hash
 		) {
+			if (!isCurrent(member)) return;
 			const incoming = member.materializer.parse(decodeText(actual.bytes), { hash: actual.hash });
 			const imported = member.handle.changeAt(
 				projection.heads,
@@ -337,6 +346,7 @@ export function createProjectReconciler({
 			// Record the accepted external revision even if another edit interrupts materialization.
 			// Using its branch heads preserves concurrent Automerge edits on the next import.
 			await repo.flush([member.handle.documentId]);
+			if (!isCurrent(member)) return;
 			projection = { ...projection, heads: imported ?? projection.heads, hash: actual.hash };
 			config = { ...config, projections: { ...config.projections, [member.id]: projection } };
 			await writeProjectConfig(fs, config);
@@ -354,6 +364,7 @@ export function createProjectReconciler({
 		await repo.flush([member.handle.documentId]);
 
 		const beforeWriteHash = (await snapshotFile(fs, member.path))?.hash ?? null;
+		if (!isCurrent(member)) return;
 		if (beforeWriteHash !== actualHash) {
 			if (restoreHash !== undefined) throw new Error(`${member.path} changed while restoring it.`);
 			dirty = true;
@@ -369,6 +380,7 @@ export function createProjectReconciler({
 		});
 
 		const revalidatedHash = (await snapshotFile(fs, member.path))?.hash ?? null;
+		if (!isCurrent(member)) return;
 		if (revalidatedHash !== actualHash) {
 			await removePendingMaterialization(fs, member.id);
 			if (restoreHash !== undefined) throw new Error(`${member.path} changed while restoring it.`);
@@ -389,11 +401,13 @@ export function createProjectReconciler({
 			}
 		}
 
+		if (!isCurrent(member)) return;
 		config = {
 			...config,
 			projections: {
 				...config.projections,
 				[member.id]: {
+					...(projection.componentId ? { componentId: projection.componentId } : {}),
 					path: projection.path,
 					url: projection.url,
 					...desired
@@ -408,6 +422,7 @@ export function createProjectReconciler({
 		member: ManagedMember,
 		restoreHash?: string | null
 	): Promise<void> {
+		if (!isCurrent(member)) return;
 		if ('materializer' in member) {
 			if (member.materializer.kind === 'game-metadata') {
 				await reconcileTyped(member as MetadataMember, restoreHash);
@@ -447,8 +462,12 @@ export function createProjectReconciler({
 		if (desiredHash !== member.hash) {
 			throw new Error(`Automerge binary document for ${member.path} failed hash verification.`);
 		}
-		const actualHash = (await snapshotFile(fs, member.path))?.hash ?? null;
-		if (actualHash !== projection.hash) {
+		const actual = await snapshotFile(fs, member.path);
+		const actualHash = actual?.hash ?? null;
+		if (projection.materializeOnly && actual && actualHash !== projection.hash) {
+			await preserveFile(fs, member.id, member.path, actual);
+		}
+		if (!projection.materializeOnly && actualHash !== projection.hash) {
 			// Import an external replacement/deletion before materializing a binary document.
 			onExternalChange([member.path]);
 			return;
@@ -470,6 +489,7 @@ export function createProjectReconciler({
 			after: desired
 		});
 		const revalidatedHash = (await snapshotFile(fs, member.path))?.hash ?? null;
+		if (!isCurrent(member)) return;
 		if (revalidatedHash !== actualHash) {
 			await removePendingMaterialization(fs, member.id);
 			dirty = true;
@@ -482,11 +502,13 @@ export function createProjectReconciler({
 				throw new Error(`Could not verify materialized binary ${member.path}.`);
 			}
 		}
+		if (!isCurrent(member)) return;
 		config = {
 			...config,
 			projections: {
 				...config.projections,
 				[member.id]: {
+					...(projection.componentId ? { componentId: projection.componentId } : {}),
 					path: projection.path,
 					url: projection.url,
 					...desired
@@ -596,41 +618,6 @@ export function createProjectReconciler({
 		saveTimer = setTimeout(() => void requestReconcile(dirtyMemberIds), saveDebounceMs);
 	}
 
-	async function removePathsWhileLocked(paths: Iterable<string>): Promise<void> {
-		const unique = [...new Set(paths)];
-		if (!unique.length) return;
-		await Promise.all(unique.map((path) => removeFile(fs, path)));
-		const directories = new Set<string>();
-		for (const path of unique) {
-			const parts = path.split('/');
-			while (parts.length > 2) {
-				parts.pop();
-				directories.add(parts.join('/'));
-			}
-		}
-		for (const path of [...directories].sort((left, right) => right.length - left.length)) {
-			const entries = await fs.list(path);
-			if (entries.error?.name === 'NotFoundError' || (!entries.error && entries.data.length))
-				continue;
-			if (entries.error) throw new Error(entries.error.message, { cause: entries.error });
-			await removeFile(fs, path);
-		}
-	}
-
-	async function removePaths(paths: Iterable<string>): Promise<void> {
-		const unique = [...new Set(paths)];
-		if (!unique.length) return;
-		onStatus({ state: 'syncing' });
-		await withProjectLock(initialConfig.historyUrl, async () => {
-			const latest = await readProjectConfig(fs);
-			if (!latest || latest.historyUrl !== initialConfig.historyUrl) {
-				throw new Error('Automerge project configuration changed while the project was open.');
-			}
-			await removePathsWhileLocked(unique);
-		});
-		if (!lastError && !memberErrors.size) onStatus({ state: 'idle' });
-	}
-
 	return {
 		async restoreFile(path: string, hash: string | null): Promise<void> {
 			await withProjectLock(initialConfig.historyUrl, async () => {
@@ -712,8 +699,6 @@ export function createProjectReconciler({
 			return config;
 		},
 		requestReconcile,
-		removePaths,
-		removePathsWhileLocked,
 		replaceMembers
 	};
 }

@@ -13,6 +13,17 @@ Try it out at: https://digitable.ink/
 - Made for everyone. Digitable should be used by designers creating their first prototype and professionals working on their 100th game.
 - Support the whole game design lifecycle. The goals is to be able to create the first prototype and continously refine it in digitable until it is sent off to the printer.
 
+## Deck files and recovery
+
+Deck discovery recognizes `components/<name>/front.svg`, `back.svg`, and `data.csv`.
+A directory containing only notes or other extra files does not create a deck.
+Deleting a deck preserves those extra files.
+
+When a shared deletion or replacement conflicts with an external file edit, the local edit is
+preserved under `.automerge/recovery/<file-id>/<content-hash>/<original-path>` before cleanup.
+These recovery copies stay on that device and are not synchronized. To recover one, copy it into
+a new deck's folder. Interrupted deletion or rename cleanup resumes when the project is reopened.
+
 ## Developing
 
 use devenv

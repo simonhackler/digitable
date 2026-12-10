@@ -282,7 +282,7 @@ test('layout editors merge live changes to different SVG nodes', async () => {
 	}
 });
 
-test('fill changes preview ephemerally before one durable commit', async () => {
+test('fill and stroke changes preview across tabs before one durable commit', async () => {
 	if (!svgEditorContext) throw new Error('SVG editor context was not initialized');
 	const page = await svgEditorContext.newPage();
 	const peer = await svgEditorContext.newPage();
@@ -305,74 +305,69 @@ test('fill changes preview ephemerally before one durable commit', async () => {
 					?.getAttribute('data-svg-table-node-id') ?? ''
 		);
 		expect(nodeId).toBeTruthy();
-		const fill = page.locator('#inspector-fill-color');
-		await fill.evaluate((input) => {
-			const picker = input as HTMLInputElement;
-			picker.value = '#765432';
-			picker.dispatchEvent(new InputEvent('input', { bubbles: true }));
-		});
+		const target = page.locator('#svgcanvas #effect_zone');
+		const preview = peer.locator(`[data-svg-interaction-preview-node="${nodeId}"]`);
+		const frontPath = '/western-cards/components/western/front.svg';
+		for (const color of [
+			{
+				property: 'fill',
+				other: 'stroke',
+				values: ['#aa1122', '#22aa33', '#123abc'],
+				final: '#123abc'
+			},
+			{
+				property: 'stroke',
+				other: 'fill',
+				values: ['#bb2233', '#33bb44', '#654321'],
+				final: '#654321'
+			}
+		]) {
+			await test.step(`${color.property} previews, commits, cancels, and undoes`, async () => {
+				await selectEffectZone(page);
+				await selectEffectZone(peer);
+				const input = page.locator(`#inspector-${color.property}-color`);
+				await input.evaluate((input, values) => {
+					const picker = input as HTMLInputElement;
+					for (const value of values) {
+						picker.value = value;
+						picker.dispatchEvent(new InputEvent('input', { bubbles: true }));
+					}
+				}, color.values);
+				await expect(target).toHaveAttribute(color.property, color.final);
+				await expect(preview).toHaveAttribute(color.property, color.final);
+				await expect(peer.locator(`#inspector-${color.property}-color`)).toBeDisabled();
+				await expect(peer.locator(`#inspector-${color.other}-color`)).toBeEnabled();
+				for (const value of color.values) {
+					expect(await readOpfsText(page, frontPath)).not.toContain(`${color.property}="${value}"`);
+				}
 
-		await expect
-			.poll(() =>
-				page.evaluate(() =>
-					(
-						window as Window & {
-							__svgEditorApi?: { getElementById: (id: string) => Element | null } | null;
-						}
-					)
-						.__svgEditorApi!.getElementById('effect_zone')
-						?.getAttribute('fill')
-				)
-			)
-			.toBe('#765432');
-		await expect(peer.locator(`[data-svg-interaction-preview-node="${nodeId}"]`)).toHaveAttribute(
-			'fill',
-			'#765432'
-		);
-		await expect(peer.locator('#inspector-fill-color')).toBeDisabled();
-		await expect(peer.locator('#inspector-stroke-color')).toBeEnabled();
-		expect(await readOpfsText(page, '/western-cards/components/western/front.svg')).not.toContain(
-			'fill="#765432"'
-		);
+				await input.dispatchEvent('change');
+				await expect.poll(() => editorSvg(peer)).toContain(`${color.property}="${color.final}"`);
+				await expect(preview).toHaveCount(0);
+				await expect(peer.locator(`#inspector-${color.property}-color`)).toBeEnabled();
+				await expect
+					.poll(() => readOpfsText(page, frontPath))
+					.toContain(`${color.property}="${color.final}"`);
 
-		await fill.dispatchEvent('change');
-		await expect.poll(() => editorSvg(peer)).toContain('fill="#765432"');
-		await expect(peer.locator(`[data-svg-interaction-preview-node="${nodeId}"]`)).toHaveCount(0);
-		await expect(peer.locator('#inspector-fill-color')).toBeEnabled();
-		await expect
-			.poll(() => readOpfsText(page, '/western-cards/components/western/front.svg'))
-			.toContain('fill="#765432"');
+				await input.evaluate((input) => {
+					const picker = input as HTMLInputElement;
+					picker.value = '#abcdef';
+					picker.dispatchEvent(new InputEvent('input', { bubbles: true }));
+				});
+				await expect(preview).toHaveAttribute(color.property, '#abcdef');
+				await input.dispatchEvent('pointercancel');
+				await expect(target).toHaveAttribute(color.property, color.final);
+				await expect(preview).toHaveCount(0);
 
-		await fill.evaluate((input) => {
-			const picker = input as HTMLInputElement;
-			picker.value = '#abcdef';
-			picker.dispatchEvent(new InputEvent('input', { bubbles: true }));
-		});
-		await expect(peer.locator(`[data-svg-interaction-preview-node="${nodeId}"]`)).toHaveAttribute(
-			'fill',
-			'#abcdef'
-		);
-		await fill.dispatchEvent('pointercancel');
-		await expect
-			.poll(() =>
-				page.evaluate(() =>
-					(
-						window as Window & {
-							__svgEditorApi?: { getElementById: (id: string) => Element | null } | null;
-						}
-					)
-						.__svgEditorApi!.getElementById('effect_zone')
-						?.getAttribute('fill')
-				)
-			)
-			.toBe('#765432');
-		await expect(peer.locator(`[data-svg-interaction-preview-node="${nodeId}"]`)).toHaveCount(0);
-
-		await page.getByRole('button', { name: 'Undo' }).click();
-		await expect.poll(() => editorSvg(peer)).not.toContain('fill="#765432"');
-		await expect
-			.poll(() => readOpfsText(page, '/western-cards/components/western/front.svg'))
-			.not.toContain('fill="#765432"');
+				await page.getByRole('button', { name: 'Undo' }).click();
+				await expect
+					.poll(() => editorSvg(peer))
+					.not.toContain(`${color.property}="${color.final}"`);
+				await expect
+					.poll(() => readOpfsText(page, frontPath))
+					.not.toContain(`${color.property}="${color.final}"`);
+			});
+		}
 	} finally {
 		await Promise.all([page.close(), peer.close()]);
 	}
@@ -565,93 +560,6 @@ svgEditorTest(
 	}
 );
 
-svgEditorTest('fill and stroke pickers preview locally and commit final colors', async (page) => {
-	await openWesternSvgEditor(page);
-	await selectEffectZone(page);
-	const fill = page.locator('#inspector-fill-color');
-	const stroke = page.locator('#inspector-stroke-color');
-
-	await fill.evaluate((input) => {
-		const picker = input as HTMLInputElement;
-		for (const color of ['#aa1122', '#22aa33', '#123abc']) {
-			picker.value = color;
-			picker.dispatchEvent(new InputEvent('input', { bubbles: true }));
-		}
-	});
-	expect(
-		await page.evaluate(() =>
-			(
-				window as Window & {
-					__svgEditorApi?: { getElementById: (id: string) => Element | null } | null;
-				}
-			)
-				.__svgEditorApi!.getElementById('effect_zone')
-				?.getAttribute('fill')
-		)
-	).toBe('#123abc');
-	expect(await readOpfsText(page, '/western-cards/components/western/front.svg')).not.toContain(
-		'fill="#123abc"'
-	);
-
-	await fill.dispatchEvent('change');
-	await expect
-		.poll(() =>
-			page.evaluate(() =>
-				(
-					window as Window & {
-						__svgEditorApi?: { getElementById: (id: string) => Element | null } | null;
-					}
-				)
-					.__svgEditorApi!.getElementById('effect_zone')
-					?.getAttribute('fill')
-			)
-		)
-		.toBe('#123abc');
-	await expect
-		.poll(() => readOpfsText(page, '/western-cards/components/western/front.svg'))
-		.toContain('fill="#123abc"');
-
-	await stroke.evaluate((input) => {
-		const picker = input as HTMLInputElement;
-		for (const color of ['#bb2233', '#33bb44', '#654321']) {
-			picker.value = color;
-			picker.dispatchEvent(new InputEvent('input', { bubbles: true }));
-		}
-	});
-	expect(
-		await page.evaluate(() =>
-			(
-				window as Window & {
-					__svgEditorApi?: { getElementById: (id: string) => Element | null } | null;
-				}
-			)
-				.__svgEditorApi!.getElementById('effect_zone')
-				?.getAttribute('stroke')
-		)
-	).toBe('#654321');
-	expect(await readOpfsText(page, '/western-cards/components/western/front.svg')).not.toContain(
-		'stroke="#654321"'
-	);
-
-	await stroke.dispatchEvent('change');
-	await expect
-		.poll(() =>
-			page.evaluate(() =>
-				(
-					window as Window & {
-						__svgEditorApi?: { getElementById: (id: string) => Element | null } | null;
-					}
-				)
-					.__svgEditorApi!.getElementById('effect_zone')
-					?.getAttribute('stroke')
-			)
-		)
-		.toBe('#654321');
-	await expect
-		.poll(() => readOpfsText(page, '/western-cards/components/western/front.svg'))
-		.toContain('stroke="#654321"');
-});
-
 svgEditorTest(
 	'navigation preserves multiline svg template text between spreadsheet and layout editors',
 	async (page) => {
@@ -727,35 +635,6 @@ svgEditorTest('navigation preserves text alignment and top-origin text frames', 
 	);
 });
 
-svgEditorTest('typing text in layout editor persists front svg', async (page) => {
-	await openWesternSvgEditor(page);
-	const frontPath = '/western-cards/components/western/front.svg';
-	const nextText = 'saved from layout editor e2e';
-
-	await page.evaluate(() => {
-		const global = window as Window & {
-			__svgEditorApi?: {
-				selectElementById: (id: string) => void;
-				setMode: (mode: string) => void;
-			} | null;
-		};
-		const api = global.__svgEditorApi!;
-		api.selectElementById('effect_zone');
-		api.setMode('text');
-	});
-	await page.locator('#text_multiline').evaluate((input, value) => {
-		const textarea = input as HTMLTextAreaElement;
-		textarea.value = value;
-		textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
-	}, nextText);
-	await expect.poll(() => editorSvg(page)).toContain(nextText);
-	await expect.poll(() => readOpfsText(page, frontPath)).toContain(nextText);
-
-	const savedFront = await readOpfsText(page, frontPath);
-	expect(savedFront).toContain(nextText);
-	expect(savedFront).toContain(`data-svgedit-raw-text="${nextText}"`);
-});
-
 svgEditorTest('duplicates selected svg elements with Ctrl+D', async (page) => {
 	await openWesternSvgEditor(page);
 	await selectElement(page, 'dice_image');
@@ -802,59 +681,58 @@ svgEditorTest('duplicates selected svg elements with Ctrl+D', async (page) => {
 		.toBe('duplicated');
 });
 
-svgEditorTest(
-	'project image hrefs preview in svg editor without saving blob urls',
-	async (page) => {
-		await writeOpfsText(
-			page,
-			'/western-cards/assets/dice_6.png',
-			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="green"/></svg>'
-		);
-		await page.goto('/app/games/western-cards/decks/western/editor?e2e');
-		await expect(page).toHaveURL(/\/app\/games\/western-cards\/decks\/western\/editor/);
-		await page.waitForFunction(() => {
-			const global = window as Window & {
-				__svgEditorApi?: unknown;
-			};
-			return Boolean(global.__svgEditorApi);
-		});
+svgEditorTest('layout text edits persist without saving image preview blob urls', async (page) => {
+	await writeOpfsText(
+		page,
+		'/western-cards/assets/dice_6.png',
+		'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="green"/></svg>'
+	);
+	await page.goto('/app/games/western-cards/decks/western/editor?e2e');
+	await expect(page).toHaveURL(/\/app\/games\/western-cards\/decks\/western\/editor/);
+	await page.waitForFunction(() => {
+		const global = window as Window & {
+			__svgEditorApi?: unknown;
+		};
+		return Boolean(global.__svgEditorApi);
+	});
 
-		await expect
-			.poll(() =>
-				page.evaluate(() => {
-					const image = document.querySelector('#dice_image');
-					return image?.getAttribute('href') ?? image?.getAttribute('xlink:href') ?? '';
-				})
-			)
-			.toMatch(/^blob:/);
+	await expect
+		.poll(() =>
+			page.evaluate(() => {
+				const image = document.querySelector('#dice_image');
+				return image?.getAttribute('href') ?? image?.getAttribute('xlink:href') ?? '';
+			})
+		)
+		.toMatch(/^blob:/);
 
-		await page.evaluate(() => {
-			const global = window as Window & {
-				__svgEditorApi?: {
-					selectElementById: (id: string) => void;
-					setMode: (mode: string) => void;
-				} | null;
-			};
-			const api = global.__svgEditorApi!;
-			api.selectElementById('effect_zone');
-			api.setMode('text');
-		});
-		await page.locator('#text_multiline').evaluate((input) => {
-			const textarea = input as HTMLTextAreaElement;
-			textarea.value = 'image preview save e2e';
-			textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
-		});
-		await expect
-			.poll(() => readOpfsText(page, '/western-cards/components/western/front.svg'))
-			.toContain('save e2e');
+	await page.evaluate(() => {
+		const global = window as Window & {
+			__svgEditorApi?: {
+				selectElementById: (id: string) => void;
+				setMode: (mode: string) => void;
+			} | null;
+		};
+		const api = global.__svgEditorApi!;
+		api.selectElementById('effect_zone');
+		api.setMode('text');
+	});
+	await page.locator('#text_multiline').evaluate((input) => {
+		const textarea = input as HTMLTextAreaElement;
+		textarea.value = 'image preview save e2e';
+		textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+	});
+	await expect
+		.poll(() => readOpfsText(page, '/western-cards/components/western/front.svg'))
+		.toContain('save e2e');
 
-		const savedFront = await readOpfsText(page, '/western-cards/components/western/front.svg');
-		const diceImageTag = savedFront.match(/<image\b(?=[^>]*\bid="dice_image")[^>]*>/)?.[0] ?? '';
-		expect(diceImageTag).toContain('href="../../assets/dice_6.png"');
-		expect(diceImageTag).not.toContain('blob:');
-		expect(savedFront).not.toContain('data-digitable-original-href');
-	}
-);
+	const savedFront = await readOpfsText(page, '/western-cards/components/western/front.svg');
+	expect(savedFront).toContain('data-svgedit-raw-text="image preview save e2e"');
+	await expect.poll(() => editorSvg(page)).toContain('image preview save e2e');
+	const diceImageTag = savedFront.match(/<image\b(?=[^>]*\bid="dice_image")[^>]*>/)?.[0] ?? '';
+	expect(diceImageTag).toContain('href="../../assets/dice_6.png"');
+	expect(diceImageTag).not.toContain('blob:');
+	expect(savedFront).not.toContain('data-digitable-original-href');
+});
 
 svgEditorTest(
 	'image sidebar tool adds and changes project images without broken resource URLs',

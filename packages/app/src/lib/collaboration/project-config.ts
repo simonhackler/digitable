@@ -17,6 +17,8 @@ export type MaterializedState = {
 export type ProjectProjection = MaterializedState & {
 	path: string;
 	url: AutomergeUrl;
+	/** Deck identity, retained even while its deletion or replacement is being applied. */
+	componentId?: string;
 	materializeOnly?: boolean;
 };
 
@@ -26,6 +28,7 @@ export type ProjectConfig = {
 	historyUrl: AutomergeUrl;
 	branchId: string;
 	rootHeads: UrlHeads;
+	/** Last accepted disk state. Retired entries remain here until cleanup succeeds. */
 	projections: Record<string, ProjectProjection>;
 };
 
@@ -182,11 +185,17 @@ function validateConfig(value: unknown): ProjectConfig {
 			if (typeof projection.path !== 'string' || parseFsPath('read', projection.path).error) {
 				throw new Error(`${PROJECT_CONFIG_FILE} has an invalid path for ${memberId}.`);
 			}
+			if (projection.componentId !== undefined && typeof projection.componentId !== 'string') {
+				throw new Error(`${PROJECT_CONFIG_FILE} has an invalid component for ${memberId}.`);
+			}
 			return [
 				memberId,
 				{
 					path: projection.path,
 					url: projection.url,
+					...(typeof projection.componentId === 'string'
+						? { componentId: projection.componentId }
+						: {}),
 					...(projection.materializeOnly === true ? { materializeOnly: true } : {}),
 					...validateMaterializedState(projection)
 				}
