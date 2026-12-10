@@ -97,10 +97,14 @@ async function currentAppSessionUser(page: import('@playwright/test').Page) {
 	return session?.user ?? null;
 }
 
-test('sign up records current policy acceptances', async ({ page, context }) => {
+test('sign up records current policies and the account can sign in to its next URL', async ({
+	page,
+	context
+}) => {
+	test.setTimeout(60_000);
 	const email = `legal-ui-e2e-${Date.now()}@example.com`;
 
-	await page.goto('/sign-up', { waitUntil: 'networkidle' });
+	await page.goto('/app/sign-up', { waitUntil: 'networkidle' });
 	await expect(page.getByRole('heading', { name: 'Create your Digitable account' })).toBeVisible();
 
 	await page.getByLabel('Name').fill('Legal UI E2E');
@@ -125,10 +129,15 @@ test('sign up records current policy acceptances', async ({ page, context }) => 
 	await expect.poll(async () => userAcceptances(createdUser.id)).toHaveLength(2);
 
 	await context.clearCookies();
-	await signInViaAuthApi(page, email);
-	await page.goto('/app/games');
+	await page.goto(`/app/sign-in?next=${encodeURIComponent('/app/games?source=sign-in-next')}`, {
+		waitUntil: 'networkidle'
+	});
+	await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+	await page.getByLabel('Email').fill(email);
+	await page.getByLabel('Password').fill(password);
+	await page.getByLabel('Password').press('Enter');
 
-	await expect(page).toHaveURL(/\/app\/games$/, { timeout: 20000 });
+	await expect(page).toHaveURL(/\/app\/games\?source=sign-in-next$/, { timeout: 20000 });
 });
 
 test('missing current policy acceptances redirect to the legal acceptance page', async ({

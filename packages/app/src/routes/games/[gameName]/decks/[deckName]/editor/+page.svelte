@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onNavigate } from '$app/navigation';
 	import { asset } from '$app/paths';
 	import {
 		createEditorController,
@@ -13,17 +12,22 @@
 	import * as Dialog from '$lib/components/ui/dialog/index.js';
 	import { FlipHorizontal2, Table2, Upload } from '@lucide/svelte';
 	import placeholderFrontSvg from '../../../../../../../static/placeholder.svg?raw';
-	import { useDebounce } from 'runed';
-	import { getFileSystemContext } from '../../../../context';
-	import { joinFsPath } from '$lib/components/file-browser/adapters/adapter';
-	import { ASSETS_DIR, COMPONENTS_DIR } from '$lib/workspace/project-layout';
+	import { getActiveProjectContext } from '../../../../context';
+	import { ASSETS_DIR } from '$lib/workspace/project-layout';
 	import { requireParam } from '$lib/utils/assert';
 	import { createEmptySvg } from '$lib/utils/svg-helpers.js';
-	import { isEmbeddedImageReference, resolveImageReference } from '../../../data-loader';
+	import { isEmbeddedImageReference, resolveSessionImageReference } from '../../../data-loader';
 	import ImageSelector from '../../../image-selector.svelte';
-	import { getDeckSideIndexContext, getToLoadSvgsContext } from '../svg-context.svelte';
+	import { getDeckSideIndexContext } from '../svg-context.svelte';
 	import GameTopBar from '../../../../game-top-bar.svelte';
 	import { Separator } from '$lib/components/ui/separator';
+	import { createPresenceRegionAttachment } from '$lib/collaboration/presence-surfaces';
+	import { createSvgEditorCollaboration } from '$lib/collaboration/svg-editor.svelte';
+	import {
+		ORIGINAL_HREF_ATTR,
+		resolveSvgEditorImages,
+		restoreSvgEditorImages
+	} from '$lib/collaboration/svg-editor-images';
 
 	const SVG_EDITOR_ASSET_BASE_PATH = asset('/svgedit/images');
 
@@ -41,16 +45,15 @@
 
 	const DEFAULT_TEXT_FONT_SIZE = 24;
 	const SVG_MIME_TYPE = 'image/svg+xml';
-	const XLINK_NS = 'http://www.w3.org/1999/xlink';
-	const ORIGINAL_HREF_ATTR = 'data-digitable-original-href';
 
-	const fileSystem = getFileSystemContext();
+	const project = getActiveProjectContext();
+	let { data }: import('./$types').PageProps = $props();
 	const game = $derived(requireParam('gameName'));
 	const deck = $derived(requireParam('deckName'));
-	const folder = $derived(joinFsPath(game, COMPONENTS_DIR, deck));
 	const dataPath = $derived(`/games/${game}/decks/${deck}/data`);
 	const maxSvgUploadSize = 12 * 1024 * 1024;
 	const deckSideIndex = getDeckSideIndexContext();
+	const documents = $derived(await project.session.require(data.componentNeeds));
 
 	const roundTo = (value: number, precision = 2) => {
 		const factor = 10 ** precision;
@@ -102,12 +105,7 @@
 		};
 	};
 
-	const applySvgMeta = (value: string, meta: SvgMeta): string => {
-		if (!value) return value;
-		if (!meta.width && !meta.height && !meta.viewBox) return value;
-		const doc = new DOMParser().parseFromString(value, 'image/svg+xml');
-		const root = doc.documentElement;
-		if (!root || root.tagName.toLowerCase() !== 'svg') return value;
+	const applySvgMetaToRoot = (root: Element, meta: SvgMeta) => {
 		if (meta.width) root.setAttribute('width', meta.width);
 		if (meta.height) root.setAttribute('height', meta.height);
 		if (meta.viewBox) root.setAttribute('viewBox', meta.viewBox);
@@ -118,19 +116,29 @@
 				root.setAttribute('viewBox', `0 0 ${w} ${h}`);
 			}
 		}
-		return new XMLSerializer().serializeToString(doc);
 	};
 
-	const loadSvgTemplates = getToLoadSvgsContext();
-	const svgs = $derived(await loadSvgTemplates());
-
-	let front = $derived(svgs.frontText);
-	let back = $derived(svgs.backText);
-	let frontMeta = $derived(getSvgMeta(svgs.frontText));
-	let backMeta = $derived(getSvgMeta(svgs.backText));
+	const applySvgMeta = (value: string, meta: SvgMeta): string => {
+		if (!value) return value;
+		if (!meta.width && !meta.height && !meta.viewBox) return value;
+		const doc = new DOMParser().parseFromString(value, 'image/svg+xml');
+		const root = doc.documentElement;
+		if (!root || root.tagName.toLowerCase() !== 'svg') return value;
+		applySvgMetaToRoot(root, meta);
+		return new XMLSerializer().serializeToString(doc);
+	};
+	const frontBinding = $derived(documents.front);
+	const backBinding = $derived(documents.back);
+	const front = $derived(frontBinding.svg);
+	const back = $derived(backBinding.svg);
+	const frontMeta = $derived(getSvgMeta(front));
+	const backMeta = $derived(getSvgMeta(back));
 	const sideIndex = $derived(deckSideIndex.sideIndex);
 	const side = $derived(sideIndex === 0 ? 'front' : 'back');
 	const editorKey = $derived(`${game}/${deck}/${side}`);
+	const svgEditorPresence = createPresenceRegionAttachment({
+		id: () => `svg-editor:${deck}:${side}`
+	});
 	let blankWidth = $state(63);
 	let blankHeight = $state(88);
 	let createTemplatesDialogOpen = $state(false);
@@ -138,10 +146,17 @@
 	let imageSelectorOpen = $state(false);
 	let imagePickerTarget = $state<ImagePickerTarget | null>(null);
 	const editorController = createEditorController();
-
-	const svg = $derived(side === 'front' ? front : back);
-	const editorSvg = $derived(await resolveSvgImagesForEditor(svg, game));
-	const activeMeta = $derived(side === 'front' ? frontMeta : backMeta);
+	const collaboration = createSvgEditorCollaboration(
+		() => project.session,
+		() => (side === 'front' ? frontBinding : backBinding)
+	);
+	const svg = $derived(collaboration.svg);
+	const editorSvg = $derived(
+		await resolveSvgEditorImages(svg, (href) =>
+			resolveSessionImageReference(project.session, game, href)
+		)
+	);
+	const activeMeta = $derived(getSvgMeta(svg));
 	const hasAnySvg = $derived(Boolean(front || back));
 	const preferredBlankSize = $derived(
 		getSvgCanvasSize(frontMeta) ??
@@ -169,43 +184,15 @@
 		if (!value) return;
 		const nextMeta = nextSide === 'front' ? frontMeta : backMeta;
 		const nextValue = preserveCanvasMeta ? applySvgMeta(value, nextMeta) : value;
-		const file = new File([nextValue], `${nextSide}.svg`, { type: 'image/svg+xml' });
-		const deckDir = await fileSystem.ensureDir(folder);
-		if (deckDir.error) {
-			console.error(`Upload failed for ${nextSide}.svg`, deckDir.error);
-			return;
-		}
-		const written = await deckDir.data.write(file.name, file);
+		const written = await project.session.put({
+			path: `components/${deck}/${nextSide}.svg`,
+			data: nextValue
+		});
 		if (written.error) {
 			console.error(`Upload failed for ${nextSide}.svg`, written.error);
 			return;
 		}
-		if (updateState) setSvgSide(nextSide, nextValue);
-	};
-
-	const setSvgSide = (nextSide: Side, value: string) => {
-		if (nextSide === 'front') {
-			front = value;
-			frontMeta = getSvgMeta(value);
-		} else {
-			back = value;
-			backMeta = getSvgMeta(value);
-		}
-		deckSideIndex.setSideIndex(sideIndexForSide(nextSide));
-	};
-
-	const getImageHref = (image: SVGImageElement) =>
-		image.getAttribute('href') ?? image.getAttribute('xlink:href') ?? '';
-
-	const setImageHref = (image: SVGImageElement, value: string) => {
-		const svgRoot =
-			image.ownerSVGElement ??
-			(image.ownerDocument.documentElement as unknown as SVGSVGElement | null);
-		if (svgRoot && !svgRoot.hasAttribute('xmlns:xlink')) {
-			svgRoot.setAttribute('xmlns:xlink', XLINK_NS);
-		}
-		image.setAttribute('href', value);
-		image.setAttributeNS(XLINK_NS, 'xlink:href', value);
+		if (updateState) deckSideIndex.setSideIndex(sideIndexForSide(nextSide));
 	};
 
 	const projectImagePathToSvgHref = (imagePath: string) =>
@@ -234,7 +221,7 @@
 	async function applySvgEditorImageSelection(imagePath: string) {
 		if (!imagePickerTarget || !imagePath) return;
 		const href = projectImagePathToSvgHref(imagePath);
-		const resolvedHref = await resolveImageReference(fileSystem, game, href, true);
+		const resolvedHref = await resolveSessionImageReference(project.session, game, href, true);
 		const attributes = { [ORIGINAL_HREF_ATTR]: href };
 		if (imagePickerTarget.mode === 'replace') {
 			imagePickerTarget.controller.setSelectedImageHref(resolvedHref, { attributes });
@@ -246,51 +233,21 @@
 	async function applySvgEditorImageHref(controller: EditorController, value: string) {
 		const href = normalizeSvgImageFileInput(value);
 		if (!href) return;
-		const resolvedHref = await resolveImageReference(fileSystem, game, href, true);
+		const resolvedHref = await resolveSessionImageReference(project.session, game, href, true);
 		controller.setSelectedImageHref(resolvedHref, {
 			attributes: { [ORIGINAL_HREF_ATTR]: href }
 		});
 	}
 
-	async function resolveSvgImagesForEditor(value: string, projectName: string) {
-		if (!value) return { value, objectUrls: [] };
-
-		const doc = new DOMParser().parseFromString(value, SVG_MIME_TYPE);
-		const root = doc.documentElement;
-		if (!root || root.tagName.toLowerCase() !== 'svg') return { value, objectUrls: [] };
-
-		const objectUrls: string[] = [];
-		await Promise.all(
-			Array.from(root.querySelectorAll<SVGImageElement>('image')).map(async (image) => {
-				const href = getImageHref(image).trim();
-				if (!href || isEmbeddedImageReference(href)) return;
-
-				const resolvedHref = await resolveImageReference(fileSystem, projectName, href);
-				image.setAttribute(ORIGINAL_HREF_ATTR, href);
-				setImageHref(image, resolvedHref);
-				if (resolvedHref.startsWith('blob:')) objectUrls.push(resolvedHref);
-			})
-		);
-
-		return {
-			value: new XMLSerializer().serializeToString(doc),
-			objectUrls
-		};
-	}
-
-	function normalizeEditorSvgImages(value: string) {
+	function normalizeEditorSvg(value: string, meta: SvgMeta) {
 		if (!value) return value;
 
 		const doc = new DOMParser().parseFromString(value, SVG_MIME_TYPE);
 		const root = doc.documentElement;
 		if (!root || root.tagName.toLowerCase() !== 'svg') return value;
 
-		for (const image of Array.from(root.querySelectorAll<SVGImageElement>('image'))) {
-			const originalHref = image.getAttribute(ORIGINAL_HREF_ATTR);
-			if (!originalHref) continue;
-			setImageHref(image, originalHref);
-			image.removeAttribute(ORIGINAL_HREF_ATTR);
-		}
+		restoreSvgEditorImages(root);
+		applySvgMetaToRoot(root, meta);
 
 		return new XMLSerializer().serializeToString(doc);
 	}
@@ -305,15 +262,10 @@
 	});
 
 	const writePlaceholderSvg = async () => {
-		const file = new File([placeholderFrontSvg], 'placeholder.svg', {
-			type: 'image/svg+xml'
+		const placeholderWrite = await project.session.put({
+			path: `${ASSETS_DIR}/placeholder.svg`,
+			data: placeholderFrontSvg
 		});
-		const filesDir = await fileSystem.ensureDir(joinFsPath(game, ASSETS_DIR));
-		if (filesDir.error) {
-			console.error(filesDir.error);
-			return;
-		}
-		const placeholderWrite = await filesDir.data.write(file.name, file);
 		if (placeholderWrite.error) console.error(placeholderWrite.error);
 	};
 
@@ -376,54 +328,13 @@
 			: `Add an image to the ${sideLabel(side)} SVG`
 	);
 
-	let activeSavePromises = $state<Promise<void>[]>([]);
-
-	const saveSvgAndTrack = (nextSide: Side, value: string) => {
-		const promise = writeSvgSide(nextSide, value, { preserveCanvasMeta: true, updateState: false });
-		activeSavePromises = [...activeSavePromises, promise];
-		void promise.finally(() => {
-			activeSavePromises = activeSavePromises.filter((activePromise) => activePromise !== promise);
-		});
-		return promise;
-	};
-
-	const saveFrontDebounced = useDebounce((value: string) => saveSvgAndTrack('front', value), 600);
-	const saveBackDebounced = useDebounce((value: string) => saveSvgAndTrack('back', value), 600);
-
-	const scheduleSave = (nextSide: Side, value: string) => {
-		const promise = nextSide === 'front' ? saveFrontDebounced(value) : saveBackDebounced(value);
-		void promise.catch((error) => {
-			console.error(`Failed to save ${nextSide}.svg`, error);
-		});
-	};
-
-	const flushPendingSaves = async () => {
-		await Promise.all([saveFrontDebounced.runScheduledNow(), saveBackDebounced.runScheduledNow()]);
-		await Promise.allSettled(activeSavePromises);
-	};
-
-	onNavigate(() => {
-		if (
-			!saveFrontDebounced.pending &&
-			!saveBackDebounced.pending &&
-			activeSavePromises.length === 0
-		) {
-			return;
-		}
-		return flushPendingSaves();
-	});
-
 	const handleChange = (event: CustomEvent<ChangeEvent>) => {
 		const { svg: value, source } = event.detail;
-		if (source !== 'user' || !value) return;
-		const normalizedValue = normalizeEditorSvgImages(value);
-		if (side === 'front') {
-			front = normalizedValue;
-		}
-		if (side === 'back') {
-			back = normalizedValue;
-		}
-		scheduleSave(side, normalizedValue);
+		if (source === 'external') return;
+		if (!value) return;
+		const normalizedValue = normalizeEditorSvg(value, activeMeta);
+		if (collaboration.commit(normalizedValue)) return;
+		void writeSvgSide(side, normalizedValue, { updateState: false });
 	};
 </script>
 
@@ -444,14 +355,16 @@
 			<FlipHorizontal2 class="size-4" />
 			{side === 'front' ? 'Back' : 'Front'}
 		</Button>
-		<ReferenceEditorToolbar
-			controller={editorController}
-			variant="actions"
-			framed={false}
-			wrap={false}
-			imageToolAction={(controller) => openImagePicker('insert', controller)}
-		/>
-		{@render uploadToolbarAction()}
+		{#if !project.session.readOnly}
+			<ReferenceEditorToolbar
+				controller={editorController}
+				variant="actions"
+				framed={false}
+				wrap={false}
+				imageToolAction={(controller) => openImagePicker('insert', controller)}
+			/>
+			{@render uploadToolbarAction()}
+		{/if}
 	</GameTopBar>
 
 	<input
@@ -464,7 +377,7 @@
 
 	{#if hasAnySvg && svg}
 		{#key editorKey}
-			<div class="min-h-0 flex-1 p-4">
+			<div class="min-h-0 flex-1 p-4" {@attach svgEditorPresence}>
 				<ReferenceEditor
 					value={editorSvg.value}
 					{config}
@@ -472,10 +385,16 @@
 					showActionToolbar={false}
 					assetBasePath={SVG_EDITOR_ASSET_BASE_PATH}
 					initialZoom="fit"
+					syncExternalValueUpdates={true}
+					centerOnExternalValueChange={false}
+					readonly={project.session.readOnly}
+					remoteInteractions={collaboration.remoteInteractions}
+					blockedClaims={collaboration.blockedClaims}
 					imageToolAction={(controller) => openImagePicker('insert', controller)}
 					selectedImageChangeAction={(controller) => openImagePicker('replace', controller)}
 					selectedImageHrefApplyAction={applySvgEditorImageHref}
 					on:change={handleChange}
+					on:interaction={collaboration.interaction}
 				/>
 			</div>
 		{/key}

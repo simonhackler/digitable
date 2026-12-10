@@ -1,13 +1,16 @@
 <script lang="ts">
-	import { onNavigate } from '$app/navigation';
 	import { asset } from '$app/paths';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
 	import { Checkbox } from '$lib/components/ui/checkbox';
 	import { Badge } from '$lib/components/ui/badge';
 	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import { joinFsPath } from '$lib/components/file-browser/adapters/adapter';
-	import { requireParam } from '$lib/utils/assert';
+	import { createSvgEditorCollaboration } from '$lib/collaboration/svg-editor.svelte';
+	import {
+		resolveSvgEditorImages,
+		restoreSvgEditorImages
+	} from '$lib/collaboration/svg-editor-images';
+	import { assert, requireParam } from '$lib/utils/assert';
 	import {
 		createEditorController,
 		ReferenceEditor,
@@ -17,16 +20,16 @@
 		type SvgEditorApi
 	} from '@svg-table/svgeditor';
 	import { Maximize2, Plus, SquareDashedMousePointer, Trash2 } from '@lucide/svelte';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
-	import { useDebounce } from 'runed';
-	import { ASSETS_DIR, COMPONENTS_DIR } from '$lib/workspace/project-layout';
-	import { getFileSystemContext } from '../../context';
+	import { createPresenceRegionAttachment } from '$lib/collaboration/presence-surfaces';
+	import { Err, trySync } from 'wellcrafted/result';
+	import { ASSETS_DIR } from '$lib/workspace/project-layout';
+	import { getActiveProjectContext, getActiveProjectState } from '../../context';
 	import {
 		getProjectFilePath,
-		isEmbeddedImageReference,
-		loadSpreadsheetData,
-		resolveImageReference
+		loadSpreadsheetDataFromDocument,
+		resolveSessionImageReference
 	} from '../data-loader';
 	import { generateSvg, getSvgDataMapForSides, loadSvgTemplate } from '../svg-helpers';
 	import { ImageEditor } from '../decks/[deckName]/data/custom-image';
@@ -41,6 +44,7 @@
 		slotToSvgElementJson,
 		snapPlacementToGrid,
 		svgMarkupLogicalSize,
+		svgElementToTable,
 		svgToTable,
 		TABLE_SVG_PATH,
 		tablePresets,
@@ -49,16 +53,14 @@
 		type TableSlotLayout,
 		type TableSvgAssets,
 		type TableSvgElementJson,
-		type TableSvgJson,
 		type TableSlot,
 		type TablePresetId,
 		type Table
 	} from './table';
+	const tableEditorPresence = createPresenceRegionAttachment({ id: 'table-editor' });
 
 	const SVG_EDITOR_ASSET_BASE_PATH = asset('/svgedit/images');
 	const SVG_MIME_TYPE = 'image/svg+xml';
-	const SVG_NS = 'http://www.w3.org/2000/svg';
-	const XLINK_NS = 'http://www.w3.org/1999/xlink';
 
 	type CardEntry = {
 		id: string;
@@ -66,7 +68,6 @@
 		deckName: string;
 		label: string;
 		frontSvg: string;
-		linkedFrontSvg: string;
 		size: { width: number; height: number } | null;
 	};
 
@@ -79,10 +80,15 @@
 		| { kind: 'deck'; deckName: string; label: string }
 		| { kind: 'card'; deckName: string; cardId: string; label: string };
 
-	const fileSystem = getFileSystemContext();
+	const project = getActiveProjectContext();
+	const projectState = getActiveProjectState();
+	let { data }: import('./$types').PageProps = $props();
+	const documents = await project.session.require(untrack(() => data.projectNeeds));
+	const collaboration = createSvgEditorCollaboration(
+		() => project.session,
+		() => documents.table
+	);
 	const projectName = $derived(requireParam('gameName'));
-
-	const tableSvgPath = $derived(joinFsPath(projectName, TABLE_SVG_PATH));
 
 	function sortedUniqueStrings(values: string[]) {
 		return [...new Set(values)].sort((a, b) => a.localeCompare(b));
@@ -98,38 +104,12 @@
 		return `<svg xmlns="http://www.w3.org/2000/svg" width="${table.width}" height="${table.height}" viewBox="0 0 ${table.width} ${table.height}" role="img" aria-label="Digitable table setup" data-digitable-table="true" data-preset-id="${table.presetId}"></svg>`;
 	}
 
-	const getImageHref = (image: SVGImageElement) =>
-		image.getAttribute('href') ?? image.getAttribute('xlink:href') ?? '';
-
-	const setImageHref = (image: SVGImageElement, value: string) => {
-		const svgRoot =
-			image.ownerSVGElement ??
-			(image.ownerDocument.documentElement as unknown as SVGSVGElement | null);
-		if (svgRoot && !svgRoot.hasAttribute('xmlns:xlink')) {
-			svgRoot.setAttribute('xmlns:xlink', XLINK_NS);
-		}
-		image.setAttribute('href', value);
-		image.setAttributeNS(XLINK_NS, 'xlink:href', value);
-	};
-
 	async function resolveSvgImagesForEditor(value: string, projectName: string) {
-		if (!value) return value;
-
-		const doc = new DOMParser().parseFromString(value, SVG_MIME_TYPE);
-		const root = doc.documentElement;
-		if (!root || root.tagName.toLowerCase() !== 'svg') return value;
-
-		await Promise.all(
-			Array.from(root.querySelectorAll<SVGImageElement>('image')).map(async (image) => {
-				const href = getImageHref(image).trim();
-				if (!href || isEmbeddedImageReference(href)) return;
-
-				const resolvedHref = await resolveImageReference(fileSystem, projectName, href, true);
-				setImageHref(image, resolvedHref);
-			})
-		);
-
-		return serializeSvg(root);
+		return (
+			await resolveSvgEditorImages(value, (href) =>
+				resolveSessionImageReference(project.session, projectName, href, true)
+			)
+		).value;
 	}
 
 	function applyTableRootMetadata(root: Element, table: TableInfo) {
@@ -137,13 +117,6 @@
 		root.setAttribute('aria-label', 'Digitable table setup');
 		root.setAttribute('data-digitable-table', 'true');
 		root.setAttribute('data-preset-id', table.presetId);
-	}
-
-	function applyTableRootInfo(root: Element, table: TableInfo) {
-		root.setAttribute('width', String(table.width));
-		root.setAttribute('height', String(table.height));
-		root.setAttribute('viewBox', `0 0 ${table.width} ${table.height}`);
-		applyTableRootMetadata(root, table);
 	}
 
 	function stringifyAttributes(attributes: Record<string, string | number | null>) {
@@ -181,12 +154,10 @@
 	async function loadDeckEntry(deckName: string, frontSvgText: string): Promise<DeckEntry> {
 		const frontTemplate = loadSvgTemplate(frontSvgText);
 		const svgData = getSvgDataMapForSides([{ template: frontTemplate }]);
-		const loadedSpreadsheetData = await loadSpreadsheetData(
-			svgData,
-			projectName,
-			deckName,
-			fileSystem
-		);
+		const dataDocument =
+			documents.data.find((member) => member.path === `components/${deckName}/data.csv`)
+				?.document ?? undefined;
+		const loadedSpreadsheetData = loadSpreadsheetDataFromDocument(svgData, deckName, dataDocument);
 		if (loadedSpreadsheetData.error) throw new Error(loadedSpreadsheetData.error.message);
 		const spreadsheetData = loadedSpreadsheetData.data;
 		const imagePaths = linkedImagePaths(spreadsheetData);
@@ -211,7 +182,6 @@
 					deckName,
 					label,
 					frontSvg,
-					linkedFrontSvg,
 					size: svgMarkupLogicalSize(frontSvg)
 				};
 			})
@@ -220,47 +190,38 @@
 	}
 
 	async function loadDeckLibrary(): Promise<DeckEntry[]> {
-		const componentsDir = await fileSystem.openDir(joinFsPath(projectName, COMPONENTS_DIR));
-		if (componentsDir.error) throw new Error(componentsDir.error.message);
-		const entries = await componentsDir.data.list();
-		if (entries.error) throw new Error(entries.error.message);
 		const decks = await Promise.all(
-			entries.data
-				.filter((entry) => entry.kind === 'directory')
-				.sort((a, b) => a.name.localeCompare(b.name))
-				.map(async (entry) => {
-					const front = await fileSystem.readText(
-						joinFsPath(projectName, COMPONENTS_DIR, entry.name, 'front.svg')
-					);
-					if (front.error) {
-						if (front.error.name === 'NotFoundError') return null;
-						throw new Error(front.error.message);
-					}
-					return loadDeckEntry(entry.name, front.data);
+			documents.svgs
+				.filter((member) => member.path.endsWith('/front.svg'))
+				.sort((a, b) => a.path.localeCompare(b.path))
+				.map(async (member) => {
+					const deckName = member.path.split('/')[1];
+					if (!deckName || !member.document) return null;
+					return loadDeckEntry(deckName, member.svg);
 				})
 		);
 		return decks.filter((deck) => deck !== null);
 	}
 
-	async function loadEditorSvg(): Promise<string> {
-		const svgRead = await fileSystem.readText(tableSvgPath);
-		if (svgRead.error) {
-			return emptyTableSvg(createDefaultTable().table);
-		}
-		return resolveSvgImagesForEditor(svgRead.data, projectName);
-	}
-
 	const fallbackTable = createDefaultTable();
 	let decks = $state<DeckEntry[]>([]);
-	let tableInfo = $state<TableInfo>(fallbackTable.table);
 	const cards = $derived(decks.flatMap((deck) => deck.cards));
-	let tableSlots = $state<TableSlot[]>([]);
-	let tablePlacements = $state<TablePlacement[]>([]);
-	let selectedSlot = $state<TableSlot | null>(null);
-	let selectedPlacement = $state<TablePlacement | null>(null);
+	let selectedId = $state<string | null>(null);
 	let status = $state('Loading');
 	let saveError = $state('');
-	let isSaving = $state(false);
+	const saveStatus = $derived(
+		status !== 'Autosaved'
+			? status
+			: projectState.reconciliation.state === 'syncing'
+				? 'Autosaving'
+				: projectState.reconciliation.state === 'error'
+					? 'Autosave failed'
+					: 'Autosaved'
+	);
+	const statusError = $derived(
+		saveError ||
+			(projectState.reconciliation.state === 'error' ? projectState.reconciliation.message : '')
+	);
 	let isLoading = $state(true);
 	let addComponentOpen = $state(false);
 	let addSlotContentOpen = $state(false);
@@ -269,14 +230,30 @@
 	let resizeTableWidth = $state<number | undefined>(fallbackTable.table.width);
 	let resizeTableHeight = $state<number | undefined>(fallbackTable.table.height);
 	let resizeTableError = $state('');
-	let editorSvg = $state(emptyTableSvg(fallbackTable.table));
+	const editorSvg = $derived(
+		await resolveSvgImagesForEditor(
+			collaboration.svg || emptyTableSvg(fallbackTable.table),
+			projectName
+		)
+	);
 	let editorApi = $state<SvgEditorApi | null>(null);
+	// The SVG DOM is owned by the editor; committed changes invalidate this read-only projection.
+	let revision = $state(0);
+	const table = $derived.by(() => {
+		void revision;
+		const root = currentEditorSvgElement();
+		return root ? svgElementToTable(root) : svgToTable(editorSvg);
+	});
+	const tableInfo = $derived(table.table);
+	const tableSlots = $derived(table.slots);
+	const tablePlacements = $derived(table.placements);
+	const selectedSlot = $derived(tableSlots.find((slot) => slot.id === selectedId) ?? null);
+	const selectedPlacement = $derived(
+		tablePlacements.find((placement) => placement.id === selectedId) ?? null
+	);
 	let editorPanel = $state('component');
-	let activeSavePromises = $state<Promise<void>[]>([]);
-	let tableSaveChain: Promise<void> = Promise.resolve();
 	const editorController = createEditorController();
 
-	const AUTOSAVE_DELAY_MS = 800;
 	const MIN_TABLE_DIMENSION = 100;
 	const selectedSlotLayout = $derived<TableSlotLayout>(selectedSlot?.layout ?? { mode: 'free' });
 	const selectedSlotContents = $derived(selectedSlot?.contents ?? []);
@@ -305,15 +282,17 @@
 	});
 
 	onMount(() => {
-		Promise.all([loadEditorSvg(), loadDeckLibrary()])
-			.then(([loadedSvg, loadedDecks]) => {
+		loadDeckLibrary()
+			.then(async (loadedDecks) => {
+				if (!documents.table.document && !project.session.readOnly) {
+					const written = await project.session.put({
+						path: TABLE_SVG_PATH,
+						data: emptyTableSvg(fallbackTable.table)
+					});
+					if (written.error) throw new Error(written.error.message);
+				}
 				decks = loadedDecks;
-				const loadedTable = tableViewFromSvg(loadedSvg);
-				tableInfo = loadedTable.table;
-				tableSlots = loadedTable.slots;
-				tablePlacements = loadedTable.placements;
-				editorSvg = loadedSvg;
-				selectSlot(loadedTable.slots[0] ?? null);
+				selectedId = svgToTable(editorSvg).slots[0]?.id ?? null;
 				isLoading = false;
 				status = 'Loaded';
 			})
@@ -327,20 +306,6 @@
 
 	function currentEditorSvgElement() {
 		return editorApi?._unsafe?.rawCanvas()?.getSvgContent?.() ?? null;
-	}
-
-	function fallbackTableWithRoot(tableInfo: TableInfo = fallbackTable.table): Table {
-		return {
-			version: 1,
-			table: { ...tableInfo },
-			placements: [],
-			slots: []
-		};
-	}
-
-	function tableViewFromSvg(svg: string) {
-		if (typeof DOMParser === 'undefined') return fallbackTableWithRoot();
-		return svgToTable(svg, fallbackTableWithRoot());
 	}
 
 	function createDeckLookup(sourceDecks: DeckEntry[]) {
@@ -372,102 +337,29 @@
 		return { deckByName, cardById, cardSizes, deckTopCardIds, deckCardIds, deckSizes };
 	}
 
-	function lookupForDecks(sourceDecks: DeckEntry[]) {
-		return sourceDecks === decks ? deckLookup : createDeckLookup(sourceDecks);
-	}
-
-	function linkedDeckLibrary(sourceDecks = decks): DeckEntry[] {
-		return sourceDecks.map((deck) => ({
-			...deck,
-			cards: deck.cards.map((card) => ({
-				...card,
-				frontSvg: card.linkedFrontSvg
-			}))
-		}));
-	}
-
-	function appendSvgJson(parent: Element, svgJson: TableSvgJson, doc: Document) {
-		if (typeof svgJson === 'string') {
-			parent.appendChild(doc.createTextNode(svgJson));
-			return;
-		}
-		const element = doc.createElementNS(SVG_NS, svgJson.element);
-		for (const [key, value] of Object.entries(svgJson.attr ?? {})) {
-			element.setAttribute(key, String(value));
-		}
-		for (const child of svgJson.children ?? []) {
-			appendSvgJson(element, child, doc);
-		}
-		parent.appendChild(element);
-	}
-
 	function tableSvgForSave() {
-		const liveElement = (id: string) => !editorApi || Boolean(editorApi.getElementById(id));
-		const table: Table = {
-			version: 1,
-			table: { ...tableInfo },
-			slots: tableSlots.filter((slot) => liveElement(slot.id)),
-			placements: tablePlacements.filter((placement) => liveElement(placement.id))
-		};
-		if (typeof DOMParser === 'undefined') return emptyTableSvg(table.table);
-		const linkedDecks = linkedDeckLibrary();
-
-		const doc = new DOMParser().parseFromString(emptyTableSvg(table.table), SVG_MIME_TYPE);
+		assert(editorApi, 'Table editor must be ready before saving');
+		const doc = new DOMParser().parseFromString(editorApi.getSvg(), SVG_MIME_TYPE);
 		const root = doc.documentElement;
-		if (!root || root.tagName.toLowerCase() !== 'svg') return emptyTableSvg(table.table);
-		applyTableRootInfo(root, table.table);
-
-		const layer = doc.createElementNS(SVG_NS, 'g');
-		layer.setAttribute('class', 'layer');
-		const title = doc.createElementNS(SVG_NS, 'title');
-		title.textContent = 'Layer 1';
-		layer.appendChild(title);
-		for (const slot of table.slots) {
-			appendSvgJson(
-				layer,
-				withCurrentTransform(
-					slot.id,
-					slotToSvgElementJson(slot, svgAssetsForSlot(slot, linkedDecks))
-				),
-				doc
-			);
-		}
-		for (const placement of table.placements) {
-			appendSvgJson(
-				layer,
-				withCurrentTransform(
-					placement.id,
-					placementToSvgElementJson(placement, svgAssetsForPlacement(placement, linkedDecks))
-				),
-				doc
-			);
-		}
-		root.appendChild(layer);
-
+		assert(root.tagName.toLowerCase() === 'svg', 'Table editor must contain a valid SVG');
+		// SVG-Edit exports dimensions but omits the document's viewBox in fixed-size mode.
+		const viewBox = currentEditorSvgElement()?.getAttribute('viewBox');
+		if (viewBox) root.setAttribute('viewBox', viewBox);
+		restoreSvgEditorImages(root);
 		return serializeSvg(root);
 	}
 
-	function selectSlot(slot: TableSlot | null) {
-		selectedSlot = slot;
-		selectedPlacement = null;
+	function cardById(cardId: string) {
+		return deckLookup.cardById.get(cardId) ?? null;
 	}
 
-	function selectPlacement(placement: TablePlacement | null) {
-		selectedPlacement = placement;
-		selectedSlot = null;
+	function deckByName(deckName: string) {
+		return deckLookup.deckByName.get(deckName) ?? null;
 	}
 
-	function cardById(cardId: string, sourceDecks = decks) {
-		return lookupForDecks(sourceDecks).cardById.get(cardId) ?? null;
-	}
-
-	function deckByName(deckName: string, sourceDecks = decks) {
-		return lookupForDecks(sourceDecks).deckByName.get(deckName) ?? null;
-	}
-
-	function placementCardSvg(placement: TablePlacement, sourceDecks = decks): string | null {
-		if (placement.type === 'card') return cardById(placement.cardId, sourceDecks)?.frontSvg ?? null;
-		return deckByName(placement.deckName, sourceDecks)?.cards[0]?.frontSvg ?? null;
+	function placementCardSvg(placement: TablePlacement): string | null {
+		if (placement.type === 'card') return cardById(placement.cardId)?.frontSvg ?? null;
+		return deckByName(placement.deckName)?.cards[0]?.frontSvg ?? null;
 	}
 
 	function cardSvgSize(cardSvg: string | null) {
@@ -483,17 +375,17 @@
 		return card?.size ?? cardSvgSize(card?.frontSvg ?? null);
 	}
 
-	function placementCardSize(placement: TablePlacement, sourceDecks = decks) {
+	function placementCardSize(placement: TablePlacement) {
 		if (placement.type === 'card') {
-			const card = cardById(placement.cardId, sourceDecks);
+			const card = cardById(placement.cardId);
 			return card?.size ?? cardSvgSize(card?.frontSvg ?? null);
 		}
-		const card = deckByName(placement.deckName, sourceDecks)?.cards[0];
+		const card = deckByName(placement.deckName)?.cards[0];
 		return card?.size ?? cardSvgSize(card?.frontSvg ?? null);
 	}
 
-	function svgAssetsForSlot(slot: TableSlot, sourceDecks = decks): TableSvgAssets {
-		const lookup = lookupForDecks(sourceDecks);
+	function svgAssetsForSlot(slot: TableSlot): TableSvgAssets {
+		const lookup = deckLookup;
 		const cardSvgs = new Map<string, string>();
 		const previewDeckNames = new Set(
 			(slot.contents ?? [])
@@ -528,13 +420,13 @@
 		};
 	}
 
-	function svgAssetsForPlacement(placement: TablePlacement, sourceDecks = decks): TableSvgAssets {
+	function svgAssetsForPlacement(placement: TablePlacement): TableSvgAssets {
 		const placementCardSvgs = new SvelteMap<string, string>();
 		const placementCardSizes = new SvelteMap<string, { width: number; height: number }>();
-		const cardSvg = placementCardSvg(placement, sourceDecks);
+		const cardSvg = placementCardSvg(placement);
 		if (cardSvg) {
 			placementCardSvgs.set(placement.id, cardSvg);
-			const size = placementCardSize(placement, sourceDecks) ?? svgMarkupLogicalSize(cardSvg);
+			const size = placementCardSize(placement) ?? svgMarkupLogicalSize(cardSvg);
 			if (size) placementCardSizes.set(placement.id, size);
 		}
 		return { placementCardSvgs, placementCardSizes };
@@ -547,7 +439,6 @@
 				historyLabel: 'Add table element'
 			}) ?? null;
 		if (!inserted) return false;
-		scheduleAutosave();
 		return true;
 	}
 
@@ -574,7 +465,6 @@
 				historyLabel
 			}) ?? false;
 		if (!updated) return false;
-		scheduleAutosave();
 		return true;
 	}
 
@@ -590,13 +480,11 @@
 				historyLabel
 			}) ?? false;
 		if (!updated) return false;
-		scheduleAutosave();
 		return true;
 	}
 
 	function removeTableElement(elementId: string) {
-		if (!editorApi?.removeElementById(elementId, { historyLabel: 'Remove table element' })) return;
-		scheduleAutosave();
+		editorApi?.removeElementById(elementId, { historyLabel: 'Remove table element' });
 	}
 
 	type ResizeTableDimensionResult = { value: number } | { error: string };
@@ -635,10 +523,9 @@
 
 	function resizeTable(table: TableInfo) {
 		if (!editorApi?.setResolution(table.width, table.height)) return;
-		tableInfo = table;
 		const root = currentEditorSvgElement();
 		if (root) applyTableRootMetadata(root, table);
-		scheduleAutosave();
+		saveTable();
 	}
 
 	function applyResizeTable() {
@@ -695,8 +582,7 @@
 		) {
 			return;
 		}
-		tablePlacements = [...tablePlacements, placement];
-		selectPlacement(placement);
+		selectedId = placement.id;
 		editorPanel = 'component';
 	}
 
@@ -725,8 +611,7 @@
 			contents: []
 		};
 		if (!insertTableElement(slot.id, slotToSvgElementJson(slot, svgAssetsForSlot(slot)))) return;
-		tableSlots = [...tableSlots, slot];
-		selectSlot(slot);
+		selectedId = slot.id;
 		editorPanel = 'component';
 	}
 
@@ -739,17 +624,11 @@
 		const candidate = normalizeTableSlot({ ...selectedSlot, ...patch });
 		const assets = svgAssetsForSlot(candidate);
 		const nextSlot = resolveTableSlotSize(candidate, assets);
-		if (
-			!updateTableElement(
-				slotId,
-				withCurrentTransform(slotId, slotToSvgElementJson(nextSlot, assets)),
-				historyLabel
-			)
-		) {
-			return;
-		}
-		tableSlots = tableSlots.map((slot) => (slot.id === slotId ? nextSlot : slot));
-		selectSlot(nextSlot);
+		updateTableElement(
+			slotId,
+			withCurrentTransform(slotId, slotToSvgElementJson(nextSlot, assets)),
+			historyLabel
+		);
 	}
 
 	function updateSlotRules(slotId: string, patch: Partial<TableSlot>) {
@@ -881,11 +760,7 @@
 			attributes['data-initial-shuffle'] = nextPlacement.shuffle ? 'true' : null;
 		}
 		if (Object.keys(attributes).length === 0) return;
-		if (!updateTableElementAttributes(placementId, attributes, 'Update component metadata')) return;
-		tablePlacements = tablePlacements.map((placement) =>
-			placement.id === placementId ? nextPlacement : placement
-		);
-		selectPlacement(nextPlacement);
+		updateTableElementAttributes(placementId, attributes, 'Update component metadata');
 	}
 
 	function togglePlacementCardValue(placementId: string, cardId: string, checked: boolean) {
@@ -920,125 +795,39 @@
 		updateSlotRules(slotId, { acceptedCardIds: nextValues });
 	}
 
-	function removeSlot(slotId: string) {
-		removeTableElement(slotId);
-		tableSlots = tableSlots.filter((slot) => slot.id !== slotId);
-		if (selectedSlot?.id === slotId) {
-			selectSlot(null);
-		}
-	}
-
-	function removePlacement(placementId: string) {
-		removeTableElement(placementId);
-		tablePlacements = tablePlacements.filter((placement) => placement.id !== placementId);
-		if (selectedPlacement?.id === placementId) selectPlacement(null);
-	}
-
 	function handleEditorChange(event: CustomEvent<ChangeEvent>) {
-		if (event.detail.source !== 'user') return;
-		if (editorApi) {
-			tableSlots = tableSlots.filter((slot) => editorApi?.getElementById(slot.id));
-			tablePlacements = tablePlacements.filter((placement) =>
-				editorApi?.getElementById(placement.id)
-			);
-		}
-		if (selectedPlacement && !editorApi?.getElementById(selectedPlacement.id)) {
-			selectPlacement(null);
-		}
-		if (selectedSlot && !editorApi?.getElementById(selectedSlot.id)) {
-			selectSlot(null);
-		}
-		scheduleAutosave();
-	}
-
-	function tableElementFromSelection(event: CustomEvent<SelectionChangeEvent>) {
-		const element = event.detail.selectedElements[0];
-		const tableElement = element?.closest?.('[data-digitable-kind]');
-		if (!tableElement) return null;
-		return {
-			id: tableElement.getAttribute('id'),
-			kind: tableElement.getAttribute('data-digitable-kind'),
-			selectedElement: element,
-			tableElement
-		};
+		revision += 1;
+		if (event.detail.source === 'user') saveTable();
 	}
 
 	function handleEditorSelection(event: CustomEvent<SelectionChangeEvent>) {
-		const selected = tableElementFromSelection(event);
-		if (!selected?.id) {
-			selectSlot(null);
+		const element = event.detail.selectedElements[0];
+		const tableElement = element?.closest?.('[data-digitable-kind]');
+		const id = tableElement?.getAttribute('id') ?? null;
+		selectedId = id;
+		if (!id) return;
+		if (element !== tableElement) {
+			requestAnimationFrame(() => editorApi?.selectElementById(id));
+		}
+		editorPanel = 'component';
+	}
+
+	function saveTable() {
+		revision += 1;
+		if (isLoading || project.session.readOnly) return;
+		saveError = '';
+		const result = trySync({
+			try: () =>
+				assert(collaboration.commit(tableSvgForSave()), 'Table SVG document is unavailable'),
+			catch: (cause) => Err(cause)
+		});
+		if (result.error) {
+			saveError = result.error instanceof Error ? result.error.message : 'Failed to save table SVG';
+			status = 'Autosave failed';
 			return;
 		}
-		const selectedId = selected.id;
-		if (selected.selectedElement !== selected.tableElement) {
-			requestAnimationFrame(() => editorApi?.selectElementById(selectedId));
-		}
-		if (selected.kind === 'slot') {
-			selectSlot(tableSlots.find((slot) => slot.id === selectedId) ?? null);
-			editorPanel = 'component';
-			return;
-		}
-		if (selected.kind === 'placement') {
-			selectPlacement(tablePlacements.find((placement) => placement.id === selectedId) ?? null);
-			editorPanel = 'component';
-		}
-	}
-
-	function scheduleAutosave() {
-		if (isLoading) return;
-		status = 'Unsaved';
-		saveError = '';
-		const save = saveTableDebounced();
-		void save.catch(() => {});
-	}
-
-	async function saveTableSvg(svg: string): Promise<void> {
-		const tableDir = await fileSystem.ensureDir(joinFsPath(projectName, 'setup'));
-		if (tableDir.error) throw new Error(tableDir.error.message);
-		const svgWrite = await tableDir.data.write('table.svg', svg);
-		if (svgWrite.error) throw new Error(svgWrite.error.message);
-	}
-
-	async function saveLatestTable() {
-		if (isLoading) return;
-		saveError = '';
-		status = 'Autosaving';
-		const svg = tableSvgForSave();
-		await saveTableSvg(svg);
 		status = 'Autosaved';
 	}
-
-	function saveTableAndTrack() {
-		const save = tableSaveChain.then(saveLatestTable);
-		tableSaveChain = save.catch(() => {});
-		const trackedSave = save
-			.catch((error) => {
-				console.error('Failed to save table.svg', error);
-				saveError = error instanceof Error ? error.message : 'Failed to save table SVG';
-				status = 'Autosave failed';
-			})
-			.finally(() => {
-				activeSavePromises = activeSavePromises.filter((activeSave) => activeSave !== trackedSave);
-				if (activeSavePromises.length === 0) isSaving = false;
-			});
-		activeSavePromises = [...activeSavePromises, trackedSave];
-		isSaving = true;
-		return trackedSave;
-	}
-
-	const saveTableDebounced = useDebounce(saveTableAndTrack, AUTOSAVE_DELAY_MS);
-
-	async function flushPendingSaves() {
-		await saveTableDebounced.runScheduledNow();
-		await Promise.allSettled(activeSavePromises);
-	}
-
-	onNavigate(() => {
-		if (!saveTableDebounced.pending && activeSavePromises.length === 0) {
-			return;
-		}
-		return flushPendingSaves();
-	});
 </script>
 
 <svelte:head>
@@ -1046,16 +835,23 @@
 </svelte:head>
 
 <main class="flex h-svh min-h-0 flex-col overflow-hidden">
-	<GameTopBar title="Table" status={isSaving ? 'Autosaving' : status} statusError={saveError}>
-		<ReferenceEditorToolbar
-			controller={editorController}
-			variant="actions"
-			framed={false}
-			wrap={false}
-		/>
-		{@render tableToolbarAction()}
+	<GameTopBar title="Table" status={saveStatus} {statusError}>
+		{#if !project.session.readOnly}
+			<ReferenceEditorToolbar
+				controller={editorController}
+				variant="actions"
+				framed={false}
+				wrap={false}
+			/>
+			{@render tableToolbarAction()}
+		{/if}
 	</GameTopBar>
-	<div role="region" aria-label="Table SVG editor" class="min-h-0 flex-1 overflow-hidden p-2">
+	<div
+		role="region"
+		aria-label="Table SVG editor"
+		class="min-h-0 flex-1 overflow-hidden p-2"
+		{@attach tableEditorPresence}
+	>
 		{#if isLoading}
 			<div class="text-muted-foreground flex h-full items-center justify-center text-sm">
 				Loading table
@@ -1071,8 +867,14 @@
 				assetBasePath={SVG_EDITOR_ASSET_BASE_PATH}
 				emitChangeSvg={false}
 				selectedElementId={selectedTableElementId}
+				readonly={project.session.readOnly}
+				syncExternalValueUpdates={true}
+				centerOnExternalValueChange={false}
+				remoteInteractions={collaboration.remoteInteractions}
+				blockedClaims={collaboration.blockedClaims}
 				componentPanel={tableComponentPanel}
 				on:change={handleEditorChange}
+				on:interaction={collaboration.interaction}
 				on:selectionchange={handleEditorSelection}
 			/>
 		{/if}
@@ -1336,7 +1138,7 @@
 						{/each}
 					</div>
 				</div>
-				<Button variant="destructive" class="w-full" onclick={() => removeSlot(slot.id)}>
+				<Button variant="destructive" class="w-full" onclick={() => removeTableElement(slot.id)}>
 					<Trash2 class="size-4" />
 					Delete slot
 				</Button>
@@ -1389,7 +1191,11 @@
 				{:else}
 					<p class="text-muted-foreground text-xs">{placement.cardId}</p>
 				{/if}
-				<Button variant="destructive" class="w-full" onclick={() => removePlacement(placement.id)}>
+				<Button
+					variant="destructive"
+					class="w-full"
+					onclick={() => removeTableElement(placement.id)}
+				>
 					<Trash2 class="size-4" />
 					Delete component
 				</Button>

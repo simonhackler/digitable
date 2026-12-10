@@ -13,7 +13,35 @@ Try it out at: https://digitable.ink/
 - Made for everyone. Digitable should be used by designers creating their first prototype and professionals working on their 100th game.
 - Support the whole game design lifecycle. The goals is to be able to create the first prototype and continously refine it in digitable until it is sent off to the printer.
 
+## Deck files and recovery
+
+Deck discovery recognizes `components/<name>/front.svg`, `back.svg`, and `data.csv`.
+A directory containing only notes or other extra files does not create a deck.
+Deleting a deck preserves those extra files.
+
+When a shared deletion or replacement conflicts with an external file edit, the local edit is
+preserved under `.automerge/recovery/<file-id>/<content-hash>/<original-path>` before cleanup.
+These recovery copies stay on that device and are not synchronized. To recover one, copy it into
+a new deck's folder. Interrupted deletion or rename cleanup resumes when the project is reopened.
+
 ## Developing
 
 use devenv
 `devenv up`
+
+## Code quality
+
+Run project commands inside devenv:
+
+```sh
+devenv shell -- bun run format
+devenv shell -- bun run format:check
+devenv shell -- bun run lint
+devenv shell -- bun run check
+```
+
+- **Lint:** `lint` runs the standard Oxlint CLI followed by `lint:svelte`, a standard ESLint command limited to Svelte files. Storybook's JS rules run in Oxlint. `lint:ci` caches the ESLint portion, as used by `devenv test`. Staged-file hooks invoke Oxlint and ESLint separately with the relevant filenames. For a focused run, use `bun run oxlint <paths>` or `bun run eslint <svelte-paths>`.
+- **Types:** `svelte-check` retains the app's complete Svelte/TypeScript checks. Rust-based `tsrs` checks game-server and sync-server without emitting files. This adds server checks to the previous app-only root command; it does not claim to type-check every workspace.
+- **Formatting:** `format` is the standard `oxfmt` command; `format:check` is `oxfmt --check`. Oxfmt handles file discovery and ignores directly, with no custom wrapper. Staged-file hooks, CI, and jsrepo-generated components also use Oxfmt. `.oxfmtrc.json` preserves tabs, single quotes, no trailing commas, 100-column wrapping, and Tailwind class sorting, with Svelte enabled. Game assets, the SVG-edit submodule, build outputs, and generated Paraglide code are excluded. Pass file paths to scope either command.
+
+CI and git hooks use these same commands through `devenv.nix`. Formatting and linting configuration lives in `.oxfmtrc.json`, `.oxlintrc.json`, and `eslint.config.js`. `eslint-config-prettier` only disables conflicting ESLint style rules; the standalone Prettier formatter is not installed.

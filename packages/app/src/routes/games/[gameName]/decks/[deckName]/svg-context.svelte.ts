@@ -1,12 +1,5 @@
 import { createContext } from 'svelte';
 
-export interface LoadedSvgTemplates {
-	frontText: string;
-	backText: string;
-	front: SVGSVGElement | null;
-	back: SVGSVGElement | null;
-}
-
 function normalizeSideIndex(nextSideIndex: number, sideCount: number) {
 	const lastSideIndex = Math.max(0, sideCount - 1);
 	if (!Number.isInteger(nextSideIndex)) return 0;
@@ -35,7 +28,5 @@ export function createDeckSideIndexState(initialSideIndex = 0) {
 
 export type DeckSideIndexState = ReturnType<typeof createDeckSideIndexState>;
 
-export const [getToLoadSvgsContext, setToLoadSvgsContext] =
-	createContext<() => Promise<LoadedSvgTemplates>>();
 export const [getDeckSideIndexContext, setDeckSideIndexContext] =
 	createContext<DeckSideIndexState>();
