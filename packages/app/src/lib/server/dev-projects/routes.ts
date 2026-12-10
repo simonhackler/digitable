@@ -1,6 +1,16 @@
 import { dev } from '$app/environment';
 import { error, json, type RequestHandler } from '@sveltejs/kit';
-import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import {
+	lstat,
+	mkdir,
+	readFile,
+	readdir,
+	realpath,
+	rename,
+	rm,
+	rmdir,
+	writeFile
+} from 'node:fs/promises';
 import { watch } from 'chokidar';
 import { dirname, join, relative, sep } from 'node:path';
 import { parseFsPath } from '$lib/components/file-browser/adapters/adapter';
@@ -172,6 +182,19 @@ export const DELETE: RequestHandler = async ({ request, url }) => {
 	if (request.headers.get('origin') !== url.origin) error(403, 'Invalid origin.');
 	const path = await pathInProjects(root, url.searchParams.get('path') ?? '');
 	if (path === root) error(400, 'Cannot remove the projects root.');
-	await rm(path, { recursive: request.headers.get('X-Recursive') === 'true' });
+	const recursive = request.headers.get('X-Recursive') === 'true';
+	await lstat(path)
+		.then((entry) =>
+			// rm without recursion rejects even empty directories. rmdir also protects
+			// files added after the client's empty-directory check.
+			entry.isDirectory() && !recursive ? rmdir(path) : rm(path, { recursive })
+		)
+		.catch((cause: NodeJS.ErrnoException) => {
+			if (cause.code === 'ENOENT' || cause.code === 'ENOTDIR')
+				error(404, 'Local projects path not found.');
+			if (cause.code === 'ENOTEMPTY' || cause.code === 'EEXIST')
+				error(409, 'Directory is not empty.');
+			throw cause;
+		});
 	return json(null);
 };

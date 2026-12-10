@@ -1,5 +1,89 @@
 import { expect, test } from '@playwright/test';
 
+test('reopens a worktree project after consecutive deck deletions and reuses an empty folder name', async ({
+	page
+}) => {
+	test.setTimeout(60_000);
+	const project = `dev-projects-e2e-${crypto.randomUUID()}`;
+	await page.goto('/app/games');
+	try {
+		await page.evaluate(async (project) => {
+			const svg =
+				'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect id="original" width="100" height="100"/></svg>';
+			const files: Record<string, string> = {
+				'game.json': JSON.stringify({
+					name: project,
+					minPlayers: 1,
+					maxPlayers: 4,
+					description: 'Deck cleanup fixture',
+					tags: []
+				}),
+				'components/notes/notes.txt': 'Keep these notes'
+			};
+			for (const deck of ['notes', 'first', 'second', 'remaining']) {
+				for (const side of ['front', 'back']) files[`components/${deck}/${side}.svg`] = svg;
+			}
+			for (const [path, body] of Object.entries(files)) {
+				const response = await fetch(
+					`/app/api/dev-projects?operation=write&path=${project}/${path}`,
+					{ method: 'POST', body }
+				);
+				if (!response.ok) throw new Error(await response.text());
+			}
+		}, project);
+		await page.goto(`/app/games/${project}`);
+		await expect(page.getByText('Edit Board Game')).toBeVisible();
+		await page.getByRole('button', { name: 'Decks', exact: true }).click();
+		for (const deck of ['notes', 'first', 'second']) {
+			await page.getByRole('button', { name: `More for ${deck}`, exact: true }).click();
+			await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+		}
+		await page.reload();
+		await expect(page.getByText('Edit Board Game')).toBeVisible();
+		await page.getByRole('button', { name: 'Decks', exact: true }).click();
+		await page.getByRole('button', { name: 'New', exact: true }).click();
+		await page.getByPlaceholder('deck name').fill('first');
+		await page.getByRole('button', { name: 'Create new deck' }).click();
+		await expect(page).toHaveURL(new RegExp(`/app/games/${project}/decks/first/editor`));
+		await expect(page.getByRole('toolbar', { name: 'Layout editor toolbar' })).toBeVisible();
+		const files = await page.evaluate(async (project) => {
+			// Nonrecursive removal must still protect directories that contain files.
+			const protectedDirectory = await fetch(
+				`/app/api/dev-projects?path=${project}/components/remaining`,
+				{ method: 'DELETE' }
+			);
+			const results: Record<string, string> = {};
+			for (const path of [
+				'components/notes/notes.txt',
+				'components/remaining/front.svg',
+				'components/first/front.svg'
+			]) {
+				const response = await fetch(
+					`/app/api/dev-projects?operation=read&path=${project}/${path}`
+				);
+				if (!response.ok) throw new Error(await response.text());
+				results[path] = await response.text();
+			}
+			return { contents: results, status: protectedDirectory.status };
+		}, project);
+		expect(files.contents['components/notes/notes.txt']).toBe('Keep these notes');
+		expect(files.contents['components/remaining/front.svg']).toContain('original');
+		expect(files.contents['components/first/front.svg']).not.toContain('original');
+		expect(files.status).toBe(409);
+		await page.reload();
+		await expect(page.getByRole('toolbar', { name: 'Layout editor toolbar' })).toBeVisible();
+	} finally {
+		await page.goto('/app/games');
+		await page.evaluate(async (project) => {
+			const response = await fetch(`/app/api/dev-projects?path=${project}`, {
+				method: 'DELETE',
+				headers: { 'X-Recursive': 'true' }
+			});
+			if (!response.ok && response.status !== 404) throw new Error(await response.text());
+		}, project);
+	}
+});
+
 test('removing an open worktree project updates both tabs without recreating its folder', async ({
 	page
 }) => {
