@@ -135,7 +135,12 @@ export async function readOpfsText(page: Page, sourcePath: string) {
 			dir = await dir.getDirectoryHandle(part);
 		}
 		const handle = await dir.getFileHandle(fileName);
-		return handle.getFile().then((file) => file.text());
+		// A concurrent save can invalidate a File between getFile() and text().
+		const file = await handle.getFile();
+		return file.text().catch(async (error: unknown) => {
+			if (!(error instanceof DOMException && error.name === 'NotReadableError')) throw error;
+			return (await handle.getFile()).text();
+		});
 	}, sourcePath);
 }
 

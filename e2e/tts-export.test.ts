@@ -308,6 +308,14 @@ test('exports the full western cards TTS package', async ({ page }, testInfo) =>
 
 	await page.goto('/app/games');
 	await seedProjectFiles(page, westernProjectName);
+	// Keep multi-deck coverage independent of the sample project's removed decks.
+	for (const deck of ['ggd', 'next_deck']) {
+		for (const file of files) {
+			if (!file.path.startsWith(`${projectName}/components/`)) continue;
+			const dest = `${westernProjectName}/components/${deck}/${path.basename(file.path)}`;
+			await writeTextFileToOPFS(page, dest, file.contents, file.type);
+		}
+	}
 
 	await useBrowserStorage(page);
 	await page.goto(`/app/games/${westernProjectName}/export/tts`);
