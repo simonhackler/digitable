@@ -129,10 +129,8 @@
 	};
 	const frontBinding = $derived(documents.front);
 	const backBinding = $derived(documents.back);
-	const front = $derived(frontBinding.svg);
-	const back = $derived(backBinding.svg);
-	const frontMeta = $derived(getSvgMeta(front));
-	const backMeta = $derived(getSvgMeta(back));
+	const frontMeta = $derived(getSvgMeta(frontBinding.svg));
+	const backMeta = $derived(getSvgMeta(backBinding.svg));
 	const sideIndex = $derived(deckSideIndex.sideIndex);
 	const side = $derived(sideIndex === 0 ? 'front' : 'back');
 	const editorKey = $derived(`${game}/${deck}/${side}`);
@@ -157,7 +155,7 @@
 		)
 	);
 	const activeMeta = $derived(getSvgMeta(svg));
-	const hasAnySvg = $derived(Boolean(front || back));
+	const hasAnySvg = $derived(Boolean(frontBinding.svgHandle || backBinding.svgHandle));
 	const preferredBlankSize = $derived(
 		getSvgCanvasSize(frontMeta) ??
 			getSvgCanvasSize(backMeta) ?? { width: blankWidth, height: blankHeight }
@@ -298,7 +296,7 @@
 
 	const switchSide = async (nextSide: Side) => {
 		if (nextSide === side) return;
-		if (!sideHasSvg(nextSide) && hasAnySvg) {
+		if (!documents[nextSide].svgHandle && hasAnySvg) {
 			await createBlankTemplates(nextSide, preferredBlankSize, { focusSide: nextSide });
 			return;
 		}
@@ -316,7 +314,6 @@
 		input.value = '';
 	};
 
-	const sideHasSvg = (nextSide: Side) => (nextSide === 'front' ? Boolean(front) : Boolean(back));
 	const sideIndexForSide = (nextSide: Side) => (nextSide === 'front' ? 0 : 1);
 	const sideLabel = (nextSide: Side) => `${nextSide[0].toUpperCase()}${nextSide.slice(1)}`;
 	const imageSelectorTitle = $derived(

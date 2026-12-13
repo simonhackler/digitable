@@ -10,7 +10,6 @@ import {
 type EditorWindow = Window & {
 	__svgEditorApi: {
 		selectElementById(id: string): void;
-		getSvg(): string;
 		_unsafe: {
 			rawCanvas(): {
 				getSvgContent(): SVGSVGElement;
@@ -20,6 +19,14 @@ type EditorWindow = Window & {
 	};
 };
 
+function findArtworkPoint(group: Element) {
+	const box = group.getBoundingClientRect();
+	for (let y = Math.max(0, box.top); y < Math.min(innerHeight, box.bottom); y += 4)
+		for (let x = Math.max(0, box.left); x < Math.min(innerWidth, box.right); x += 4)
+			if (group.contains(document.elementFromPoint(x, y))) return { x, y };
+	throw new Error('No selectable map artwork');
+}
+
 test('moving detailed map artwork remains responsive and preserves its path data', async ({
 	page
 }) => {
@@ -27,6 +34,50 @@ test('moving detailed map artwork remains responsive and preserves its path data
 	await seedProjects(page, { projectNames: ['map'] });
 	await page.goto('/app/games/map/decks/map/editor?e2e');
 	await page.waitForFunction(() => Boolean((window as EditorWindow).__svgEditorApi));
+	const file = '/map/components/map/front.svg';
+	const source = await readOpfsText(page, file);
+	await test.step('selection jitter creates no undo entry and dragging saves only the group transform', async () => {
+		const group = page.locator('#svgcanvas #g1120');
+		const point = await group.evaluate(findArtworkPoint);
+		const original = await group.getAttribute('transform');
+		if (!original) throw new Error('Expected the map group to have a transform');
+		const undo = page.getByRole('button', { name: 'Undo', exact: true });
+		await page.mouse.click(point.x, point.y);
+		const selected = Date.now();
+		await page.mouse.down();
+		await page.mouse.move(point.x + 1, point.y);
+		await page.mouse.up();
+		await expect(undo).toBeDisabled();
+		await expect(group).toHaveAttribute('transform', original);
+		expect(Date.now() - selected).toBeLessThan(1000);
+
+		await page.mouse.down();
+		await page.mouse.move(point.x + 24, point.y + 18, { steps: 4 });
+		const start = Date.now();
+		await page.mouse.up();
+		await page.evaluate(
+			() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+		);
+		const elapsed = Date.now() - start;
+		test
+			.info()
+			.annotations.push({ type: 'benchmark', description: `map group release ${elapsed}ms` });
+		expect(elapsed).toBeLessThan(1000);
+		const moved = await group.getAttribute('transform');
+		expect(moved).not.toBe(original);
+		const expected = source.replace(
+			`id="g1120" transform="${original}"`,
+			`id="g1120" transform="${moved}"`
+		);
+		expect(expected !== source).toBe(true);
+		await expect
+			.poll(async () => (await readOpfsText(page, file)) === expected, { timeout: 15000 })
+			.toBe(true);
+		await undo.click();
+		await expect
+			.poll(async () => (await readOpfsText(page, file)) === source, { timeout: 15000 })
+			.toBe(true);
+	});
 	const path = await page.evaluate(() => {
 		const api = (window as EditorWindow).__svgEditorApi;
 		const path = Array.from(api._unsafe.rawCanvas().getSvgContent().querySelectorAll('path')).sort(
@@ -35,7 +86,6 @@ test('moving detailed map artwork remains responsive and preserves its path data
 		if (!path?.id) throw new Error('The map artwork path is missing an editor ID');
 		return { id: path.id };
 	});
-	const source = await readOpfsText(page, '/map/components/map/front.svg');
 	const original = await page.evaluate(
 		({ source, id }) => {
 			const path = new DOMParser().parseFromString(source, 'image/svg+xml').getElementById(id);
@@ -92,6 +142,32 @@ test('moving detailed map artwork remains responsive and preserves its path data
 		expect(restored.data === original.data).toBe(true);
 		expect(restored.transform).toBe(original.transform);
 	}).toPass({ timeout: 15_000 });
+});
+
+test('Spreadsheet and Layout show the latest map panel move without a reload', async ({ page }) => {
+	test.setTimeout(120_000);
+	await seedProjects(page, { projectNames: ['map'] });
+	await page.goto('/app/games/map/decks/map/editor?e2e');
+	await page.waitForFunction(() => Boolean((window as EditorWindow).__svgEditorApi));
+	const panel = page.locator('#svgcanvas #g1203');
+	const original = await panel.getAttribute('transform');
+	const point = await panel.evaluate(findArtworkPoint);
+	await page.mouse.move(point.x, point.y);
+	await page.mouse.down();
+	await page.mouse.move(point.x + 28, point.y + 13, { steps: 4 });
+	await page.mouse.up();
+	const moved = await panel.getAttribute('transform');
+	if (!moved || moved === original) throw new Error('The map panel did not move');
+
+	// Follow the toolbar links so the same project session supplies both views.
+	await page.getByTitle('Open Spreadsheet editor').click();
+	await expect(page.locator('[data-card-previews] #g1203').first()).toHaveAttribute(
+		'transform',
+		moved,
+		{ timeout: 15_000 }
+	);
+	await page.getByTitle('Open Layout editor').click();
+	await expect(panel).toHaveAttribute('transform', moved, { timeout: 15_000 });
 });
 
 test('dragging an untransformed detailed path saves a transform and supports undo and redo', async ({

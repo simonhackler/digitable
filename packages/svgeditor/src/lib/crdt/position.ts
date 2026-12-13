@@ -6,6 +6,9 @@ export type PositionId = string & { readonly [positionIdBrand]: true };
 type Fraction = Readonly<{ numerator: bigint; denominator: bigint }>;
 
 const PREFIX = 'p1:';
+
+/** Initial sequence entries have unique integer positions; concurrent inserts use positionBetween. */
+export const initialPosition = (index: number): PositionId => `${PREFIX}${index}/1` as PositionId;
 const POSITION_CACHE_LIMIT = 2048;
 const POSITION_CACHE_MAX_LENGTH = 2048;
 const parsedPositions = new Map<string, readonly Fraction[]>();

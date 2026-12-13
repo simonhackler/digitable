@@ -404,7 +404,6 @@ export const isCachedSvgDocument = (value: object): boolean => cachedDocuments.h
 /** Freeze a validated, detached snapshot so revision-keyed projections cannot become stale. */
 export function cacheSvgDocument(document: SvgDocument): SvgDocument {
 	if (cachedDocuments.has(document)) return document;
-	validateSvgDocument(document);
 	const freeze = (value: unknown): void => {
 		if (typeof value !== 'object' || value === null || frozenValues.has(value)) return;
 		frozenValues.add(value);

@@ -1,5 +1,6 @@
 import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
-import type { DocHandle, Repo } from '@automerge/automerge-repo';
+import { hasHeads } from '@automerge/automerge';
+import { decodeHeads, type DocHandle, type Repo } from '@automerge/automerge-repo';
 import type { StoredSvgDocument } from '@svg-table/svgeditor';
 import { componentDataMaterializer } from './component-data';
 import { decodeText, encodeText, hashBytes, snapshotFile, writeFile } from './filesystem';
@@ -291,10 +292,10 @@ export function createProjectReconciler({
 		if (projection.path !== member.path || projection.url !== member.handle.url) {
 			throw new Error(`Projection configuration does not match ${member.id}.`);
 		}
-		const projectedDocument = projection.materializeOnly
-			? member.handle.doc()
-			: member.handle.view(projection.heads).doc();
-		if (!projectedDocument) {
+		if (
+			!projection.materializeOnly &&
+			!hasHeads(member.handle.fullDoc(), decodeHeads(projection.heads))
+		) {
 			throw new Error(
 				`Automerge document for ${member.path} has not loaded the projected heads yet.`
 			);
@@ -338,9 +339,10 @@ export function createProjectReconciler({
 		) {
 			if (!isCurrent(member)) return;
 			const incoming = member.materializer.parse(decodeText(actual.bytes), { hash: actual.hash });
+			const previous = member.handle.view(projection.heads).fullDoc();
 			const imported = member.handle.changeAt(
 				projection.heads,
-				(document) => member.materializer.apply(document, incoming),
+				(document) => member.materializer.apply(document, incoming, previous),
 				{ message: `Import external ${member.path}` }
 			);
 			// Record the accepted external revision even if another edit interrupts materialization.

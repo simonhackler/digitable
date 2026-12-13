@@ -4,6 +4,8 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+let hasher: Worker | undefined;
+const pending: Array<{ resolve: (hash: string) => void; reject: (error: Error) => void }> = [];
 
 export type FileSnapshot = {
 	bytes: Uint8Array;
@@ -54,7 +56,26 @@ export async function snapshotFile(fs: FsDir, path: string): Promise<FileSnapsho
 }
 
 export async function hashBytes(bytes: Uint8Array): Promise<string> {
-	return bytesToHex(blake3(bytes));
+	if (
+		bytes.byteLength < 128 * 1024 ||
+		typeof window === 'undefined' ||
+		typeof Worker === 'undefined'
+	)
+		return bytesToHex(blake3(bytes));
+
+	if (!hasher) {
+		hasher = new Worker(new URL('./hash.worker.ts', import.meta.url), { type: 'module' });
+		// The worker hashes synchronously, so replies arrive in request order.
+		hasher.onmessage = ({ data }: MessageEvent<string>) => pending.shift()?.resolve(data);
+		hasher.onerror = (event) => {
+			hasher?.terminate();
+			hasher = undefined;
+			for (const request of pending.splice(0)) request.reject(new Error(event.message));
+		};
+	}
+	// Keep the caller's bytes available for parsing and write verification.
+	hasher.postMessage(bytes);
+	return new Promise<string>((resolve, reject) => pending.push({ resolve, reject }));
 }
 
 export function encodeText(value: string): Uint8Array {

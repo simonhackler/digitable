@@ -1,38 +1,63 @@
-import type { Doc, DocHandle, UrlHeads } from '@automerge/automerge-repo';
+import type { DocHandle, UrlHeads } from '@automerge/automerge-repo';
 import { applySvgDocument, applySvgNodes } from './apply';
 import { parseSvg, parseSvgAttributeChanges, serializeSvg, type SvgAttributeChange } from './codec';
 import { isStoredSvgDocument, readSvgDocument, type StoredSvgDocument } from './storage';
 
 export type SvgDocumentBinding = ReturnType<typeof createSvgDocumentBinding>;
 
+const sameHeads = (left: UrlHeads, right: UrlHeads) =>
+	left.length === right.length && left.every((head) => right.includes(head));
+
 export function createSvgDocumentBinding(handle: DocHandle<StoredSvgDocument>) {
 	const initial = handle.doc();
 	if (!isStoredSvgDocument(initial))
 		throw new Error('The Automerge SVG document has an unsupported format.');
 
-	let current = $state.raw(serializeSvg(readSvgDocument(initial)));
+	let snapshot = $state.raw(initial);
 	let revision = $state(0);
 	let heads = handle.heads();
 	let changing = false;
-	let pending: Doc<StoredSvgDocument> | null = null;
 	let destroyed = false;
 
-	const changed = ({ doc }: { doc: Doc<StoredSvgDocument> | undefined }) => {
+	const changed = ({ doc }: { doc: StoredSvgDocument | undefined }) => {
 		if (!doc) return;
+		snapshot = doc;
 		heads = handle.heads();
-		if (changing) {
-			pending = doc;
-			return;
-		}
-		current = serializeSvg(readSvgDocument(doc));
-		revision += 1;
+		// Local changes are already visible on the canvas, but new readers need the latest snapshot.
+		if (!changing) revision += 1;
 	};
 
 	handle.on('change', changed);
 
+	const baseline = (baseHeads: UrlHeads) => {
+		if (destroyed) throw new Error('Cannot change a destroyed SVG document binding.');
+		// Reuse the live, decoded snapshot unless another peer edited during this interaction.
+		const document = sameHeads(heads, baseHeads) ? handle.doc() : handle.view(baseHeads).doc();
+		if (!document) throw new Error('The SVG edit baseline is unavailable.');
+		return readSvgDocument(document);
+	};
+
+	const commit = (
+		baseHeads: UrlHeads,
+		apply: (document: StoredSvgDocument) => void,
+		message: string
+	) => {
+		changing = true;
+		let result: UrlHeads | undefined;
+		try {
+			result = handle.changeAt(baseHeads, apply, { message });
+		} finally {
+			changing = false;
+		}
+		heads = handle.heads();
+		if (result && !sameHeads(heads, result)) revision += 1;
+		return result ?? null;
+	};
+
 	return {
 		get current() {
-			return current;
+			// The codec caches by immutable snapshot, independently of any mounted view.
+			return serializeSvg(readSvgDocument(snapshot));
 		},
 		get revision() {
 			return revision;
@@ -41,67 +66,25 @@ export function createSvgDocumentBinding(handle: DocHandle<StoredSvgDocument>) {
 			return heads;
 		},
 		change(source: string, baseHeads: UrlHeads = heads): UrlHeads | null {
-			if (destroyed) throw new Error('Cannot change a destroyed SVG document binding.');
-			const baseline = handle.view(baseHeads).doc();
-			if (!baseline) throw new Error('The SVG edit baseline is unavailable.');
-			const before = readSvgDocument(baseline);
+			const before = baseline(baseHeads);
 			const incoming = parseSvg(source);
-			const expected = serializeSvg(incoming);
-			pending = null;
-			changing = true;
-			let changedHeads: UrlHeads | undefined;
-			try {
-				changedHeads = handle.changeAt(
-					baseHeads,
-					(document: StoredSvgDocument) => applySvgDocument(document, incoming, before),
-					{
-						message: 'Edit SVG'
-					}
-				);
-			} finally {
-				changing = false;
-			}
-			heads = handle.heads();
-			const merged = serializeSvg(readSvgDocument(pending ?? handle.doc()!));
-			pending = null;
-			if (merged !== expected) {
-				current = merged;
-				revision += 1;
-			}
-			return changedHeads ?? null;
+			return commit(
+				baseHeads,
+				(document) => applySvgDocument(document, incoming, before),
+				'Edit SVG'
+			);
 		},
 		changeAttributes(
 			changes: readonly SvgAttributeChange[],
 			baseHeads: UrlHeads = heads
 		): UrlHeads | null {
-			if (destroyed) throw new Error('Cannot change a destroyed SVG document binding.');
-			const baseline = handle.view(baseHeads).doc();
-			if (!baseline) throw new Error('The SVG edit baseline is unavailable.');
-			const before = readSvgDocument(baseline);
+			const before = baseline(baseHeads);
 			const incoming = parseSvgAttributeChanges(before, changes);
-			pending = null;
-			changing = true;
-			let changedHeads: UrlHeads | undefined;
-			try {
-				changedHeads = handle.changeAt(
-					baseHeads,
-					(document) => applySvgNodes(document, incoming, before.nodes),
-					{ message: 'Edit SVG attributes' }
-				);
-			} finally {
-				changing = false;
-			}
-			heads = handle.heads();
-			// The editor already displays its own changes. Only project a concurrent merge back into it.
-			if (
-				changedHeads &&
-				(heads.length !== changedHeads.length || heads.some((head) => !changedHeads.includes(head)))
-			) {
-				current = serializeSvg(readSvgDocument(pending ?? handle.doc()!));
-				revision += 1;
-			}
-			pending = null;
-			return changedHeads ?? null;
+			return commit(
+				baseHeads,
+				(document) => applySvgNodes(document, incoming, before.nodes),
+				'Edit SVG attributes'
+			);
 		},
 		destroy() {
 			if (destroyed) return;

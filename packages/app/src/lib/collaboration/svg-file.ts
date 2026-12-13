@@ -20,7 +20,9 @@ export const svgFileMaterializer: MemberMaterializer<StoredSvgDocument, SvgDocum
 			createNodeId: () => `node-${context.hash}-${index++}`
 		});
 	},
-	apply: applySvgDocument,
+	apply(document, incoming, previous) {
+		applySvgDocument(document, incoming, previous && readSvgDocument(previous));
+	},
 	serialize: (document) => serializeSvgDocument(readSvgDocument(document)),
 	isDocument: isStoredSvgDocument
 };
@@ -39,12 +41,16 @@ export const tableSvgMaterializer: MemberMaterializer<
 			? textFileMaterializer('table-setup').serialize(document)
 			: svgFileMaterializer.serialize(document);
 	},
-	apply(document, incoming) {
+	apply(document, incoming, previous) {
 		if (isTextFileDocument(document)) {
 			Reflect.deleteProperty(document, 'content');
 			Object.assign(document, storeSvgDocument(incoming));
 			return;
 		}
-		svgFileMaterializer.apply(document, incoming);
+		svgFileMaterializer.apply(
+			document,
+			incoming,
+			isTextFileDocument(previous) ? undefined : previous
+		);
 	}
 };

@@ -1,4 +1,5 @@
 import { page } from '$app/state';
+import { untrack } from 'svelte';
 import { hasHeads } from '@automerge/automerge';
 import { decodeHeads, type UrlHeads } from '@automerge/automerge-repo';
 import type {
@@ -29,15 +30,17 @@ export function createSvgEditorCollaboration(
 	let remoteInteractions = $state.raw<RemoteSvgInteraction[]>([]);
 	let blockedClaims = $state.raw<SvgClaim[]>([]);
 	let channel = $state.raw<ProjectSvgInteractionChannel | null>(null);
-	let frozen = $state.raw<{ binding: SvgBinding; svg: string; revision: number } | null>(null);
+	// Read a fresh SVG on mount, side switch, or external revision only.
+	const projection = $derived.by(() => {
+		const current = binding();
+		return { binding: current, revision: current.svgRevision, svg: untrack(() => current.svg) };
+	});
+	let frozen = $state.raw<typeof projection | null>(null);
+	const displayed = $derived(frozen?.binding === binding() ? frozen : projection);
 	let activeId: string | null = null;
 	let lease: ProjectSvgInteractionLease | null = null;
 	let baseHeads: UrlHeads | null = null;
 	let commitHeads: UrlHeads | null = null;
-	const svg = $derived(frozen?.binding === binding() ? frozen.svg : binding().svg);
-	const revision = $derived(
-		frozen?.binding === binding() ? frozen.revision : binding().svgRevision
-	);
 
 	$effect(() => {
 		const handle = binding().svgHandle;
@@ -78,10 +81,10 @@ export function createSvgEditorCollaboration(
 
 	return {
 		get svg() {
-			return svg;
+			return displayed.svg;
 		},
 		get revision() {
-			return revision;
+			return displayed.revision;
 		},
 		get remoteInteractions() {
 			return remoteInteractions;
@@ -106,7 +109,7 @@ export function createSvgEditorCollaboration(
 			const current = binding();
 			if (interaction.phase === 'start') {
 				commitHeads = null;
-				frozen = { binding: current, svg, revision };
+				frozen = projection;
 				activeId = interaction.interactionId;
 				baseHeads = [...current.heads] as UrlHeads;
 				lease = null;

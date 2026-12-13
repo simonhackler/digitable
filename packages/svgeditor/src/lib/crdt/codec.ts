@@ -28,7 +28,13 @@ import {
 	type Transform,
 	type Vec2
 } from './model';
-import { comparePosition, isPositionId, positionBetween, type PositionId } from './position';
+import {
+	comparePosition,
+	initialPosition,
+	isPositionId,
+	positionBetween,
+	type PositionId
+} from './position';
 
 export const SVG_NODE_ID_ATTRIBUTE = 'data-svg-table-node-id';
 export const SVG_PATH_COMMANDS_ATTRIBUTE = 'data-svg-table-path-commands';
@@ -256,9 +262,12 @@ const parseTransform = (value: string | undefined): Transform => {
 
 	if (!valid) return { ...identity, raw: { value, signature: transformSignature(identity) } };
 	const [a, b, c, d, e, f] = matrix;
-	const scaleX = Math.hypot(a, b);
+	// A pure rotation can decompose to 0.9999999999999999, which Automerge's
+	// object hydration truncates to zero. Preserve the unit scale and raw transform.
+	const unitScale = (scale: number) => (Math.abs(scale - 1) <= Number.EPSILON ? 1 : scale);
+	const scaleX = unitScale(Math.hypot(a, b));
 	const determinant = a * d - b * c;
-	const scaleY = scaleX === 0 ? Math.hypot(c, d) : determinant / scaleX;
+	const scaleY = unitScale(scaleX === 0 ? Math.hypot(c, d) : determinant / scaleX);
 	const rotation = scaleX === 0 ? 0 : normalizeRotation((Math.atan2(b, a) * 180) / Math.PI);
 	const skewX = scaleX === 0 ? 0 : (Math.atan2(a * c + b * d, scaleX * scaleX) * 180) / Math.PI;
 	const transform: Transform = {
@@ -444,10 +453,40 @@ const orderedValues = <Entry extends { id: string; order: PositionId; deleted: b
 			(left, right) => comparePosition(left.order, right.order) || left.id.localeCompare(right.id)
 		);
 
-const pathCommandSignature = (commands: readonly PathCommand[]): string =>
-	JSON.stringify(
-		commands.map(({ id: _id, order: _order, deleted: _deleted, ...command }) => command)
+const sequenceEntry = (
+	metadata: ProjectedId[],
+	index: number,
+	id: string,
+	previous: PositionId | null
+): ProjectedId => {
+	if (!metadata.length) return { id, order: initialPosition(index) };
+	const projected = metadata[index];
+	if (projected) return { id: projected.id, order: projected.order };
+	// Appending to a reordered sequence can reuse an index that is still live.
+	while (metadata.some((entry) => entry.id === id)) id += ':new';
+	return { id, order: positionBetween(previous, null, id) };
+};
+
+// The node ID and source order already identify an imported sequence. Only emit
+// extra XML for identities or positions that cannot be reconstructed on import.
+const serializeSequence = (
+	attributes: Map<string, string>,
+	nodeId: NodeId,
+	kind: 'command' | 'point',
+	entries: ProjectedId[]
+) => {
+	if (
+		entries.every(
+			({ id, order }, index) =>
+				id === `${nodeId}:${kind}:${index}` && order === initialPosition(index)
+		)
+	)
+		return;
+	attributes.set(
+		kind === 'command' ? SVG_PATH_COMMANDS_ATTRIBUTE : SVG_POINTS_ATTRIBUTE,
+		JSON.stringify(entries.map(({ id, order }) => ({ id, order })))
 	);
+};
 
 const pathParameters: Record<string, number> = {
 	M: 2,
@@ -547,26 +586,25 @@ const parsePath = (value: string, metadata: ProjectedId[], nodeId: NodeId): Path
 	if (!valid || index !== tokens.length)
 		parsed.splice(0, parsed.length, { type: 'raw', relative: false, value });
 	const commands = {} as Record<PathCommandId, PathCommand>;
-	const used = new Set<string>();
 	let previous: PositionId | null = null;
 	for (const [commandIndex, parsedCommand] of parsed.entries()) {
-		const projected = metadata[commandIndex];
-		const candidate =
-			projected && !used.has(projected.id) ? projected.id : `${nodeId}:command:${commandIndex}`;
-		const id = candidate as PathCommandId;
-		used.add(id);
-		const order: PositionId =
-			projected?.order ??
-			positionBetween(previous, null, `${nodeId}:command-order:${commandIndex}`);
-		previous = order;
-		commands[id] = { id, order, deleted: false, ...parsedCommand } as PathCommand;
+		const entry = sequenceEntry(
+			metadata,
+			commandIndex,
+			`${nodeId}:command:${commandIndex}`,
+			previous
+		);
+		previous = entry.order;
+		commands[entry.id as PathCommandId] = {
+			...entry,
+			deleted: false,
+			...parsedCommand
+		} as PathCommand;
 	}
-	const geometry: PathGeometry = { commands };
-	geometry.raw = { value, signature: pathCommandSignature(orderedValues(geometry.commands)) };
-	return geometry;
+	return { commands, raw: { value, signature: parsed.map(serializePathCommand).join(' ') } };
 };
 
-const serializePathCommand = (command: PathCommand): string => {
+const serializePathCommand = (command: ParsedPathCommand): string => {
 	const letter = (value: string): string => (command.relative ? value.toLowerCase() : value);
 	const vec = (value: Vec2): string => `${value.x} ${value.y}`;
 	switch (command.type) {
@@ -606,18 +644,17 @@ const parsePoints = (value: string, metadata: ProjectedId[], nodeId: NodeId): Po
 	const numbers = parts.map(finiteNumber);
 	const valid = numbers.length % 2 === 0 && numbers.every((part) => part !== null);
 	const points = {} as Record<PointId, OrderedPoint>;
-	const used = new Set<string>();
 	let previous: PositionId | null = null;
 	if (valid)
 		for (let index = 0; index < numbers.length; index += 2) {
 			const pointIndex = index / 2;
-			const projected = metadata[pointIndex];
-			const candidate =
-				projected && !used.has(projected.id) ? projected.id : `${nodeId}:point:${pointIndex}`;
-			const id = candidate as PointId;
-			used.add(id);
-			const order: PositionId =
-				projected?.order ?? positionBetween(previous, null, `${nodeId}:point-order:${pointIndex}`);
+			const { id: key, order } = sequenceEntry(
+				metadata,
+				pointIndex,
+				`${nodeId}:point:${pointIndex}`,
+				previous
+			);
+			const id = key as PointId;
 			previous = order;
 			points[id] = {
 				id,
@@ -626,9 +663,7 @@ const parsePoints = (value: string, metadata: ProjectedId[], nodeId: NodeId): Po
 				value: { x: numbers[index] as number, y: numbers[index + 1] as number }
 			};
 		}
-	const geometry: PointGeometry = { points };
-	geometry.raw = { value, signature: pointSignature(orderedValues(geometry.points)) };
-	return geometry;
+	return { points, raw: { value, signature: pointSignature(orderedValues(points)) } };
 };
 
 const parseSvgGeometry = (attributes: Record<string, string>): SvgGeometry => {
@@ -929,17 +964,12 @@ const serializeGeometry = (node: SvgNode, attributes: Map<string, string>): void
 			break;
 		case 'path': {
 			const commands = orderedValues(node.geometry.commands);
-			const signature = pathCommandSignature(commands);
+			const signature = commands.map(serializePathCommand).join(' ');
 			attributes.set(
 				'd',
-				node.geometry.raw?.signature === signature
-					? node.geometry.raw.value
-					: commands.map(serializePathCommand).join(' ')
+				node.geometry.raw?.signature === signature ? node.geometry.raw.value : signature
 			);
-			attributes.set(
-				SVG_PATH_COMMANDS_ATTRIBUTE,
-				JSON.stringify(commands.map(({ id, order }) => ({ id, order })))
-			);
+			serializeSequence(attributes, node.id, 'command', commands);
 			break;
 		}
 		case 'polygon':
@@ -952,10 +982,7 @@ const serializeGeometry = (node: SvgNode, attributes: Map<string, string>): void
 					? node.geometry.raw.value
 					: points.map((point) => `${point.value.x},${point.value.y}`).join(' ')
 			);
-			attributes.set(
-				SVG_POINTS_ATTRIBUTE,
-				JSON.stringify(points.map(({ id, order }) => ({ id, order })))
-			);
+			serializeSequence(attributes, node.id, 'point', points);
 			break;
 		}
 		case 'text':

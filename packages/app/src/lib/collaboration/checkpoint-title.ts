@@ -7,10 +7,8 @@ import {
 	type ProjectCheckpoint,
 	type ProjectCheckpointMember,
 	type ProjectComponent,
-	type ProjectDocument,
-	type ProjectMemberDocument
+	type ProjectDocument
 } from './model';
-import { isProjectMemberDocument } from './project-graph';
 import { classifyProjectFile } from './project-files';
 
 type MemberChange = {
@@ -158,11 +156,10 @@ async function describeMemberChange(
 		return description('Replaced', quote(after.path));
 	}
 
-	const [previousDocument, nextDocument] = await Promise.all([
-		resolveMemberDocument(repo, before),
-		resolveMemberDocument(repo, after)
-	]);
 	if (after.kind === 'game-metadata') {
+		const source = await repo.find<GameMetadataDocument>(after.url);
+		const previousDocument = source.view(before.heads).doc();
+		const nextDocument = source.view(after.heads).doc();
 		if (!isGameMetadataDocument(previousDocument) || !isGameMetadataDocument(nextDocument)) {
 			throw new Error('The game metadata is unavailable at the checkpoint.');
 		}
@@ -186,18 +183,6 @@ async function describeMemberChange(
 		if (side) return description('Edited', `${quote(component.name)} ${side} layout`);
 	}
 	return description('Edited', quote(after.path));
-}
-
-async function resolveMemberDocument(
-	repo: Repo,
-	member: ProjectCheckpointMember
-): Promise<ProjectMemberDocument> {
-	const source = await repo.find<ProjectMemberDocument>(member.url);
-	const document = source.view(member.heads).doc();
-	if (!isProjectMemberDocument(member.kind, document)) {
-		throw new Error(`Project member ${member.path} is unavailable at the checkpoint.`);
-	}
-	return document as ProjectMemberDocument;
 }
 
 function describeMetadata(
