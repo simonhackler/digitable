@@ -1,5 +1,5 @@
 import { isValidAutomergeUrl, type DocHandle, type Repo } from '@automerge/automerge-repo';
-import { isSvgDocument } from '@svg-table/svgeditor';
+import { isStoredSvgDocument } from '@svg-table/svgeditor';
 import {
 	GAME_METADATA_MEMBER_ID,
 	isBinaryFileDocument,
@@ -213,8 +213,8 @@ export function isProjectMemberDocument(
 	if (kind === 'component-data') return isComponentDataDocument(value);
 	if (kind === 'asset') return isBinaryFileDocument(value);
 	if (kind === 'rules') return isMarkdownFileDocument(value);
-	if (kind === 'component-svg') return isSvgDocument(value);
-	if (kind === 'table-setup') return isSvgDocument(value) || isTextFileDocument(value);
+	if (kind === 'component-svg') return isStoredSvgDocument(value);
+	if (kind === 'table-setup') return isStoredSvgDocument(value) || isTextFileDocument(value);
 	return isTextFileDocument(value);
 }
 

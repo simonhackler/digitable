@@ -7,7 +7,3 @@ export const appUser = pgTable('app_user', {
 		.notNull()
 		.references(() => user.id, { onDelete: 'cascade' })
 });
-
-export const policyVersions;
-
-export const consentTracking;

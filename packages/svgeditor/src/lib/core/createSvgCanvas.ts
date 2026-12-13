@@ -15,8 +15,13 @@ import type {
 	SvgInteractionPreview
 } from './types';
 import { svgInteractionClaimDomains, svgInteractionClaims } from './types';
-import { SVG_NODE_ID_ATTRIBUTE } from '../crdt/codec';
+import {
+	SVG_NODE_ID_ATTRIBUTE,
+	SVG_INCREMENTAL_ATTRIBUTES,
+	type SvgAttributeChange
+} from '../crdt/codec';
 import type { NodeId, Paint, Stroke } from '../crdt/model';
+import { patchSvgProjection } from './patchSvgProjection';
 
 export type SvgCanvasConstructor = new (
 	container: HTMLElement,
@@ -56,7 +61,8 @@ export type CreateSvgCanvasArgs = {
 	config?: SvgCanvasConfig;
 	centerOnLoad?: boolean;
 	emitChangeSvg?: ChangeSvgEmission;
-	onChange?: (svg?: string) => void;
+	incremental?: boolean;
+	onChange?: (svg?: string, attributes?: SvgAttributeChange[]) => void;
 	onSelectionChange?: (payload: { selectedElements: Element[]; multiselect: boolean }) => void;
 	onModeChange?: (mode: EditorMode) => void;
 	onInteraction?: (event: SvgInteractionEvent) => void;
@@ -227,6 +233,7 @@ export const createSvgCanvas = ({
 	config,
 	centerOnLoad = true,
 	emitChangeSvg = true,
+	incremental = false,
 	onChange,
 	onSelectionChange,
 	onModeChange,
@@ -1306,6 +1313,88 @@ export const createSvgCanvas = ({
 		);
 	};
 
+	type ElementSnapshot = {
+		attributes: Map<string, string>;
+		children: Element[];
+		text: string;
+		parent: Element | null;
+		previous: Element | null;
+	};
+	let snapshots = new WeakMap<Element, ElementSnapshot>();
+	let projection = incremental ? new DOMParser().parseFromString(value, 'image/svg+xml') : null;
+	const snapshotElement = (element: Element): ElementSnapshot => ({
+		parent: element.parentElement,
+		previous: element.previousElementSibling,
+		attributes: new Map(
+			Array.from(element.attributes, (attribute) => [attribute.name, attribute.value])
+		),
+		children: Array.from(element.children).filter((child) => getNodeId(child)),
+		text: Array.from(element.childNodes)
+			.filter((child) => child.nodeType === 3 || child.nodeType === 4)
+			.map((child) => child.nodeValue ?? '')
+			.join('')
+	});
+	const captureAttributes = () => {
+		if (!incremental) return;
+		snapshots = new WeakMap();
+		const root = canvas.getSvgContent?.();
+		if (!root) return;
+		for (const element of [
+			root,
+			...Array.from(root.querySelectorAll(`[${SVG_NODE_ID_ATTRIBUTE}]`))
+		])
+			snapshots.set(element, snapshotElement(element));
+	};
+	const emitChange = (args: unknown[]) => {
+		const root = canvas.getSvgContent?.();
+		const elements = changedElementsFromArgs(args);
+		const changes = new Map<Element, ElementSnapshot>();
+		let supported = incremental && elements.length > 0 && !elements.includes(root!);
+		if (supported)
+			for (const element of elements)
+				for (const node of [
+					element,
+					...Array.from(element.querySelectorAll(`[${SVG_NODE_ID_ATTRIBUTE}]`))
+				])
+					changes.set(node, snapshotElement(node));
+		const attributes: SvgAttributeChange[] = [];
+		for (const [element, next] of changes) {
+			const previous = snapshots.get(element);
+			const nodeId = getNodeId(element);
+			if (
+				!previous ||
+				!nodeId ||
+				!root?.contains(element) ||
+				next.text !== previous.text ||
+				next.parent !== previous.parent ||
+				next.previous !== previous.previous ||
+				next.children.length !== previous.children.length ||
+				next.children.some((child, index) => child !== previous.children[index])
+			) {
+				supported = false;
+				continue;
+			}
+			const changed: Record<string, string | null> = {};
+			for (const name of new Set([...previous.attributes.keys(), ...next.attributes.keys()])) {
+				const value = next.attributes.get(name) ?? null;
+				if (value === (previous.attributes.get(name) ?? null)) continue;
+				if (!SVG_INCREMENTAL_ATTRIBUTES.has(name)) supported = false;
+				changed[name] = value;
+			}
+			if (!Object.keys(changed).length) continue;
+			attributes.push({ nodeId, attributes: changed });
+		}
+		if (supported) {
+			onChange?.(undefined, attributes);
+			for (const [element, snapshot] of changes) snapshots.set(element, snapshot);
+			return;
+		}
+		onChange?.(shouldEmitChangeSvg(args) ? canvas.getSvgString() : undefined);
+		// A structural/local text edit may invalidate the last remote projection's topology.
+		projection = null;
+		captureAttributes();
+	};
+
 	const changeHandler = (...args: unknown[]) => {
 		if (suppressEvents) return;
 		if (
@@ -1320,7 +1409,7 @@ export const createSvgCanvas = ({
 				if (suppressEvents || !localInteraction) return;
 				correctSelectedSetupSelectors();
 				ensureSemanticNodeIds();
-				onChange?.(shouldEmitChangeSvg(args) ? canvas.getSvgString() : undefined);
+				emitChange(args);
 				finishTransformInteraction();
 				resetRemoteInteractions();
 				renderRemoteInteractions();
@@ -1329,7 +1418,7 @@ export const createSvgCanvas = ({
 		}
 		correctSelectedSetupSelectors();
 		ensureSemanticNodeIds();
-		onChange?.(shouldEmitChangeSvg(args) ? canvas.getSvgString() : undefined);
+		emitChange(args);
 		finishTransformInteraction();
 		resetRemoteInteractions();
 		renderRemoteInteractions();
@@ -2088,7 +2177,11 @@ export const createSvgCanvas = ({
 			if (rulerState.show) {
 				updateRulers(canvas.getZoom() || 1);
 			}
-			if (loadOk) renderRemoteInteractions();
+			if (loadOk) {
+				renderRemoteInteractions();
+				if (incremental) projection = new DOMParser().parseFromString(svg, 'image/svg+xml');
+			}
+			captureAttributes();
 			return loadOk;
 		},
 		applySvgProjection(svg, opts) {
@@ -2103,8 +2196,14 @@ export const createSvgCanvas = ({
 			let loadOk = false;
 			suppressEvents = true;
 			try {
-				loadOk = canvas.setSvgString(svg, true);
+				const incoming = incremental ? new DOMParser().parseFromString(svg, 'image/svg+xml') : null;
+				const content = canvas.getSvgContent?.();
+				loadOk =
+					Boolean(
+						projection && incoming && content && patchSvgProjection(content, projection, incoming)
+					) || canvas.setSvgString(svg, true);
 				if (!loadOk) return false;
+				projection = incoming;
 				enableMultilineTextElements();
 				canvas.undoMgr?.resetUndoStack?.();
 				canvas.setZoom(zoom);
@@ -2127,6 +2226,7 @@ export const createSvgCanvas = ({
 				renderRemoteInteractions();
 				return true;
 			} finally {
+				captureAttributes();
 				suppressEvents = false;
 				if (loadOk) selectionHandler();
 			}
@@ -2716,6 +2816,7 @@ export const createSvgCanvas = ({
 			canvas.call?.('changed', [canvas.getSvgContent?.()]);
 		},
 		destroy() {
+			snapshots = new WeakMap();
 			cancelLocalInteraction();
 			resetRemoteInteractions();
 			canvas.unbind?.('changed', changeHandler);
@@ -2750,5 +2851,6 @@ export const createSvgCanvas = ({
 		}
 	};
 
+	captureAttributes();
 	return api;
 };

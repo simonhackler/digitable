@@ -24,12 +24,16 @@ export {
 	SVG_NODE_ID_ATTRIBUTE,
 	SVG_PATH_COMMANDS_ATTRIBUTE,
 	SVG_POINTS_ATTRIBUTE,
+	SVG_INCREMENTAL_ATTRIBUTES,
+	parseSvgAttributeChanges,
 	parseSvg,
 	parseSvgDocument,
 	serializeSvg,
 	serializeSvgDocument
 } from './crdt/codec';
-export type { ParseSvgOptions, SerializeSvgOptions } from './crdt/codec';
-export { applySvgDocument } from './crdt/apply';
+export type { ParseSvgOptions, SerializeSvgOptions, SvgAttributeChange } from './crdt/codec';
+export { applySvgDocument, applySvgNodes } from './crdt/apply';
+export { readSvgDocument, storeSvgDocument, isStoredSvgDocument } from './crdt/storage';
+export type { StoredSvgDocument, StoredSvgNode } from './crdt/storage';
 export { createSvgDocumentBinding } from './crdt/binding.svelte';
 export type { SvgDocumentBinding } from './crdt/binding.svelte';

@@ -46,7 +46,6 @@ export default defineConfig({
 		baseURL
 	},
 	testDir: 'e2e',
-	workers: 1,
 	projects: [
 		{
 			name: 'chromium',
@@ -54,7 +53,12 @@ export default defineConfig({
 				...devices['Desktop Chrome'],
 				launchOptions: {
 					executablePath: process.env.PLAYWRIGHT_LAUNCH_OPTIONS_EXECUTABLE_PATH,
-					args: ['--disable-crashpad', '--disable-features=CrashpadSupport']
+					args: [
+						'--disable-crashpad',
+						'--disable-features=CrashpadSupport',
+						// Avoid multi-second frame/stability waits in headless multi-tab tests.
+						'--disable-frame-rate-limit'
+					]
 				}
 			}
 		}

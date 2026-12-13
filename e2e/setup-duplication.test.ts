@@ -39,8 +39,8 @@ test('duplicated table slots are saved and available in local play', async ({ pa
 		page.evaluate(() => {
 			const svg = (window as EditorWindow).__svgEditorApi!.getSvg();
 			const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
-			return Array.from(doc.querySelectorAll('[data-digitable-kind="slot"]')).map(
-				(slot) => slot.getAttribute('id')!
+			return Array.from(doc.querySelectorAll('[data-digitable-kind="slot"]')).map((slot) =>
+				slot.getAttribute('id')!
 			);
 		});
 	const [original] = await slotIds();

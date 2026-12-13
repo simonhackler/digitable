@@ -350,11 +350,10 @@ async function writeSharedSetupPlayProject(page: Page) {
 	await saveOpfsStoragePreference(page);
 }
 
-async function withSetupPlayProject(page: Page, run: (page: Page) => Promise<void>) {
+async function openSetupPlayProject(page: Page) {
 	await writeSharedSetupPlayProject(page);
 	await page.goto(`/app/games/${setupPlayProjectSlug}/play?e2e=1`);
 	await waitForPixi(page);
-	await run(page);
 }
 
 const setupShuffleProjectSlug = 'setup-shuffle-smoke';
@@ -477,11 +476,12 @@ test('local play shuffles flagged setup stacks at start', async ({ page }) => {
 });
 
 test.describe('setup-play-smoke local setup play project', () => {
-	test('local play initializes visible items from table setup', async ({ page }) => {
+	test('local play board journey initializes, rotates and flips cards', async ({ page }) => {
 		test.setTimeout(60_000);
 		const c = setupPlayCards;
+		await openSetupPlayProject(page);
 
-		await withSetupPlayProject(page, async (page) => {
+		await test.step('local play initializes visible items from table setup', async () => {
 			await expect
 				.poll(
 					async () => {
@@ -504,15 +504,10 @@ test.describe('setup-play-smoke local setup play project', () => {
 					handCardCount: 0
 				});
 		});
-	});
 
-	test('local play rotates a selected board card with q and e', async ({ page }) => {
-		test.setTimeout(60_000);
-		const c = setupPlayCards;
-		const tableCardId = c.rotationTable;
-		const slotCardId = c.rotationSlot;
-
-		await withSetupPlayProject(page, async (page) => {
+		await test.step('local play rotates a selected board card with q and e', async () => {
+			const tableCardId = c.rotationTable;
+			const slotCardId = c.rotationSlot;
 			await expect
 				.poll(async () => (await pixiState(page)).visibleBoardCardIds, { timeout: 20_000 })
 				.toContain(tableCardId);
@@ -582,46 +577,9 @@ test.describe('setup-play-smoke local setup play project', () => {
 				})
 				.toEqual({ state: 90, visual: 90 });
 		});
-	});
 
-	test('local setup camera rotation is used when playing a hand card', async ({ page }) => {
-		test.setTimeout(60_000);
-		const drawCardId = setupPlayCards.cameraDraw;
-
-		await withSetupPlayProject(page, async (page) => {
-			await expect
-				.poll(async () => (await pixiState(page)).visibleStackIds, { timeout: 20_000 })
-				.toContain('camera-deck');
-			await page.getByRole('button', { name: 'Rotate camera right' }).click();
-			await expect.poll(async () => (await pixiState(page)).cameraRotation).toBe(90);
-
-			await pixiClick(page, 'camera-deck');
-			await page.keyboard.press('d');
-			await expect.poll(async () => (await pixiState(page)).handCardIds).toContain(drawCardId);
-			await pixiDragTo(page, drawCardId, { x: 640, y: 320 });
-
-			await expect
-				.poll(async () => {
-					const state = await pixiState(page);
-					return {
-						playedCardIsVisible: state.visibleBoardCardIds.includes(drawCardId),
-						handCardIds: state.handCardIds,
-						rotation: state.rotations[drawCardId]
-					};
-				})
-				.toEqual({
-					playedCardIsVisible: true,
-					handCardIds: [],
-					rotation: { state: 270, visual: 270 }
-				});
-		});
-	});
-
-	test('local play keeps card back renderable after flipping', async ({ page }) => {
-		test.setTimeout(60_000);
-		const tableCardId = setupPlayCards.flipTable;
-
-		await withSetupPlayProject(page, async (page) => {
+		await test.step('local play keeps card back renderable after flipping', async () => {
+			const tableCardId = c.flipTable;
 			await expect
 				.poll(async () => (await pixiState(page)).visibleBoardCardIds, { timeout: 20_000 })
 				.toContain(tableCardId);
@@ -679,12 +637,17 @@ test.describe('setup-play-smoke local setup play project', () => {
 		});
 	});
 
-	test('local setup stacks singular board cards only with shift', async ({ page }) => {
+	test('local play stacking journey combines singular board cards only with shift', async ({
+		page
+	}) => {
 		test.setTimeout(60_000);
-		const sourceCardId = setupPlayCards.rotationTable;
-		const targetCardId = setupPlayCards.flipTable;
+		const c = setupPlayCards;
+		await openSetupPlayProject(page);
 
-		await withSetupPlayProject(page, async (page) => {
+		// Use untouched cards rather than the moved/rotated and flipped board journey cards.
+		await test.step('local setup stacks singular board cards only with shift', async () => {
+			const sourceCardId = c.rotationTable;
+			const targetCardId = c.flipTable;
 			let initialStackCount = 0;
 			await expect
 				.poll(
@@ -738,11 +701,12 @@ test.describe('setup-play-smoke local setup play project', () => {
 		});
 	});
 
-	test('local setup slot accepts matching hand cards', async ({ page }) => {
+	test('local play hand journey accepts, returns, drags and rejects cards', async ({ page }) => {
 		test.setTimeout(60_000);
-		const drawCardId = setupPlayCards.acceptDraw;
+		await openSetupPlayProject(page);
 
-		await withSetupPlayProject(page, async (page) => {
+		await test.step('local setup slot accepts matching hand cards', async () => {
+			const drawCardId = setupPlayCards.acceptDraw;
 			await expect
 				.poll(async () => (await pixiState(page)).visibleStackIds, { timeout: 20_000 })
 				.toContain('accept-deck');
@@ -756,13 +720,9 @@ test.describe('setup-play-smoke local setup play project', () => {
 				.poll(async () => (await pixiState(page)).visibleBoardCardIds)
 				.toContain(drawCardId);
 		});
-	});
 
-	test('local setup can stack a hand card back onto its deck', async ({ page }) => {
-		test.setTimeout(60_000);
-		const drawCardId = setupPlayCards.stackDraw;
-
-		await withSetupPlayProject(page, async (page) => {
+		await test.step('local setup can stack a hand card back onto its deck', async () => {
+			const drawCardId = setupPlayCards.stackDraw;
 			await expect
 				.poll(async () => (await pixiState(page)).visibleStackIds, { timeout: 20_000 })
 				.toContain('stack-back-deck');
@@ -788,32 +748,9 @@ test.describe('setup-play-smoke local setup play project', () => {
 				.poll(async () => (await pixiState(page)).visibleBoardCardIds)
 				.not.toContain(drawCardId);
 		});
-	});
 
-	test('local setup slot rejects nonmatching hand cards', async ({ page }) => {
-		test.setTimeout(60_000);
-		const rejectedCardId = setupPlayCards.rejectDraw;
-
-		await withSetupPlayProject(page, async (page) => {
-			await expect
-				.poll(async () => (await pixiState(page)).visibleStackIds, { timeout: 20_000 })
-				.toContain('reject-deck');
-			await pixiClick(page, 'reject-deck');
-			await page.keyboard.press('d');
-
-			await expect.poll(async () => (await pixiState(page)).handCardIds).toContain(rejectedCardId);
-			await pixiDragTo(page, rejectedCardId, await pixiSlotPoint(page, 'reject-slot'));
-			await expect.poll(async () => (await pixiState(page)).handCardIds).toContain(rejectedCardId);
-		});
-	});
-
-	test('local setup hand cards stay in hand on horizontal drags and enter slots on upward drags', async ({
-		page
-	}) => {
-		test.setTimeout(60_000);
-		const drawCardId = setupPlayCards.dragDraw;
-
-		await withSetupPlayProject(page, async (page) => {
+		await test.step('local setup hand cards stay in hand on horizontal drags and enter slots on upward drags', async () => {
+			const drawCardId = setupPlayCards.dragDraw;
 			await expect
 				.poll(async () => (await pixiState(page)).visibleStackIds, { timeout: 20_000 })
 				.toContain('drag-deck');
@@ -845,6 +782,57 @@ test.describe('setup-play-smoke local setup play project', () => {
 			await expect
 				.poll(async () => (await pixiState(page)).parentIds[drawCardId])
 				.toBe(setupSlotCellTargetId('drag-slot'));
+		});
+
+		// Rejection leaves a card in hand, so keep it after the empty-hand scenarios.
+		await test.step('local setup slot rejects nonmatching hand cards', async () => {
+			const rejectedCardId = setupPlayCards.rejectDraw;
+			await expect
+				.poll(async () => (await pixiState(page)).visibleStackIds, { timeout: 20_000 })
+				.toContain('reject-deck');
+			await pixiClick(page, 'reject-deck');
+			await page.keyboard.press('d');
+
+			await expect.poll(async () => (await pixiState(page)).handCardIds).toContain(rejectedCardId);
+			await pixiDragTo(page, rejectedCardId, await pixiSlotPoint(page, 'reject-slot'));
+			await expect.poll(async () => (await pixiState(page)).handCardIds).toContain(rejectedCardId);
+		});
+	});
+
+	test('local play camera journey uses view rotation when playing a hand card', async ({
+		page
+	}) => {
+		test.setTimeout(60_000);
+		await openSetupPlayProject(page);
+
+		// Camera rotation changes the shared view, so this journey has its own boot.
+		await test.step('local setup camera rotation is used when playing a hand card', async () => {
+			const drawCardId = setupPlayCards.cameraDraw;
+			await expect
+				.poll(async () => (await pixiState(page)).visibleStackIds, { timeout: 20_000 })
+				.toContain('camera-deck');
+			await page.getByRole('button', { name: 'Rotate camera right' }).click();
+			await expect.poll(async () => (await pixiState(page)).cameraRotation).toBe(90);
+
+			await pixiClick(page, 'camera-deck');
+			await page.keyboard.press('d');
+			await expect.poll(async () => (await pixiState(page)).handCardIds).toContain(drawCardId);
+			await pixiDragTo(page, drawCardId, { x: 640, y: 320 });
+
+			await expect
+				.poll(async () => {
+					const state = await pixiState(page);
+					return {
+						playedCardIsVisible: state.visibleBoardCardIds.includes(drawCardId),
+						handCardIds: state.handCardIds,
+						rotation: state.rotations[drawCardId]
+					};
+				})
+				.toEqual({
+					playedCardIsVisible: true,
+					handCardIds: [],
+					rotation: { state: 270, visual: 270 }
+				});
 		});
 	});
 });

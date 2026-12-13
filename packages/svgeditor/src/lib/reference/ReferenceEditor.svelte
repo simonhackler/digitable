@@ -30,6 +30,8 @@
 		centerOnExternalValueChange?: boolean;
 		syncExternalValueUpdates?: boolean;
 		emitChangeSvg?: ChangeSvgEmission;
+		incremental?: boolean;
+		projectionRevision?: number;
 		selectedElementId?: string | null;
 		initialZoom?: number | 'fit';
 		assetBasePath?: string;
@@ -61,6 +63,8 @@
 		centerOnExternalValueChange = centerOnLoad,
 		syncExternalValueUpdates = false,
 		emitChangeSvg = true,
+		incremental = false,
+		projectionRevision,
 		selectedElementId = undefined,
 		initialZoom,
 		assetBasePath,
@@ -430,6 +434,8 @@
 								{centerOnExternalValueChange}
 								{syncExternalValueUpdates}
 								{emitChangeSvg}
+								{incremental}
+								{projectionRevision}
 								{initialZoom}
 								{assetBasePath}
 								{remoteInteractions}

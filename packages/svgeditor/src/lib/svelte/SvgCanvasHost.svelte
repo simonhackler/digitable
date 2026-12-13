@@ -27,6 +27,8 @@
 		centerOnExternalValueChange?: boolean;
 		syncExternalValueUpdates?: boolean;
 		emitChangeSvg?: ChangeSvgEmission;
+		incremental?: boolean;
+		projectionRevision?: number;
 		initialZoom?: number | 'fit';
 		assetBasePath?: string;
 		class?: string;
@@ -44,6 +46,8 @@
 		centerOnExternalValueChange = centerOnLoad,
 		syncExternalValueUpdates = false,
 		emitChangeSvg = true,
+		incremental = false,
+		projectionRevision,
 		initialZoom,
 		assetBasePath,
 		class: className = '',
@@ -72,6 +76,7 @@
 	let resizeObserver: ResizeObserver | null = null;
 	let lastExternalValue: string | null = null;
 	let lastUserValue: string | null = null;
+	let lastProjectionRevision: number | undefined;
 	let suppressChange = false;
 	let initialZoomApplied = false;
 	let destroyed = false;
@@ -140,6 +145,7 @@
 				config: resolvedConfig,
 				centerOnLoad,
 				emitChangeSvg,
+				incremental,
 				remoteInteractions,
 				blockedClaims,
 				rulers: {
@@ -148,8 +154,12 @@
 					y: rulerY,
 					corner: rulerCorner
 				},
-				onChange: (svg) => {
+				onChange: (svg, attributes) => {
 					if (suppressChange) return;
+					if (attributes) {
+						dispatch('change', { attributes, source: 'user' });
+						return;
+					}
 					if (!emitChangeSvg) {
 						dispatch('change', { source: 'user' });
 						return;
@@ -269,6 +279,9 @@
 	$effect(() => {
 		if (!syncExternalValueUpdates) return;
 		if (!controller) return;
+		const revised =
+			lastProjectionRevision !== undefined && lastProjectionRevision !== projectionRevision;
+		lastProjectionRevision = projectionRevision;
 
 		const loadWithSuppression = (svg: string) => {
 			suppressChange = true;
@@ -283,14 +296,19 @@
 			}
 		};
 
-		const { applied, ok, normalizedValue } = applyExternalValue({
-			value,
-			lastExternalValue,
-			lastUserValue,
-			currentValue: normalizeSvg(controller.getSvg(), resolvedConfig),
-			normalize: (next) => normalizeSvg(next, resolvedConfig),
-			load: loadWithSuppression
-		});
+		const currentValue = normalizeSvg(controller.getSvg(), resolvedConfig);
+		const nextValue = normalizeSvg(value, resolvedConfig);
+		const { applied, ok, normalizedValue } =
+			revised && nextValue !== currentValue
+				? { applied: true, ok: loadWithSuppression(nextValue), normalizedValue: nextValue }
+				: applyExternalValue({
+						value,
+						lastExternalValue,
+						lastUserValue,
+						currentValue,
+						normalize: (next) => normalizeSvg(next, resolvedConfig),
+						load: loadWithSuppression
+					});
 
 		if (!applied) return;
 
@@ -339,8 +357,7 @@
 		cols="35"
 		placeholder="Multiline text"
 		aria-hidden="true"
-		tabindex="-1"
-	></textarea>
+		tabindex="-1"></textarea>
 </div>
 
 <style>

@@ -1,9 +1,9 @@
 import { updateText, type ChangeFn, type Doc, type DocHandle } from '@automerge/automerge-repo';
 import {
 	createSvgDocumentBinding,
-	isSvgDocument,
+	isStoredSvgDocument,
 	type SvgDocumentBinding,
-	type SvgDocument
+	type StoredSvgDocument
 } from '@svg-table/svgeditor';
 import { untrack } from 'svelte';
 import type { ProjectDependencies, RequiredDocuments } from './dependencies';
@@ -51,9 +51,11 @@ export type RequiredMember<K extends ProjectMemberKind, Optional extends boolean
 } & (K extends 'component-svg' | 'table-setup'
 	? {
 			readonly svg: string;
+			readonly svgRevision: number;
 			readonly heads: SvgDocumentBinding['heads'];
-			readonly svgHandle: DocHandle<SvgDocument> | undefined;
+			readonly svgHandle: DocHandle<StoredSvgDocument> | undefined;
 			changeSvg: SvgDocumentBinding['change'];
+			changeSvgAttributes: SvgDocumentBinding['changeAttributes'];
 		}
 	: object);
 
@@ -127,8 +129,8 @@ export function createRequiredDocuments({
 				: undefined;
 			if (!next) feedback = null;
 			svg =
-				next && isSvgDocument(next.handle.doc())
-					? createSvgDocumentBinding(next.handle as DocHandle<SvgDocument>)
+				next && isStoredSvgDocument(next.handle.doc())
+					? createSvgDocumentBinding(next.handle as DocHandle<StoredSvgDocument>)
 					: undefined;
 		}
 		refresh();
@@ -178,7 +180,10 @@ export function createRequiredDocuments({
 				);
 			},
 			get svgHandle() {
-				return svg ? (reference?.handle as DocHandle<SvgDocument>) : undefined;
+				return svg ? (reference?.handle as DocHandle<StoredSvgDocument>) : undefined;
+			},
+			get svgRevision() {
+				return svg?.revision ?? 0;
 			},
 			get heads() {
 				return svg?.heads ?? [];
@@ -208,6 +213,12 @@ export function createRequiredDocuments({
 				if (failures[path]) throw new Error(failures[path].message);
 				if (!svg) throw new Error(`Required SVG ${path} is unavailable.`);
 				return svg.change(...args);
+			},
+			changeSvgAttributes(...args: Parameters<SvgDocumentBinding['changeAttributes']>) {
+				if (readOnly) throw new Error('This checkpoint is read only.');
+				if (failures[path]) throw new Error(failures[path].message);
+				if (!svg) throw new Error(`Required SVG ${path} is unavailable.`);
+				return svg.changeAttributes(...args);
 			}
 		};
 		return {

@@ -1,5 +1,6 @@
 import {
 	SVG_DOCUMENT_SCHEMA_VERSION,
+	isCachedSvgDocument,
 	validateSvgDocument,
 	type CircleGeometry,
 	type EllipseGeometry,
@@ -41,6 +42,66 @@ export type ParseSvgOptions = {
 export type SerializeSvgOptions = {
 	xmlDeclaration?: boolean;
 };
+
+export type SvgAttributeChange = {
+	nodeId: NodeId;
+	attributes: Record<string, string | null>;
+};
+
+/** Attributes that can be reconciled without changing node identity, resources or topology. */
+export const SVG_INCREMENTAL_ATTRIBUTES = new Set([
+	'transform',
+	'fill',
+	'fill-opacity',
+	'stroke',
+	'stroke-width',
+	'stroke-opacity',
+	'stroke-linecap',
+	'stroke-linejoin',
+	'stroke-miterlimit',
+	'stroke-dasharray',
+	'stroke-dashoffset',
+	'opacity',
+	'display',
+	'visibility',
+	'x',
+	'y',
+	'cx',
+	'cy',
+	'r',
+	'rx',
+	'ry',
+	'x1',
+	'y1',
+	'x2',
+	'y2',
+	'width',
+	'height',
+	'viewBox',
+	'font-size',
+	'font-family',
+	'font-weight',
+	'font-style',
+	'text-anchor',
+	'data-name'
+]);
+
+const geometryAttributes = new Set([
+	'x',
+	'y',
+	'cx',
+	'cy',
+	'r',
+	'rx',
+	'ry',
+	'x1',
+	'y1',
+	'x2',
+	'y2',
+	'width',
+	'height',
+	'viewBox'
+]);
 
 type ProjectedId = { id: string; order: PositionId };
 type Matrix = [number, number, number, number, number, number];
@@ -383,11 +444,9 @@ const orderedValues = <Entry extends { id: string; order: PositionId; deleted: b
 			(left, right) => comparePosition(left.order, right.order) || left.id.localeCompare(right.id)
 		);
 
-const pathCommandSignature = (geometry: PathGeometry): string =>
+const pathCommandSignature = (commands: readonly PathCommand[]): string =>
 	JSON.stringify(
-		orderedValues(geometry.commands).map(
-			({ id: _id, order: _order, deleted: _deleted, ...command }) => command
-		)
+		commands.map(({ id: _id, order: _order, deleted: _deleted, ...command }) => command)
 	);
 
 const pathParameters: Record<string, number> = {
@@ -503,7 +562,7 @@ const parsePath = (value: string, metadata: ProjectedId[], nodeId: NodeId): Path
 		commands[id] = { id, order, deleted: false, ...parsedCommand } as PathCommand;
 	}
 	const geometry: PathGeometry = { commands };
-	geometry.raw = { value, signature: pathCommandSignature(geometry) };
+	geometry.raw = { value, signature: pathCommandSignature(orderedValues(geometry.commands)) };
 	return geometry;
 };
 
@@ -536,8 +595,8 @@ const serializePathCommand = (command: PathCommand): string => {
 	}
 };
 
-const pointSignature = (geometry: PointGeometry): string =>
-	JSON.stringify(orderedValues(geometry.points).map((point) => point.value));
+const pointSignature = (points: readonly OrderedPoint[]): string =>
+	JSON.stringify(points.map((point) => point.value));
 
 const parsePoints = (value: string, metadata: ProjectedId[], nodeId: NodeId): PointGeometry => {
 	const parts = value
@@ -568,7 +627,7 @@ const parsePoints = (value: string, metadata: ProjectedId[], nodeId: NodeId): Po
 			};
 		}
 	const geometry: PointGeometry = { points };
-	geometry.raw = { value, signature: pointSignature(geometry) };
+	geometry.raw = { value, signature: pointSignature(orderedValues(geometry.points)) };
 	return geometry;
 };
 
@@ -870,7 +929,7 @@ const serializeGeometry = (node: SvgNode, attributes: Map<string, string>): void
 			break;
 		case 'path': {
 			const commands = orderedValues(node.geometry.commands);
-			const signature = pathCommandSignature(node.geometry);
+			const signature = pathCommandSignature(commands);
 			attributes.set(
 				'd',
 				node.geometry.raw?.signature === signature
@@ -886,7 +945,7 @@ const serializeGeometry = (node: SvgNode, attributes: Map<string, string>): void
 		case 'polygon':
 		case 'polyline': {
 			const points = orderedValues(node.geometry.points);
-			const signature = pointSignature(node.geometry);
+			const signature = pointSignature(points);
 			attributes.set(
 				'points',
 				node.geometry.raw?.signature === signature
@@ -922,7 +981,16 @@ const serializeGeometry = (node: SvgNode, attributes: Map<string, string>): void
 	}
 };
 
+const projections = new WeakMap<SvgDocument, string>();
+const nodeProjections = new WeakMap<
+	SvgNode,
+	{ tagName: string; attributes: string; text: string; root: boolean }
+>();
+
 export const serializeSvg = (document: SvgDocument, options: SerializeSvgOptions = {}): string => {
+	const declaration = options.xmlDeclaration ? '<?xml version="1.0" encoding="UTF-8"?>\n' : '';
+	const cached = projections.get(document);
+	if (cached !== undefined) return declaration + cached;
 	validateSvgDocument(document);
 	const hiddenByAncestor = (node: SvgNode): boolean => {
 		const visited = new Set<NodeId>([node.id]);
@@ -985,6 +1053,13 @@ export const serializeSvg = (document: SvgDocument, options: SerializeSvgOptions
 		);
 
 	const serializeNode = (node: SvgNode): string => {
+		const cached = nodeProjections.get(node);
+		if (cached && cached.root === (node.id === document.rootId)) {
+			const content = cached.text + (children.get(node.id) ?? []).map(serializeNode).join('');
+			return content
+				? `<${cached.tagName}${cached.attributes}>${content}</${cached.tagName}>`
+				: `<${cached.tagName}${cached.attributes}/>`;
+		}
 		const tagName =
 			node.kind === 'group' ? 'g' : node.kind === 'unknown' ? node.tagName : node.kind;
 		if (!xmlName.test(tagName))
@@ -1008,15 +1083,76 @@ export const serializeSvg = (document: SvgDocument, options: SerializeSvgOptions
 			})
 			.join('');
 		const text = 'text' in node ? escapeText(node.text) : '';
+		if (isCachedSvgDocument(document))
+			nodeProjections.set(node, {
+				tagName,
+				attributes: encodedAttributes,
+				text,
+				root: node.id === document.rootId
+			});
 		const content = `${text}${(children.get(node.id) ?? []).map(serializeNode).join('')}`;
 		return content
 			? `<${tagName}${encodedAttributes}>${content}</${tagName}>`
 			: `<${tagName}${encodedAttributes}/>`;
 	};
 
-	const declaration = options.xmlDeclaration ? '<?xml version="1.0" encoding="UTF-8"?>\n' : '';
-	return `${declaration}${serializeNode(root)}`;
+	const projection = serializeNode(root);
+	if (isCachedSvgDocument(document)) projections.set(document, projection);
+	return declaration + projection;
 };
 
 export const parseSvgDocument = parseSvg;
 export const serializeSvgDocument = serializeSvg;
+
+/** Parse only changed elements; untouched path commands and point arrays retain their identity. */
+export function parseSvgAttributeChanges(
+	document: SvgDocument,
+	changes: readonly SvgAttributeChange[]
+): Record<NodeId, SvgNode> {
+	const incoming: Record<NodeId, SvgNode> = {};
+	for (const change of changes) {
+		const node = incoming[change.nodeId] ?? document.nodes[change.nodeId];
+		if (!node || node.meta.deleted || node.id === document.rootId)
+			throw new Error(`Cannot incrementally edit SVG node "${change.nodeId}".`);
+		const attributes = new Map(Object.entries(node.extras));
+		if (node.meta.name) attributes.set('data-name', node.meta.name);
+		serializePresentation(node.presentation, attributes);
+		const transform = serializeTransform(node.transform);
+		if (transform) attributes.set('transform', transform);
+		const geometryChanged = Object.keys(change.attributes).some((name) =>
+			geometryAttributes.has(name)
+		);
+		if (geometryChanged) serializeGeometry(node, attributes);
+		if (node.kind === 'image' && node.source)
+			attributes.set(node.source.attribute, node.source.value);
+		for (const [name, value] of Object.entries(change.attributes)) {
+			if (!SVG_INCREMENTAL_ATTRIBUTES.has(name))
+				throw new Error(`Unsupported incremental SVG attribute "${name}".`);
+			if (value === null) attributes.delete(name);
+			else attributes.set(name, value);
+		}
+		attributes.set(SVG_NODE_ID_ATTRIBUTE, node.id);
+		const tagName =
+			node.kind === 'group' ? 'g' : node.kind === 'unknown' ? node.tagName : node.kind;
+		const encoded = [...attributes]
+			.map(([name, value]) => ` ${name}="${escapeAttribute(value)}"`)
+			.join('');
+		const parsed = parseSvg(
+			`<svg xmlns="${SVG_NAMESPACE}" xmlns:xlink="http://www.w3.org/1999/xlink"><${tagName}${encoded}/></svg>`
+		);
+		const next = parsed.nodes[node.id];
+		if (!next) throw new Error(`Unable to parse SVG node "${node.id}".`);
+		next.placement = node.placement;
+		if (!geometryChanged && 'geometry' in node && 'geometry' in next) next.geometry = node.geometry;
+		if ('text' in node && 'text' in next) next.text = node.text;
+		const resources = new Map(
+			Object.values(document.resources).flatMap((resource) =>
+				resource.sourceId ? [[resource.sourceId, resource.id] as const] : []
+			)
+		);
+		resolvePaint(next.presentation.fill, resources);
+		resolvePaint(next.presentation.stroke?.paint, resources);
+		incoming[node.id] = next;
+	}
+	return incoming;
+}

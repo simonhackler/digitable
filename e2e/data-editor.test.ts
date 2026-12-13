@@ -1,49 +1,92 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
-import { opfsEntryExists, readOpfsText, seedProjects, writeOpfsText } from './helpers/opfs';
+import {
+	openOpfsSeedPage,
+	opfsEntryExists,
+	readOpfsText,
+	seedProjectFiles,
+	useBrowserStorage,
+	writeOpfsFiles,
+	writeOpfsText
+} from './helpers/opfs';
 
 let dataEditorContext: BrowserContext | null = null;
+let dataEditorPage: Page | null = null;
 
 async function seedDataEditorProjects(
 	page: Page,
-	projects = ['western-cards', 'pixi-play-single-card', 'pixi-play-smoke', 'pixi-play-three-card']
+	projects = [
+		'spreadsheet-smoke',
+		'pixi-play-single-card',
+		'pixi-play-smoke',
+		'pixi-play-three-card'
+	]
 ) {
-	await seedProjects(page, { projectNames: projects, includeFileAssets: true });
+	await openOpfsSeedPage(page);
+	for (const project of projects) {
+		if (project !== 'spreadsheet-smoke') {
+			await seedProjectFiles(page, project);
+			continue;
+		}
+		// Spreadsheet semantics need editable fields and rows, not the western artwork library.
+		await writeOpfsFiles(page, {
+			'/spreadsheet-smoke/game.json': JSON.stringify({
+				name: 'Spreadsheet Smoke',
+				minPlayers: 1,
+				maxPlayers: 4,
+				description: 'Small project owned by the spreadsheet tests.',
+				tags: ['E2E']
+			}),
+			'/spreadsheet-smoke/components/western/front.svg':
+				'<svg xmlns="http://www.w3.org/2000/svg" width="63mm" height="88mm" viewBox="0 0 63 88"><rect width="63" height="88" fill="white"/><text id="text1" x="5" y="20">Card</text></svg>',
+			'/spreadsheet-smoke/components/western/back.svg':
+				'<svg xmlns="http://www.w3.org/2000/svg" width="63mm" height="88mm" viewBox="0 0 63 88"><rect width="63" height="88" fill="blue"/><text id="text1" x="5" y="20">Back</text></svg>',
+			'/spreadsheet-smoke/components/western/data.csv':
+				'id,text1\nfirst,First card\nsecond,Second card\nthird,Third card\n'
+		});
+	}
+	await useBrowserStorage(page);
 	for (const project of projects) {
 		await expect(page.getByRole('main').getByText(project, { exact: true })).toBeVisible();
 	}
 }
 
-async function withDataEditorPage(run: (page: Page) => Promise<void>) {
-	if (!dataEditorContext) throw new Error('Data editor context was not initialized');
-	const page = await dataEditorContext.newPage();
-	try {
-		await page.goto('/app/games');
-		await run(page);
-	} finally {
-		await page.close();
-	}
-}
-
 function dataEditorTest(name: string, run: (page: Page) => Promise<void>) {
 	test(name, async () => {
-		await withDataEditorPage(run);
+		if (!dataEditorPage) throw new Error('Data editor page was not initialized');
+		await run(dataEditorPage);
 	});
 }
 
-async function openWesternDataEditor(page: Page) {
-	await page.goto('/app/games/western-cards/decks/western/data');
-	await expect(page).toHaveURL(/\/app\/games\/western-cards\/decks\/western\/data/);
+function deckCreationTest(name: string, run: (page: Page) => Promise<void>) {
+	test(name, async ({ page }) => {
+		// Modal workflows own their page and project; editor scenarios reuse the mounted page.
+		await seedDataEditorProjects(page, ['spreadsheet-smoke']);
+		await page.goto('/app/games/spreadsheet-smoke');
+		await run(page);
+	});
+}
+
+async function openDataEditor(page: Page, project = 'spreadsheet-smoke') {
+	const path = `/app/games/${project}/decks/western/data`;
+	const current = new URL(page.url()).pathname;
+	if (current !== path) {
+		if (current.startsWith(`/app/games/${project}/`)) {
+			const decks = page.getByRole('button', { name: 'Decks', exact: true });
+			if ((await decks.getAttribute('aria-expanded')) !== 'true') await decks.click();
+			await page.getByRole('button', { name: 'More for western', exact: true }).click();
+			await page.getByRole('menuitem', { name: 'Spreadsheet', exact: true }).click();
+		} else {
+			await page.goto(path);
+		}
+	}
+	await expect(page).toHaveURL(new RegExp(`${path}$`));
 	await expect(page.getByRole('toolbar', { name: 'Spreadsheet editor toolbar' })).toBeVisible({
 		timeout: 30000
 	});
 }
 
 async function openSingleCardDataEditor(page: Page) {
-	await page.goto('/app/games/pixi-play-single-card/decks/western/data');
-	await expect(page).toHaveURL(/\/app\/games\/pixi-play-single-card\/decks\/western\/data/);
-	await expect(page.getByRole('toolbar', { name: 'Spreadsheet editor toolbar' })).toBeVisible({
-		timeout: 30000
-	});
+	await openDataEditor(page, 'pixi-play-single-card');
 }
 
 async function spreadsheetHeaders(page: Page) {
@@ -81,8 +124,7 @@ async function imageHrefText(page: Page, id: string) {
 }
 
 async function openSingleCardImageEditor(page: Page) {
-	await page.goto('/app/games/pixi-play-single-card/decks/western/data');
-	await expect(page).toHaveURL(/\/app\/games\/pixi-play-single-card\/decks\/western\/data/);
+	await openSingleCardDataEditor(page);
 	await expect.poll(() => spreadsheetHeaders(page)).toContain('portrait');
 }
 
@@ -105,6 +147,8 @@ async function removeOpfsFile(page: Page, sourcePath: string) {
 }
 
 async function openNewDeckDialog(page: Page) {
+	const decks = page.getByRole('button', { name: 'Decks', exact: true });
+	if ((await decks.getAttribute('aria-expanded')) !== 'true') await decks.click();
 	await page.locator('[data-sidebar="content"]').getByRole('button', { name: 'New' }).click();
 }
 
@@ -143,22 +187,19 @@ test.describe.serial('data editor', () => {
 		dataEditorContext = await browser.newContext({
 			baseURL: testInfo.project.use.baseURL as string | undefined
 		});
-		const page = await dataEditorContext.newPage();
-		try {
-			await seedDataEditorProjects(page);
-		} finally {
-			await page.close();
-		}
+		dataEditorPage = await dataEditorContext.newPage();
+		await seedDataEditorProjects(dataEditorPage);
 	});
 
 	test.afterAll(async () => {
 		await dataEditorContext?.close();
 		dataEditorContext = null;
+		dataEditorPage = null;
 	});
 
 	dataEditorTest('insert rows in spreadsheet editor', async (page) => {
-		await openWesternDataEditor(page);
-		await page.locator('tbody > tr > td:nth-child(8)').first().dblclick();
+		await openDataEditor(page);
+		await (await dataCell(page, 'text1')).dblclick();
 		await page.getByRole('textbox').fill('wow!');
 		await expect(cardPreview(page, 'wow!')).toBeVisible();
 		await page.getByRole('cell', { name: '1', exact: true }).click({ button: 'right' });
@@ -195,7 +236,7 @@ test.describe.serial('data editor', () => {
 		expect(csv).toContain(expectedColumn);
 		await expect(page.locator('#spreadsheet .jss_worksheet')).toHaveCount(1);
 
-		(await dataCell(page, expectedColumn!)).dblclick();
+		await (await dataCell(page, expectedColumn!)).dblclick();
 		await page.getByRole('textbox').fill('generated sheet still works');
 		await page.keyboard.press('Enter');
 		await expect(cardPreview(page, 'generated sheet still works')).toBeVisible();
@@ -205,25 +246,27 @@ test.describe.serial('data editor', () => {
 	});
 
 	dataEditorTest('spreadsheet editor toolbar opens layout editor', async (page) => {
-		await openWesternDataEditor(page);
+		await openDataEditor(page);
 
 		const toolbar = page.getByRole('toolbar', { name: 'Spreadsheet editor toolbar' });
 		await toolbar.getByRole('button', { name: 'Back' }).click();
 		await expect(toolbar.getByRole('button', { name: 'Front' })).toBeVisible();
 
 		await page.getByRole('link', { name: 'Layout' }).click();
-		await expect(page).toHaveURL(/\/app\/games\/western-cards\/decks\/western\/editor/);
+		await expect(page).toHaveURL(/\/app\/games\/spreadsheet-smoke\/decks\/western\/editor/);
 		const layoutToolbar = page.getByRole('toolbar', { name: 'Layout editor toolbar' });
 		await expect(layoutToolbar.getByRole('button', { name: 'Front' })).toBeVisible();
 
 		await page.getByRole('link', { name: 'Spreadsheet' }).click();
-		await expect(page).toHaveURL(/\/app\/games\/western-cards\/decks\/western\/data/);
+		await expect(page).toHaveURL(/\/app\/games\/spreadsheet-smoke\/decks\/western\/data/);
 		await expect(toolbar.getByRole('button', { name: 'Front' })).toBeVisible();
 	});
 
 	dataEditorTest('appends missing svg columns after csv columns', async (page) => {
-		const frontPath = '/western-cards/components/western/front.svg';
-		const dataPath = '/western-cards/components/western/data.csv';
+		// Close the mounted editor before restoring its source files for this scenario.
+		await page.goto('/app/games');
+		const frontPath = '/spreadsheet-smoke/components/western/front.svg';
+		const dataPath = '/spreadsheet-smoke/components/western/data.csv';
 		const frontSvg = await readOpfsText(page, frontPath);
 		const dataCsv = await readOpfsText(page, dataPath);
 
@@ -234,7 +277,7 @@ test.describe.serial('data editor', () => {
 			);
 			await writeOpfsText(page, frontPath, svgWithExtraField);
 
-			await page.getByRole('main').getByText('western-cards').click();
+			await page.getByRole('main').getByText('spreadsheet-smoke').click();
 			await page.getByRole('button', { name: 'Decks' }).click();
 			await page.getByRole('link', { name: 'western', exact: true }).click();
 			await page.getByRole('link', { name: 'Spreadsheet' }).click();
@@ -243,15 +286,16 @@ test.describe.serial('data editor', () => {
 			const headers = await spreadsheetHeaders(page);
 			expect(headers.indexOf('late_svg_field')).toBeGreaterThan(headers.indexOf('text1'));
 		} finally {
+			await page.goto('/app/games');
 			await writeOpfsText(page, frontPath, frontSvg);
 			await writeOpfsText(page, dataPath, dataCsv);
 		}
 	});
 
 	dataEditorTest('editing data shows save state and persists after navigation', async (page) => {
-		await openWesternDataEditor(page);
+		await openDataEditor(page);
 
-		await page.locator('tbody > tr > td:nth-child(8)').first().dblclick();
+		await (await dataCell(page, 'text1')).dblclick();
 		await page.getByRole('textbox').fill('persisted e2e value');
 		await page.keyboard.press('Enter');
 
@@ -259,12 +303,14 @@ test.describe.serial('data editor', () => {
 		await expect(page.getByText('Saved')).toBeVisible({ timeout: 15_000 });
 		await expect(cardPreview(page, 'persisted e2e value')).toBeVisible();
 
-		await page.goto('/app/games/western-cards/decks/western/editor');
-		await expect(page).toHaveURL(/\/app\/games\/western-cards\/decks\/western\/editor/);
+		await page.getByRole('link', { name: 'Layout', exact: true }).click();
+		await expect(page).toHaveURL(/\/app\/games\/spreadsheet-smoke\/decks\/western\/editor/);
 		await expect(page.getByRole('toolbar', { name: 'Layout editor toolbar' })).toBeVisible({
 			timeout: 15000
 		});
-		await openWesternDataEditor(page);
+		await openDataEditor(page);
+		await expect(cardPreview(page, 'persisted e2e value')).toBeVisible();
+		await page.reload();
 		await expect(cardPreview(page, 'persisted e2e value')).toBeVisible();
 	});
 
@@ -274,14 +320,14 @@ test.describe.serial('data editor', () => {
 		const headers = await spreadsheetHeaders(page);
 		expect(headers).toContain('portrait');
 
-		(await dataCell(page, 'portrait')).dblclick();
+		await (await dataCell(page, 'portrait')).dblclick();
 		await page.getByRole('textbox').fill('portrait.svg');
 		await page.keyboard.press('Enter');
 
 		await expect(page.getByText('Saved')).toBeVisible();
 		await expect.poll(() => imageHref(page, 'portrait')).toMatch(/^blob:/);
 
-		await page.goto('/app/games/pixi-play-single-card/decks/western/editor');
+		await page.getByRole('link', { name: 'Layout', exact: true }).click();
 		await expect(page).toHaveURL(/\/app\/games\/pixi-play-single-card\/decks\/western\/editor/);
 		await expect(page.getByRole('toolbar', { name: 'Layout editor toolbar' })).toBeVisible({
 			timeout: 15000
@@ -384,7 +430,7 @@ test.describe.serial('data editor', () => {
 	});
 
 	dataEditorTest('append buttons add one row and one column', async (page) => {
-		await openWesternDataEditor(page);
+		await openDataEditor(page);
 
 		await expect(page.locator('#spreadsheet tbody tr').first()).toBeVisible();
 		const rowsBefore = await page.locator('#spreadsheet tbody tr').count();
@@ -396,19 +442,19 @@ test.describe.serial('data editor', () => {
 		await page.getByRole('button', { name: 'Append column' }).click();
 		await expect.poll(() => spreadsheetHeaders(page)).toHaveLength(headersBefore.length + 1);
 	});
+});
 
-	dataEditorTest(
+test.describe('deck creation', () => {
+	deckCreationTest(
 		'creating decks resets the form and accepts decimal comma dimensions',
 		async (page) => {
-			await page.getByRole('main').getByText('western-cards').click();
-			await page.getByRole('button', { name: 'Decks' }).click();
 			await openNewDeckDialog(page);
 
 			await page.getByPlaceholder('deck name').fill('comma_one');
 			await page.getByPlaceholder('width').fill('55,9');
 			await page.getByPlaceholder('height').fill('87,1');
 			await page.getByRole('button', { name: 'Create new deck' }).click();
-			await expect(page).toHaveURL(/\/app\/games\/western-cards\/decks\/comma_one\/editor/);
+			await expect(page).toHaveURL(/\/app\/games\/spreadsheet-smoke\/decks\/comma_one\/editor/);
 
 			await openNewDeckDialog(page);
 			await expect(page.getByPlaceholder('deck name')).toHaveValue('');
@@ -416,17 +462,23 @@ test.describe.serial('data editor', () => {
 			await page.getByPlaceholder('width').fill('41');
 			await page.getByPlaceholder('height').fill('63');
 			await page.getByRole('button', { name: 'Create new deck' }).click();
-			await expect(page).toHaveURL(/\/app\/games\/western-cards\/decks\/comma_two\/editor/);
+			await expect(page).toHaveURL(/\/app\/games\/spreadsheet-smoke\/decks\/comma_two\/editor/);
 
 			await expect
-				.poll(() => opfsEntryExists(page, '/western-cards/components/comma_one/front.svg'))
+				.poll(() => opfsEntryExists(page, '/spreadsheet-smoke/components/comma_one/front.svg'))
 				.toBe(true);
 			await expect
-				.poll(() => opfsEntryExists(page, '/western-cards/components/comma_two/front.svg'))
+				.poll(() => opfsEntryExists(page, '/spreadsheet-smoke/components/comma_two/front.svg'))
 				.toBe(true);
-			const firstFront = await readOpfsText(page, '/western-cards/components/comma_one/front.svg');
+			const firstFront = await readOpfsText(
+				page,
+				'/spreadsheet-smoke/components/comma_one/front.svg'
+			);
 			expect(firstFront).toContain('viewBox="0 0 55.9 87.1"');
-			const secondFront = await readOpfsText(page, '/western-cards/components/comma_two/front.svg');
+			const secondFront = await readOpfsText(
+				page,
+				'/spreadsheet-smoke/components/comma_two/front.svg'
+			);
 			expect(secondFront).toContain('viewBox="0 0 41 63"');
 		}
 	);
@@ -457,10 +509,8 @@ test.describe.serial('data editor', () => {
 			rows: 79
 		}
 	]) {
-		dataEditorTest(deck.title, async (page) => {
+		deckCreationTest(deck.title, async (page) => {
 			test.setTimeout(60000);
-			await page.getByRole('main').getByText('western-cards').click();
-			await page.getByRole('button', { name: 'Decks' }).click();
 			await openNewDeckDialog(page);
 			await page.getByRole('button', { name: 'Blank deck' }).click();
 			await page.getByRole('option', { name: 'Pre-made deck' }).click();
@@ -470,20 +520,23 @@ test.describe.serial('data editor', () => {
 			}
 			await page.getByPlaceholder('deck name').fill(deck.name);
 			await page.getByRole('button', { name: 'Create new deck' }).click();
-			await expect(page).toHaveURL(new RegExp(`/app/games/western-cards/decks/${deck.name}/data`), {
-				timeout: 30000
-			});
+			await expect(page).toHaveURL(
+				new RegExp(`/app/games/spreadsheet-smoke/decks/${deck.name}/data`),
+				{
+					timeout: 30000
+				}
+			);
 			await expect(page.getByRole('toolbar', { name: 'Spreadsheet editor toolbar' })).toBeVisible({
 				timeout: 30000
 			});
 			await expect(page.getByRole('link', { name: deck.name, exact: true })).toBeVisible();
 			await expect
-				.poll(() => opfsEntryExists(page, `/western-cards/components/${deck.name}/front.svg`))
+				.poll(() => opfsEntryExists(page, `/spreadsheet-smoke/components/${deck.name}/front.svg`))
 				.toBe(true);
 			await expect
-				.poll(() => opfsEntryExists(page, `/western-cards/assets/premade-decks/${deck.asset}`))
+				.poll(() => opfsEntryExists(page, `/spreadsheet-smoke/assets/premade-decks/${deck.asset}`))
 				.toBe(true);
-			const data = await readOpfsText(page, `/western-cards/components/${deck.name}/data.csv`);
+			const data = await readOpfsText(page, `/spreadsheet-smoke/components/${deck.name}/data.csv`);
 			for (const value of deck.values) expect(data).toContain(value);
 			expect(data.trimEnd().split('\n')).toHaveLength(deck.rows);
 			await expect(page.locator('main svg image').first()).toBeVisible();

@@ -1,15 +1,18 @@
 import {
 	applySvgDocument,
-	isSvgDocument,
+	isStoredSvgDocument,
 	parseSvgDocument,
+	readSvgDocument,
 	serializeSvgDocument,
-	type SvgDocument
+	storeSvgDocument,
+	type SvgDocument,
+	type StoredSvgDocument
 } from '@svg-table/svgeditor';
 import type { MemberMaterializer } from './materializer';
 import { isTextFileDocument, type TextFileDocument } from './model';
 import { textFileMaterializer } from './text-file';
 
-export const svgFileMaterializer: MemberMaterializer<SvgDocument> = {
+export const svgFileMaterializer: MemberMaterializer<StoredSvgDocument, SvgDocument> = {
 	kind: 'component-svg',
 	parse(source, context) {
 		let index = 0;
@@ -18,28 +21,30 @@ export const svgFileMaterializer: MemberMaterializer<SvgDocument> = {
 		});
 	},
 	apply: applySvgDocument,
-	serialize: serializeSvgDocument,
-	isDocument: isSvgDocument
+	serialize: (document) => serializeSvgDocument(readSvgDocument(document)),
+	isDocument: isStoredSvgDocument
 };
 
 /** Old checkpoints retain their text document; new writes use the shared SVG schema. */
-export const tableSvgMaterializer: MemberMaterializer<SvgDocument | TextFileDocument, SvgDocument> =
-	{
-		...svgFileMaterializer,
-		kind: 'table-setup',
-		isDocument: (value): value is SvgDocument | TextFileDocument =>
-			isSvgDocument(value) || isTextFileDocument(value),
-		serialize(document) {
-			return isTextFileDocument(document)
-				? textFileMaterializer('table-setup').serialize(document)
-				: svgFileMaterializer.serialize(document);
-		},
-		apply(document, incoming) {
-			if (isTextFileDocument(document)) {
-				Reflect.deleteProperty(document, 'content');
-				Object.assign(document, incoming);
-				return;
-			}
-			svgFileMaterializer.apply(document, incoming);
+export const tableSvgMaterializer: MemberMaterializer<
+	StoredSvgDocument | TextFileDocument,
+	SvgDocument
+> = {
+	...svgFileMaterializer,
+	kind: 'table-setup',
+	isDocument: (value): value is StoredSvgDocument | TextFileDocument =>
+		isStoredSvgDocument(value) || isTextFileDocument(value),
+	serialize(document) {
+		return isTextFileDocument(document)
+			? textFileMaterializer('table-setup').serialize(document)
+			: svgFileMaterializer.serialize(document);
+	},
+	apply(document, incoming) {
+		if (isTextFileDocument(document)) {
+			Reflect.deleteProperty(document, 'content');
+			Object.assign(document, storeSvgDocument(incoming));
+			return;
 		}
-	};
+		svgFileMaterializer.apply(document, incoming);
+	}
+};

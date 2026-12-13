@@ -797,7 +797,7 @@
 
 	function handleEditorChange(event: CustomEvent<ChangeEvent>) {
 		revision += 1;
-		if (event.detail.source === 'user') saveTable();
+		if (event.detail.source === 'user') saveTable(event.detail.attributes);
 	}
 
 	function handleEditorSelection(event: CustomEvent<SelectionChangeEvent>) {
@@ -812,13 +812,18 @@
 		editorPanel = 'component';
 	}
 
-	function saveTable() {
+	function saveTable(attributes?: ChangeEvent['attributes']) {
 		revision += 1;
 		if (isLoading || project.session.readOnly) return;
 		saveError = '';
 		const result = trySync({
 			try: () =>
-				assert(collaboration.commit(tableSvgForSave()), 'Table SVG document is unavailable'),
+				assert(
+					attributes
+						? collaboration.commitAttributes(attributes)
+						: collaboration.commit(tableSvgForSave()),
+					'Table SVG document is unavailable'
+				),
 			catch: (cause) => Err(cause)
 		});
 		if (result.error) {
@@ -858,6 +863,8 @@
 			</div>
 		{:else}
 			<ReferenceEditor
+				incremental={true}
+				projectionRevision={collaboration.revision}
 				value={editorSvg}
 				bind:api={editorApi}
 				controller={editorController}

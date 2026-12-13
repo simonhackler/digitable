@@ -3,9 +3,12 @@ declare const positionIdBrand: unique symbol;
 /** A dense, totally ordered identifier. Its components are exact rational numbers. */
 export type PositionId = string & { readonly [positionIdBrand]: true };
 
-type Fraction = { numerator: bigint; denominator: bigint };
+type Fraction = Readonly<{ numerator: bigint; denominator: bigint }>;
 
 const PREFIX = 'p1:';
+const POSITION_CACHE_LIMIT = 2048;
+const POSITION_CACHE_MAX_LENGTH = 2048;
+const parsedPositions = new Map<string, readonly Fraction[]>();
 
 const greatestCommonDivisor = (left: bigint, right: bigint): bigint => {
 	let a = left < 0n ? -left : left;
@@ -33,11 +36,13 @@ const compareFraction = (left: Fraction, right: Fraction): number => {
 	return difference < 0n ? -1 : difference > 0n ? 1 : 0;
 };
 
-const parsePosition = (value: string): Fraction[] => {
+const parsePosition = (value: string): readonly Fraction[] => {
+	const cached = parsedPositions.get(value);
+	if (cached) return cached;
 	if (!value.startsWith(PREFIX)) throw new TypeError(`Invalid PositionId: ${value}`);
 	const encoded = value.slice(PREFIX.length);
 	if (!encoded) throw new TypeError(`Invalid PositionId: ${value}`);
-	return encoded.split(',').map((component) => {
+	const components = encoded.split(',').map((component) => {
 		const separator = component.indexOf('/');
 		if (separator < 1 || separator === component.length - 1)
 			throw new TypeError(`Invalid PositionId: ${value}`);
@@ -50,9 +55,17 @@ const parsePosition = (value: string): Fraction[] => {
 			throw new TypeError(`PositionId is not canonical: ${value}`);
 		return parsed;
 	});
+	// Retain only validated, immutable entries; unusually large positions bypass the cache.
+	if (value.length <= POSITION_CACHE_MAX_LENGTH) {
+		if (parsedPositions.size >= POSITION_CACHE_LIMIT)
+			parsedPositions.delete(parsedPositions.keys().next().value!);
+		for (const component of components) Object.freeze(component);
+		parsedPositions.set(value, Object.freeze(components));
+	}
+	return components;
 };
 
-const encodePosition = (components: Fraction[]): PositionId =>
+const encodePosition = (components: readonly Fraction[]): PositionId =>
 	`${PREFIX}${components
 		.map((component) => `${component.numerator}/${component.denominator}`)
 		.join(',')}` as PositionId;
@@ -120,8 +133,8 @@ export const positionBetween = (
 	else if (left && !right)
 		components = [fraction(left[0].numerator + left[0].denominator, left[0].denominator)];
 	else {
-		const lower = left as Fraction[];
-		const upper = right as Fraction[];
+		const lower = left as readonly Fraction[];
+		const upper = right as readonly Fraction[];
 		let index = 0;
 		while (
 			index < lower.length &&

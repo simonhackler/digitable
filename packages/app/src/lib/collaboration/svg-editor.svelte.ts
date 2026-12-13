@@ -1,7 +1,12 @@
 import { page } from '$app/state';
 import { hasHeads } from '@automerge/automerge';
 import { decodeHeads, type UrlHeads } from '@automerge/automerge-repo';
-import type { RemoteSvgInteraction, SvgClaim, SvgInteractionEvent } from '@svg-table/svgeditor';
+import type {
+	RemoteSvgInteraction,
+	SvgClaim,
+	SvgInteractionEvent,
+	SvgAttributeChange
+} from '@svg-table/svgeditor';
 import { projectPresencePage } from './presence-page';
 import { presenceColor } from './project-presence';
 import type { ProjectSession } from './project-session';
@@ -13,7 +18,7 @@ import type { RequiredMember } from './required-documents.svelte';
 
 type SvgBinding = Pick<
 	RequiredMember<'component-svg', true>,
-	'svg' | 'svgHandle' | 'heads' | 'changeSvg'
+	'svg' | 'svgRevision' | 'svgHandle' | 'heads' | 'changeSvg' | 'changeSvgAttributes'
 >;
 
 /** Shared document commits and ephemeral interaction handoff for SVG editors. */
@@ -24,12 +29,15 @@ export function createSvgEditorCollaboration(
 	let remoteInteractions = $state.raw<RemoteSvgInteraction[]>([]);
 	let blockedClaims = $state.raw<SvgClaim[]>([]);
 	let channel = $state.raw<ProjectSvgInteractionChannel | null>(null);
-	let frozen = $state.raw<{ binding: SvgBinding; svg: string } | null>(null);
+	let frozen = $state.raw<{ binding: SvgBinding; svg: string; revision: number } | null>(null);
 	let activeId: string | null = null;
 	let lease: ProjectSvgInteractionLease | null = null;
 	let baseHeads: UrlHeads | null = null;
 	let commitHeads: UrlHeads | null = null;
 	const svg = $derived(frozen?.binding === binding() ? frozen.svg : binding().svg);
+	const revision = $derived(
+		frozen?.binding === binding() ? frozen.revision : binding().svgRevision
+	);
 
 	$effect(() => {
 		const handle = binding().svgHandle;
@@ -72,6 +80,9 @@ export function createSvgEditorCollaboration(
 		get svg() {
 			return svg;
 		},
+		get revision() {
+			return revision;
+		},
 		get remoteInteractions() {
 			return remoteInteractions;
 		},
@@ -84,12 +95,18 @@ export function createSvgEditorCollaboration(
 			commitHeads = current.changeSvg(source, baseHeads ?? current.heads);
 			return true;
 		},
+		commitAttributes(changes: readonly SvgAttributeChange[]) {
+			const current = binding();
+			if (!current.svgHandle) return false;
+			commitHeads = current.changeSvgAttributes(changes, baseHeads ?? current.heads);
+			return true;
+		},
 		interaction(event: CustomEvent<SvgInteractionEvent>) {
 			const interaction = event.detail;
 			const current = binding();
 			if (interaction.phase === 'start') {
 				commitHeads = null;
-				frozen = { binding: current, svg };
+				frozen = { binding: current, svg, revision };
 				activeId = interaction.interactionId;
 				baseHeads = [...current.heads] as UrlHeads;
 				lease = null;

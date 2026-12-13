@@ -1,5 +1,11 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
-import { readOpfsText, seedProjects, writeOpfsFiles, writeOpfsText } from './helpers/opfs';
+import {
+	openOpfsSeedPage,
+	readOpfsText,
+	seedProjects,
+	writeOpfsFiles,
+	writeOpfsText
+} from './helpers/opfs';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -9,12 +15,17 @@ let svgEditorBaseline: Record<string, string> | null = null;
 async function captureSvgEditorBaseline(page: Page) {
 	svgEditorBaseline = Object.fromEntries(
 		await Promise.all(
-			['western/front.svg', 'western/back.svg', 'western/data.csv', 'western_1/back.svg'].map(
-				async (file) => {
-					const path = `/western-cards/components/${file}`;
-					return [path, await readOpfsText(page, path)];
-				}
-			)
+			[
+				'western/front.svg',
+				'western/back.svg',
+				'western/data.csv',
+				'svg-editor-second-deck/front.svg',
+				'svg-editor-second-deck/back.svg',
+				'svg-editor-second-deck/data.csv'
+			].map(async (file) => {
+				const path = `/western-cards/components/${file}`;
+				return [path, await readOpfsText(page, path)];
+			})
 		)
 	);
 }
@@ -24,13 +35,26 @@ async function resetSvgEditorProject(page: Page) {
 	await writeOpfsFiles(page, svgEditorBaseline);
 }
 
+async function leaveSvgEditorProject(page: Page) {
+	await page
+		.getByRole('button', { name: /^western-cards/ })
+		.first()
+		.click();
+	await page.getByRole('menuitem', { name: /svg-editor-idle/ }).click();
+	// Opening another project awaits the current session's durable close.
+	await expect(page.getByLabel('Game Description')).toHaveValue(
+		'SVG editor fixture idle workspace'
+	);
+}
+
 async function withSvgEditorPage(run: (page: Page) => Promise<void>) {
 	if (!svgEditorContext) throw new Error('SVG editor context was not initialized');
 	const page = await svgEditorContext.newPage();
 	try {
-		await page.goto('/app/games');
+		await openOpfsSeedPage(page);
 		await resetSvgEditorProject(page);
 		await run(page);
+		await leaveSvgEditorProject(page);
 	} finally {
 		await page.close();
 	}
@@ -233,6 +257,21 @@ test.beforeAll(async ({ browser }, testInfo) => {
 	const page = await svgEditorContext.newPage();
 	try {
 		await seedProjects(page);
+		// Cross-deck navigation uses its own fixture, independent of the user's project decks.
+		await writeOpfsFiles(page, {
+			'/svg-editor-idle/game.json': JSON.stringify({
+				name: 'svg-editor-idle',
+				description: 'SVG editor fixture idle workspace',
+				minPlayers: 1,
+				maxPlayers: 4,
+				tags: []
+			}),
+			'/western-cards/components/svg-editor-second-deck/front.svg': markerSvg('second deck marker'),
+			'/western-cards/components/svg-editor-second-deck/back.svg':
+				markerSvg('second deck back marker'),
+			'/western-cards/components/svg-editor-second-deck/data.csv':
+				'id,Copies,Nickname\nsvg-editor-second-card,1,Second deck card\n'
+		});
 		await captureSvgEditorBaseline(page);
 	} finally {
 		await page.close();
@@ -260,9 +299,11 @@ test('layout editors merge live changes to different SVG nodes', async () => {
 		expect(pageErrors).toEqual([]);
 
 		await setElementFill(page, 'effect_zone', '#ff00aa');
-		await expect
-			.poll(() => readOpfsText(page, '/western-cards/components/western/front.svg'))
-			.toContain('fill="#ff00aa"');
+		await expect(async () => {
+			expect(await readOpfsText(page, '/western-cards/components/western/front.svg')).toContain(
+				'fill="#ff00aa"'
+			);
+		}).toPass({ timeout: 5000 });
 		expect(await readOpfsText(page, '/western-cards/components/western/front.svg')).toContain(
 			'data-svg-table-node-id'
 		);
@@ -271,12 +312,15 @@ test('layout editors merge live changes to different SVG nodes', async () => {
 		await setElementFill(peer, 'rect1', '#00aaff');
 		await expect.poll(() => editorSvg(page)).toContain('fill="#00aaff"');
 
-		await expect
-			.poll(() => readOpfsText(page, '/western-cards/components/western/front.svg'))
-			.toEqual(expect.stringContaining('fill="#00aaff"'));
+		await expect(async () => {
+			expect(await readOpfsText(page, '/western-cards/components/western/front.svg')).toContain(
+				'fill="#00aaff"'
+			);
+		}).toPass({ timeout: 5000 });
 		const projected = await readOpfsText(page, '/western-cards/components/western/front.svg');
 		expect(projected).toContain('fill="#ff00aa"');
 		expect(projected).toContain('fill="#00aaff"');
+		await Promise.all([leaveSvgEditorProject(page), leaveSvgEditorProject(peer)]);
 	} finally {
 		await Promise.all([page.close(), peer.close()]);
 	}
@@ -345,9 +389,11 @@ test('fill and stroke changes preview across tabs before one durable commit', as
 				await expect.poll(() => editorSvg(peer)).toContain(`${color.property}="${color.final}"`);
 				await expect(preview).toHaveCount(0);
 				await expect(peer.locator(`#inspector-${color.property}-color`)).toBeEnabled();
-				await expect
-					.poll(() => readOpfsText(page, frontPath))
-					.toContain(`${color.property}="${color.final}"`);
+				await expect(async () => {
+					expect(await readOpfsText(page, frontPath)).toContain(
+						`${color.property}="${color.final}"`
+					);
+				}).toPass({ timeout: 5000 });
 
 				await input.evaluate((input) => {
 					const picker = input as HTMLInputElement;
@@ -363,11 +409,14 @@ test('fill and stroke changes preview across tabs before one durable commit', as
 				await expect
 					.poll(() => editorSvg(peer))
 					.not.toContain(`${color.property}="${color.final}"`);
-				await expect
-					.poll(() => readOpfsText(page, frontPath))
-					.not.toContain(`${color.property}="${color.final}"`);
+				await expect(async () => {
+					expect(await readOpfsText(page, frontPath)).not.toContain(
+						`${color.property}="${color.final}"`
+					);
+				}).toPass({ timeout: 5000 });
 			});
 		}
+		await Promise.all([leaveSvgEditorProject(page), leaveSvgEditorProject(peer)]);
 	} finally {
 		await Promise.all([page.close(), peer.close()]);
 	}
@@ -464,10 +513,13 @@ test('dragging previews ephemerally before one durable move', async () => {
 		).toBe(true);
 
 		await page.mouse.up();
-		await expect.poll(() => readOpfsText(page, frontPath)).not.toBe(before);
+		await expect(async () => {
+			expect(await readOpfsText(page, frontPath)).not.toBe(before);
+		}).toPass({ timeout: 5000 });
 		await expect(peer.locator(`[data-svg-interaction-preview-node="${node.nodeId}"]`)).toHaveCount(
 			0
 		);
+		await Promise.all([leaveSvgEditorProject(page), leaveSvgEditorProject(peer)]);
 	} finally {
 		await page.mouse.up().catch(() => undefined);
 		await Promise.all([page.close(), peer.close()]);
@@ -482,16 +534,20 @@ svgEditorTest('layout editor reloads svg when navigating between decks', async (
 	);
 	await writeOpfsText(
 		page,
-		'/western-cards/components/western_1/front.svg',
+		'/western-cards/components/svg-editor-second-deck/front.svg',
 		markerSvg('second deck marker')
 	);
 
 	await page.goto('/app/games/western-cards/decks/western/editor?e2e');
 	await expect(page).toHaveURL(/\/app\/games\/western-cards\/decks\/western\/editor/);
+	await editorSvg(page);
 	await expect.poll(() => editorSvg(page)).toContain('first deck marker');
 
-	await page.goto('/app/games/western-cards/decks/western_1/editor?e2e');
-	await expect(page).toHaveURL(/\/app\/games\/western-cards\/decks\/western_1\/editor/);
+	await page.goto('/app/games/western-cards/decks/svg-editor-second-deck/editor?e2e');
+	await expect(page).toHaveURL(
+		/\/app\/games\/western-cards\/decks\/svg-editor-second-deck\/editor/
+	);
+	await editorSvg(page);
 	await expect.poll(() => editorSvg(page)).toContain('second deck marker');
 	await expect.poll(() => editorSvg(page)).not.toContain('first deck marker');
 
@@ -502,6 +558,7 @@ svgEditorTest('layout editor reloads svg when navigating between decks', async (
 	);
 	await page.goto('/app/games/western-cards/decks/western/editor?e2e');
 	await expect(page).toHaveURL(/\/app\/games\/western-cards\/decks\/western\/editor/);
+	await editorSvg(page);
 	await expect.poll(() => editorSvg(page)).toContain('first deck current marker');
 	await expect.poll(() => editorSvg(page)).not.toContain('second deck marker');
 });
@@ -569,6 +626,7 @@ svgEditorTest(
 		expect(originalFront).toContain('data-svgedit-raw-text="Sfds f"');
 		expect(originalFront).toContain('<tspan');
 
+		await page.goto('/app/games');
 		await page.getByRole('main').getByText('western-cards').click();
 		await page.getByRole('button', { name: 'Decks' }).click();
 		await page.goto('/app/games/western-cards/decks/western/editor?e2e');

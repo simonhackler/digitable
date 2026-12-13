@@ -17,6 +17,7 @@ const test = base.extend<{ observation: 'native' | 'fallback' }>({
 						args: [
 							'--disable-crashpad',
 							'--disable-features=CrashpadSupport',
+							'--disable-frame-rate-limit',
 							'--disable-blink-features=FileSystemObserver'
 						]
 					})

@@ -329,8 +329,9 @@
 	);
 
 	const handleChange = (event: CustomEvent<ChangeEvent>) => {
-		const { svg: value, source } = event.detail;
+		const { svg: value, source, attributes } = event.detail;
 		if (source === 'external') return;
+		if (attributes && collaboration.commitAttributes(attributes)) return;
 		if (!value) return;
 		const normalizedValue = normalizeEditorSvg(value, activeMeta);
 		if (collaboration.commit(normalizedValue)) return;
@@ -379,6 +380,8 @@
 		{#key editorKey}
 			<div class="min-h-0 flex-1 p-4" {@attach svgEditorPresence}>
 				<ReferenceEditor
+					incremental={true}
+					projectionRevision={collaboration.revision}
 					value={editorSvg.value}
 					{config}
 					controller={editorController}

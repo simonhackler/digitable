@@ -23,6 +23,7 @@ type SvgEditorWindow = Window & {
 
 test('map table setup remains usable after moving a card', async ({ page }) => {
 	test.setTimeout(90_000);
+	const started = performance.now();
 	await seedProjects(page, { projectNames: ['map'] });
 	await page.goto('/app/games/map/setup?e2e');
 	await expect(page.getByRole('heading', { name: 'Table' })).toBeVisible({ timeout: 30_000 });
@@ -69,6 +70,11 @@ test('map table setup remains usable after moving a card', async ({ page }) => {
 	await page.reload();
 	await expect(page.getByRole('status')).toContainText('Loaded', { timeout: 30_000 });
 	await expect(page.locator(`[id="${id}"]`)).toHaveAttribute('transform', moved!);
+	const duration = Math.round(performance.now() - started);
+	test.info().annotations.push({
+		type: 'benchmark',
+		description: `map setup load, edit, save and reopen ${duration}ms`
+	});
 });
 
 async function expectSelectedOverlayAligned(

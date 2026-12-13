@@ -249,8 +249,7 @@
 							aria-invalid={errors.description ? 'true' : undefined}
 							aria-describedby={errors.description ? 'game-description-error' : undefined}
 							class="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring w-full rounded-md border px-3 py-2 text-base focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-							disabled={readOnly}
-						></textarea>
+							disabled={readOnly}></textarea>
 						<div class="text-muted-foreground flex justify-between text-xs">
 							<span>Up to 500 characters, optional</span>
 							<span>{metadata?.description.length ?? 0}/500</span>

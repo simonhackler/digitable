@@ -1,6 +1,6 @@
 import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
 import type { DocHandle, Repo } from '@automerge/automerge-repo';
-import type { SvgDocument } from '@svg-table/svgeditor';
+import type { StoredSvgDocument } from '@svg-table/svgeditor';
 import { componentDataMaterializer } from './component-data';
 import { decodeText, encodeText, hashBytes, snapshotFile, writeFile } from './filesystem';
 import { gameMetadataMaterializer } from './game-metadata';
@@ -57,14 +57,14 @@ type TextMember = {
 type SvgMember = {
 	id: string;
 	path: string;
-	handle: DocHandle<SvgDocument>;
+	handle: DocHandle<StoredSvgDocument>;
 	materializer: typeof svgFileMaterializer;
 };
 
 type TableMember = {
 	id: string;
 	path: string;
-	handle: DocHandle<SvgDocument | TextFileDocument>;
+	handle: DocHandle<StoredSvgDocument | TextFileDocument>;
 	materializer: typeof tableSvgMaterializer;
 };
 
@@ -122,7 +122,7 @@ export function managedMember(
 		return {
 			id,
 			path: member.path,
-			handle: handle as DocHandle<SvgDocument>,
+			handle: handle as DocHandle<StoredSvgDocument>,
 			materializer: svgFileMaterializer
 		};
 	}
@@ -130,7 +130,7 @@ export function managedMember(
 		return {
 			id,
 			path: member.path,
-			handle: handle as DocHandle<SvgDocument | TextFileDocument>,
+			handle: handle as DocHandle<StoredSvgDocument | TextFileDocument>,
 			materializer: tableSvgMaterializer
 		};
 	}

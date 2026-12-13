@@ -1,4 +1,5 @@
 import type { NodeId, Paint, Stroke, Vec2 } from '../crdt/model';
+import type { SvgAttributeChange } from '../crdt/codec';
 
 export type SvgString = string;
 
@@ -350,6 +351,7 @@ export type ReadyEvent = {
 
 export type ChangeEvent = {
 	svg?: string;
+	attributes?: SvgAttributeChange[];
 	source: 'user' | 'external';
 };
 

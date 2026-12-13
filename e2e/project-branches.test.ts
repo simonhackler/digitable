@@ -1,6 +1,5 @@
 import { expect, test } from '@playwright/test';
 import {
-	migrateProjectsIfPrompted,
 	opfsEntryExists,
 	openOpfsSeedPage,
 	readOpfsBytes,
@@ -35,8 +34,6 @@ async function seedProject(
 		)
 	});
 	await saveOpfsStoragePreference(page);
-	await page.goto('/app/games');
-	await migrateProjectsIfPrompted(page);
 	await page.goto(`/app/games/${project}`);
 	await expect(page.getByText('Edit Board Game')).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Main', exact: true })).toBeEnabled();

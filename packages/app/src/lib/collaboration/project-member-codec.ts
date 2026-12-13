@@ -1,4 +1,5 @@
 import type { DocHandle } from '@automerge/automerge-repo';
+import { storeSvgDocument } from '@svg-table/svgeditor';
 import { componentDataMaterializer } from './component-data';
 import { decodeText, encodeText } from './filesystem';
 import { gameMetadataMaterializer } from './game-metadata';
@@ -28,15 +29,17 @@ export type ProjectMemberCodec = {
 };
 
 function materializerCodec<T extends object, Source>(
-	materializer: MemberMaterializer<T, Source>
+	materializer: MemberMaterializer<T, Source>,
+	store?: (source: Source) => T
 ): ProjectMemberCodec {
 	return {
 		kind: materializer.kind,
 		mutable: true,
 		isDocument: materializer.isDocument,
 		seed(bytes, context) {
+			const incoming = materializer.parse(decodeText(bytes), context);
 			return {
-				document: materializer.parse(decodeText(bytes), context) as ProjectMemberDocument
+				document: (store ? store(incoming) : incoming) as ProjectMemberDocument
 			};
 		},
 		apply(document, bytes, context) {
@@ -120,9 +123,9 @@ const assetCodec: ProjectMemberCodec = {
 export const projectMemberCodecs: Record<ProjectMemberKind, ProjectMemberCodec> = {
 	'game-metadata': materializerCodec(gameMetadataMaterializer),
 	'component-data': materializerCodec(componentDataMaterializer),
-	'component-svg': materializerCodec(svgFileMaterializer),
+	'component-svg': materializerCodec(svgFileMaterializer, storeSvgDocument),
 	rules: rulesCodec,
-	'table-setup': materializerCodec(tableSvgMaterializer),
+	'table-setup': materializerCodec(tableSvgMaterializer, storeSvgDocument),
 	'feedback-registry': materializerCodec(textFileMaterializer('feedback-registry')),
 	'feedback-markdown': materializerCodec(textFileMaterializer('feedback-markdown')),
 	asset: assetCodec

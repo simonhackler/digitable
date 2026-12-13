@@ -394,10 +394,36 @@ const isImageSource = (value: unknown): value is SvgImageSource =>
 	typeof value.value === 'string' &&
 	(value.attribute === 'href' || value.attribute === 'xlink:href');
 
+const cachedDocuments = new WeakSet<object>();
+const cachedNodes = new WeakSet<object>();
+const cachedResources = new WeakSet<object>();
+const frozenValues = new WeakSet<object>();
+
+export const isCachedSvgDocument = (value: object): boolean => cachedDocuments.has(value);
+
+/** Freeze a validated, detached snapshot so revision-keyed projections cannot become stale. */
+export function cacheSvgDocument(document: SvgDocument): SvgDocument {
+	if (cachedDocuments.has(document)) return document;
+	validateSvgDocument(document);
+	const freeze = (value: unknown): void => {
+		if (typeof value !== 'object' || value === null || frozenValues.has(value)) return;
+		frozenValues.add(value);
+		for (const child of Object.values(value)) freeze(child);
+		Object.freeze(value);
+	};
+	freeze(document);
+	for (const node of Object.values(document.nodes)) cachedNodes.add(node);
+	for (const resource of Object.values(document.resources)) cachedResources.add(resource);
+	cachedDocuments.add(document);
+	return document;
+}
+
 export const isSvgDocument = (value: unknown): value is SvgDocument => {
+	if (typeof value === 'object' && value !== null && cachedDocuments.has(value)) return true;
 	if (!isRecord(value) || value.schemaVersion !== SVG_DOCUMENT_SCHEMA_VERSION) return false;
 	if (!isNodeId(value.rootId) || !isRecord(value.nodes) || !isRecord(value.resources)) return false;
 	for (const [id, valueNode] of Object.entries(value.nodes)) {
+		if (isRecord(valueNode) && valueNode.id === id && cachedNodes.has(valueNode)) continue;
 		if (
 			!isRecord(valueNode) ||
 			valueNode.id !== id ||
@@ -445,6 +471,8 @@ export const isSvgDocument = (value: unknown): value is SvgDocument => {
 	const root = value.nodes[value.rootId] as Record<string, unknown> | undefined;
 	if (!root || root.kind !== 'svg') return false;
 	for (const [id, valueResource] of Object.entries(value.resources)) {
+		if (isRecord(valueResource) && valueResource.id === id && cachedResources.has(valueResource))
+			continue;
 		if (
 			!isRecord(valueResource) ||
 			valueResource.id !== id ||

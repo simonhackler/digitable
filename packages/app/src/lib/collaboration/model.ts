@@ -1,5 +1,5 @@
 import { isValidAutomergeUrl, type AutomergeUrl, type UrlHeads } from '@automerge/automerge-repo';
-import type { SvgDocument } from '@svg-table/svgeditor';
+import type { StoredSvgDocument } from '@svg-table/svgeditor';
 import type { GameMetadata } from './document-schemas';
 
 export const GAME_METADATA_MEMBER_ID = '$metadata';
@@ -137,16 +137,16 @@ export type ProjectMemberDocument =
 	| GameMetadataDocument
 	| ComponentDataDocument
 	| TextFileDocument
-	| SvgDocument
+	| StoredSvgDocument
 	| MarkdownFileDocument
 	| BinaryFileDocument;
 
 export type ProjectMemberDocumentByKind = {
 	'game-metadata': GameMetadataDocument;
 	'component-data': ComponentDataDocument;
-	'component-svg': SvgDocument;
+	'component-svg': StoredSvgDocument;
 	rules: MarkdownFileDocument;
-	'table-setup': SvgDocument | TextFileDocument;
+	'table-setup': StoredSvgDocument | TextFileDocument;
 	'feedback-registry': TextFileDocument;
 	'feedback-markdown': TextFileDocument;
 	asset: BinaryFileDocument;
