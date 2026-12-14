@@ -4,14 +4,17 @@
 	import { requireParam } from '$lib/utils/assert';
 	import type { EditorState } from 'prosemirror-state';
 	import type { EditorView } from 'prosemirror-view';
-	import { getActiveProjectContext, getActiveProjectState } from '../../context.js';
+	import {
+		getActiveProjectContext,
+		getActiveProjectState,
+		getRouteDocuments
+	} from '../../context.js';
 	import GameTopBar from '../../game-top-bar.svelte';
 
 	const project = getActiveProjectContext();
 	const projectState = getActiveProjectState();
 	const gameName = requireParam('gameName');
-	let { data }: import('./$types').PageProps = $props();
-	const documents = $derived(await project.session.require(data.projectNeeds));
+	const documents = getRouteDocuments<import('./$types').PageData['projectNeeds']>();
 	const handle = $derived(documents.rules.handle);
 
 	let view = $state<EditorView>();

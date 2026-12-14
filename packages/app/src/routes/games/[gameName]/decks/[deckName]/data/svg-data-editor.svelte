@@ -6,10 +6,10 @@
 	import Papa from 'papaparse';
 	import jspreadsheet, { type JspreadsheetInstanceElement } from 'jspreadsheet-ce';
 	import type { Attachment } from 'svelte/attachments';
-	import { ScrollState } from 'runed';
 	import { getActiveProjectContext } from '../../../../context';
 	import {
 		generateSvg,
+		queuePreviews,
 		updateSvg,
 		createHighlightRect,
 		appendHighlightToSvg
@@ -42,16 +42,9 @@
 		template: SVGSVGElement;
 		columnPrefix: string;
 	};
-	type SvgCard = { sides: SVGSVGElement[] };
+	type SvgCard = { sides: SVGSVGElement[]; images: Map<string, string> };
 
-	let scrollEl = $state<HTMLElement | null>(null);
-	// $inspect(scrollEl);
-	// TODO scroll state error. Ignore for now
-	// When I comment out the next 3 line the inspect triggers correctly, when I leave them it does not. I just keep it for now
-	// Seems to work now=
-	const scroll = new ScrollState({
-		element: () => scrollEl
-	});
+	let scrollEl: HTMLElement;
 
 	const projectName = $derived(requireParam('gameName'));
 	const cardName = $derived(requireParam('deckName'));
@@ -63,15 +56,9 @@
 	]);
 
 	const loadedSvgsAndData = $derived(
-		await loadSvgsAndDataForSidesFromDocument(
-			projectName,
-			cardName,
-			project.session,
-			sides,
-			dataMember.document ?? undefined,
-			false,
-			{ missingDataCsv: 'generate' }
-		)
+		loadSvgsAndDataForSidesFromDocument(cardName, sides, dataMember.document ?? undefined, {
+			missingDataCsv: 'generate'
+		})
 	);
 	const loadedData = $derived.by(() => {
 		if (loadedSvgsAndData.error) throw new Error(loadedSvgsAndData.error.message);
@@ -122,9 +109,49 @@
 
 	function generateCard(row: string[]): SvgCard {
 		return {
+			images: new Map(
+				spreadsheetData.cols.flatMap((column, i) =>
+					column.type === ImageEditor ? [[spreadsheetHeaders[i], row[i] ?? ''] as const] : []
+				)
+			),
 			sides: sides.map((side) =>
 				generateSvg(side.template, spreadsheetHeaders, row, imagePaths, sideOptions(side))
 			)
+		};
+	}
+
+	// Preview resources never gate mounting the worksheet. Keep the SVG nodes
+	// stable and discard late results from an earlier edit or asset replacement.
+	function mountPreviews(element: HTMLElement) {
+		scrollEl = element;
+		const previews = cards;
+		const paths = imagePaths;
+		const name = projectName;
+		const side = activeSideIndex;
+		let generation = 0;
+		let cancel: (() => void) | undefined;
+		const unsubscribe = project.session.subscribeInventory(() => {
+			cancel?.();
+			const current = ++generation;
+			cancel = queuePreviews(
+				element,
+				previews,
+				(card) => card.sides[side],
+				(card) => {
+					for (const [column, value] of card.images) {
+						void resolveSessionImageReference(project.session, name, value).then((url) => {
+							if (generation !== current || card.images.get(column) !== value) return;
+							paths.set(value, url);
+							updateCardSvgColumn(card, column, value);
+						});
+					}
+				}
+			);
+		});
+		return () => {
+			generation++;
+			cancel?.();
+			unsubscribe();
 		};
 	}
 
@@ -289,7 +316,7 @@
 				} else if (borderTopIndex > 1) {
 					scrollTo = width * (borderTopIndex - 1) + width / 2;
 				}
-				scroll.scrollTo(scrollTo, 0);
+				scrollEl.scrollTo(scrollTo, 0);
 				clearSelectionRects();
 				const headers = spreadsheet[0].getHeaders(true) as string[];
 				for (let x = borderLeftIndex; x <= borderRightIndex; x++) {
@@ -314,7 +341,10 @@
 						const svgCol = svgData.get(col);
 						if (svgCol) {
 							deletedSvgColumns.push(svgCol.title);
-							for (const card of cards) updateCardSvgColumn(card, col, svgCol.data[0]);
+							for (const card of cards) {
+								card.images.delete(col);
+								updateCardSvgColumn(card, col, svgCol.data[0]);
+							}
 						}
 					}
 				}
@@ -384,17 +414,21 @@
 		};
 	}
 
-	async function addImageAndUpdateSvg(x: number, y: number, value: string) {
+	function addImageAndUpdateSvg(x: number, y: number, value: string) {
 		const headers = spreadsheet[0].getHeaders(true) as string[];
-		const columns = spreadsheet[0].getConfig()?.columns ?? [];
-		if (columns[x]?.type === ImageEditor && !imagePaths.has(value)) {
-			imagePaths.set(
-				value,
-				await resolveSessionImageReference(project.session, projectName, value)
-			);
+		if (isImageColumn(x)) {
+			const card = cards[y];
+			const column = headers[x];
+			const paths = imagePaths;
+			card.images.set(column, value);
+			void resolveSessionImageReference(project.session, projectName, value).then((url) => {
+				if (card.images.get(column) !== value || imagePaths !== paths) return;
+				paths.set(value, url);
+				updateCardSvgColumn(card, column, value);
+			});
+			return;
 		}
 		updateCardSvgColumn(cards[y], headers[x], value);
-		cards = [...cards]; //TODO FORCE update for imageSelectionModal, very hacky.
 	}
 
 	function isImageColumn(x: number) {
@@ -519,7 +553,7 @@
 	<div class="flex flex-col gap-4 p-4">
 		<div class="min-w-0">
 			<div
-				bind:this={scrollEl}
+				{@attach mountPreviews}
 				class="flex w-full max-w-full flex-nowrap gap-2 overflow-x-auto overflow-y-hidden scroll-smooth rounded-md border whitespace-nowrap"
 				data-card-previews
 				{@attach cardPreviewPresence}

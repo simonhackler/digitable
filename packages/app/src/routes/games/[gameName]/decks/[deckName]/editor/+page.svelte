@@ -12,7 +12,7 @@
 	import * as Dialog from '$lib/components/ui/dialog/index.js';
 	import { FlipHorizontal2, Table2, Upload } from '@lucide/svelte';
 	import placeholderFrontSvg from '../../../../../../../static/placeholder.svg?raw';
-	import { getActiveProjectContext } from '../../../../context';
+	import { getActiveProjectContext, getRouteDocuments } from '../../../../context';
 	import { ASSETS_DIR } from '$lib/workspace/project-layout';
 	import { requireParam } from '$lib/utils/assert';
 	import { createEmptySvg } from '$lib/utils/svg-helpers.js';
@@ -47,13 +47,12 @@
 	const SVG_MIME_TYPE = 'image/svg+xml';
 
 	const project = getActiveProjectContext();
-	let { data }: import('./$types').PageProps = $props();
 	const game = $derived(requireParam('gameName'));
 	const deck = $derived(requireParam('deckName'));
 	const dataPath = $derived(`/games/${game}/decks/${deck}/data`);
 	const maxSvgUploadSize = 12 * 1024 * 1024;
 	const deckSideIndex = getDeckSideIndexContext();
-	const documents = $derived(await project.session.require(data.componentNeeds));
+	const documents = getRouteDocuments<import('./$types').PageData['componentNeeds']>();
 
 	const roundTo = (value: number, precision = 2) => {
 		const factor = 10 ** precision;
@@ -250,15 +249,6 @@
 		return new XMLSerializer().serializeToString(doc);
 	}
 
-	$effect(() => {
-		const objectUrls = editorSvg.objectUrls;
-		return () => {
-			for (const objectUrl of objectUrls) {
-				URL.revokeObjectURL(objectUrl);
-			}
-		};
-	});
-
 	const writePlaceholderSvg = async () => {
 		const placeholderWrite = await project.session.put({
 			path: `${ASSETS_DIR}/placeholder.svg`,
@@ -379,7 +369,7 @@
 				<ReferenceEditor
 					incremental={true}
 					projectionRevision={collaboration.revision}
-					value={editorSvg.value}
+					value={editorSvg}
 					{config}
 					controller={editorController}
 					showActionToolbar={false}

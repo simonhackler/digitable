@@ -12,14 +12,13 @@
 	import { exportProjectSnapshotForPlaytest } from '$lib/playtests/project-transfer';
 	import { requireParam } from '$lib/utils/assert';
 	import { Clipboard, ExternalLink } from '@lucide/svelte';
-	import { onMount, untrack } from 'svelte';
+	import { onMount } from 'svelte';
 	import { Err, tryAsync } from 'wellcrafted/result';
-	import { getActiveProjectContext } from '../../context';
+	import { getActiveProjectContext, getRouteDocuments } from '../../context';
 	import CreateRoomModal from '../../../playtests/[playtestId]/create-room-modal.svelte';
 
 	const project = getActiveProjectContext();
-	let { data }: import('./$types').PageProps = $props();
-	const documents = await project.session.require(untrack(() => data.projectNeeds));
+	const documents = getRouteDocuments<import('./$types').PageData['projectNeeds']>();
 	const projectName = $derived(requireParam('gameName'));
 	const dateFormatter = new Intl.DateTimeFormat(undefined, {
 		dateStyle: 'medium',

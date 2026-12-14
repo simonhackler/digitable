@@ -24,7 +24,12 @@ export type ProjectMemberCodec = {
 	mutable: boolean;
 	isDocument(value: unknown): boolean;
 	seed(bytes: Uint8Array, context: MaterializerContext): ProjectMemberSeed;
-	apply(document: ProjectMemberDocument, bytes: Uint8Array, context: MaterializerContext): void;
+	apply(
+		document: ProjectMemberDocument,
+		bytes: Uint8Array,
+		context: MaterializerContext,
+		previous?: ProjectMemberDocument
+	): void;
 	serialize(document: ProjectMemberDocument): Uint8Array;
 };
 
@@ -42,11 +47,15 @@ function materializerCodec<T extends object, Source>(
 				document: (store ? store(incoming) : incoming) as ProjectMemberDocument
 			};
 		},
-		apply(document, bytes, context) {
+		apply(document, bytes, context, previous) {
 			if (!materializer.isDocument(document)) {
 				throw new Error(`Automerge ${materializer.kind} document has an unsupported format.`);
 			}
-			materializer.apply(document, materializer.parse(decodeText(bytes), context));
+			materializer.apply(
+				document,
+				materializer.parse(decodeText(bytes), context),
+				materializer.isDocument(previous) ? previous : undefined
+			);
 		},
 		serialize(document) {
 			if (!materializer.isDocument(document)) {

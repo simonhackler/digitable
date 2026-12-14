@@ -2,7 +2,7 @@ import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { decodeHeads, type Repo } from '@automerge/automerge-repo';
 import { hasHeads } from '@automerge/automerge';
 import { hashBytes, removeFile, snapshotFile, writeFile, type FileSnapshot } from './filesystem';
-import { resolveProjectGraph, type ProjectGraph } from './project-graph';
+import { resolveProjectGraph, sameHeads, type ProjectGraph } from './project-graph';
 import {
 	materializedStatesEqual,
 	writeProjectConfig,
@@ -35,9 +35,14 @@ export async function reconcileProjectProjection(
 ): Promise<{ graph: ProjectGraph; config: ProjectConfig; reconcileMemberIds: string[] }> {
 	// Older configs did not store deck identity. Recover it from their recorded root
 	// version before advancing rootHeads, including for lazily loaded replacements.
+	const needsBaseline = Object.values(config.projections).some(
+		(entry) => !entry.componentId && classifyProjectFile(entry.path)?.componentName
+	);
 	const baseline =
+		needsBaseline &&
 		config.rootUrl === graph.projectHandle.url &&
-		hasHeads(graph.projectHandle.doc()!, decodeHeads(config.rootHeads))
+		(sameHeads(graph.projectHandle.heads(), config.rootHeads) ||
+			hasHeads(graph.projectHandle.doc()!, decodeHeads(config.rootHeads)))
 			? graph.projectHandle.view(config.rootHeads).doc()
 			: undefined;
 	const previous = Object.fromEntries(
@@ -50,7 +55,8 @@ export async function reconcileProjectProjection(
 		Object.entries(previous).map(([id, projection]) => [projection.path, { id, projection }])
 	);
 	while (true) {
-		graph = await resolveProjectGraph(repo, graph.projectHandle, graph.memberHandles);
+		if (graph.project !== graph.projectHandle.doc())
+			graph = await resolveProjectGraph(repo, graph.projectHandle, graph.memberHandles);
 		const root = graph.projectHandle;
 		const document = graph.project;
 		const heads = root.heads();
@@ -105,13 +111,19 @@ export async function reconcileProjectProjection(
 					const handle = await repo.find<ProjectMemberDocument>(moved.url);
 					if (root.doc() !== document) break;
 					graph.memberHandles.set(retired.id, handle);
+					const previousDocument = handle.view(projection.heads).fullDoc();
 					const imported = handle.changeAt(
 						projection.heads,
 						(value) =>
-							projectMemberCodec(moved.kind).apply(value, actual.bytes, {
-								hash: actual.hash,
-								allowMissingIds: true
-							}),
+							projectMemberCodec(moved.kind).apply(
+								value,
+								actual.bytes,
+								{
+									hash: actual.hash,
+									allowMissingIds: true
+								},
+								previousDocument
+							),
 						{ message: `Import external ${path} before rename` }
 					);
 					await repo.flush([handle.documentId]);

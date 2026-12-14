@@ -16,11 +16,6 @@
 		resolveSessionImageReference
 	} from './data-loader';
 
-	type ImageChoice = {
-		path: string;
-		previewUrl: string;
-	};
-
 	type Props = {
 		open?: boolean;
 		disabled?: boolean;
@@ -52,64 +47,18 @@
 	}: Props = $props();
 
 	let loading = $state(false);
-	let selectedPath = $state('');
-	let choices: ImageChoice[] = $state([]);
 	let errorMessage = $state('');
-	let wasOpen = false;
 
 	const gameName = $derived(requireParam('gameName'));
 	const project = getActiveProjectContext();
 
-	function revokeChoiceUrls(nextChoices: ImageChoice[]) {
-		for (const choice of nextChoices) {
-			if (choice.previewUrl.startsWith('blob:')) {
-				URL.revokeObjectURL(choice.previewUrl);
-			}
-		}
-	}
-
-	async function refreshImages() {
-		loading = true;
-		errorMessage = '';
-		try {
-			const paths = await listSessionImageFiles(project.session);
-			const nextChoices = await Promise.all(
-				paths.map(async (path) => ({
-					path,
-					previewUrl: await resolveSessionImageReference(project.session, gameName, path)
-				}))
-			);
-			revokeChoiceUrls(choices);
-			choices = nextChoices;
-			if (!selectedPath || !nextChoices.some((choice) => choice.path === selectedPath)) {
-				selectedPath = nextChoices[0]?.path ?? '';
-			}
-		} catch (error) {
-			errorMessage = error instanceof Error ? error.message : String(error);
-		} finally {
-			loading = false;
-		}
-	}
-
-	function clearChoices() {
-		revokeChoiceUrls(choices);
-		choices = [];
-	}
+	const choices = $derived(open ? listSessionImageFiles(project.session) : []);
+	let selectedPath = $derived(choices[0] ?? '');
 
 	function setOpen(nextOpen: boolean) {
 		if (open === nextOpen) return;
 		open = nextOpen;
 	}
-
-	$effect(() => {
-		if (open === wasOpen) return;
-		wasOpen = open;
-		if (open) {
-			void refreshImages();
-		} else {
-			clearChoices();
-		}
-	});
 
 	async function selectImage(imagePath: string) {
 		if (!imagePath) return;
@@ -159,7 +108,7 @@
 		loading = true;
 		try {
 			const existingNames = new Set(
-				(await listSessionImageFiles(project.session))
+				listSessionImageFiles(project.session)
 					.filter((path) => path.startsWith('uploads/'))
 					.map((path) => path.slice('uploads/'.length))
 			);
@@ -171,7 +120,6 @@
 			if (written.error) throw new Error(written.error.message);
 
 			const imagePath = `uploads/${fileName}`;
-			await refreshImages();
 			await selectImage(imagePath);
 		} catch (error) {
 			errorMessage = error instanceof Error ? error.message : String(error);
@@ -236,21 +184,23 @@
 				</div>
 			{:else}
 				<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-					{#each choices as choice (choice.path)}
+					{#each choices as path (path)}
 						<button
 							type="button"
 							class="border-input bg-background hover:bg-accent focus-visible:ring-ring grid gap-2 rounded-md border p-2 text-left text-sm outline-none focus-visible:ring-2"
-							class:ring-2={selectedPath === choice.path}
-							class:ring-ring={selectedPath === choice.path}
-							onclick={() => (selectedPath = choice.path)}
-							ondblclick={() => selectImage(choice.path)}
+							class:ring-2={selectedPath === path}
+							class:ring-ring={selectedPath === path}
+							onclick={() => (selectedPath = path)}
+							ondblclick={() => selectImage(path)}
 						>
 							<div
 								class="bg-muted flex aspect-square items-center justify-center overflow-hidden rounded"
 							>
-								<img src={choice.previewUrl} alt="" class="h-full w-full object-contain" />
+								{#await resolveSessionImageReference(project.session, gameName, path) then src}
+									<img {src} alt="" class="h-full w-full object-contain" />
+								{/await}
 							</div>
-							<div class="truncate" title={choice.path}>{choice.path}</div>
+							<div class="truncate" title={path}>{path}</div>
 						</button>
 					{/each}
 				</div>

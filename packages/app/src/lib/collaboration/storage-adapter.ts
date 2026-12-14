@@ -4,7 +4,9 @@ import { readFile, removeFile, writeFile } from './filesystem';
 import { withProjectLock } from './project-lock';
 
 export class FsDirStorageAdapter implements StorageAdapterInterface {
-	private mutationTail: Promise<void> = Promise.resolve();
+	// Prefix operations always include the document ID. Keep every operation
+	// for a document ordered across tabs without serializing unrelated documents.
+	private readonly lanes = Array.from({ length: 6 }, () => Promise.resolve());
 
 	constructor(
 		private readonly root: FsDir,
@@ -12,9 +14,7 @@ export class FsDirStorageAdapter implements StorageAdapterInterface {
 	) {}
 
 	async load(key: StorageKey): Promise<Uint8Array | undefined> {
-		validateKey(key);
-		await this.mutationTail;
-		return withProjectLock(`storage:${this.lockId}`, async () => {
+		return this.enqueue(key, async () => {
 			const file = await readFile(this.root, joinFsPath(...valuePath(key)));
 			return file ? new Uint8Array(await file.arrayBuffer()) : undefined;
 		});
@@ -30,9 +30,7 @@ export class FsDirStorageAdapter implements StorageAdapterInterface {
 	}
 
 	async loadRange(keyPrefix: StorageKey): Promise<Chunk[]> {
-		validateKey(keyPrefix);
-		await this.mutationTail;
-		return withProjectLock(`storage:${this.lockId}`, async () => {
+		return this.enqueue(keyPrefix, async () => {
 			const prefix = physicalPrefix(keyPrefix);
 			const directory = await this.root.openDir(joinFsPath(...prefix));
 			if (directory.error?.name === 'NotFoundError') return [];
@@ -55,15 +53,19 @@ export class FsDirStorageAdapter implements StorageAdapterInterface {
 	}
 
 	async close(): Promise<void> {
-		await this.mutationTail;
+		await Promise.all(this.lanes);
 	}
 
-	private enqueue(key: StorageKey, operation: () => Promise<void>): Promise<void> {
+	private enqueue<T>(key: StorageKey, operation: () => Promise<T>): Promise<T> {
 		validateKey(key);
-		const current = this.mutationTail
-			.catch(() => undefined)
-			.then(() => withProjectLock(`storage:${this.lockId}`, operation));
-		this.mutationTail = current.catch(() => undefined);
+		const lane = key[0].charCodeAt(0) % this.lanes.length;
+		const current = this.lanes[lane].then(() =>
+			withProjectLock(`storage:${this.lockId}:${key[0]}`, operation)
+		);
+		this.lanes[lane] = current.then(
+			() => undefined,
+			() => undefined
+		);
 		return current;
 	}
 }

@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -13,6 +12,7 @@
 	import { createGameSchema, type CreateGameForm } from '../schemas.js';
 	import {
 		getActiveProjectContext,
+		getRouteDocuments,
 		getActiveProjectState,
 		getFileSystemContext
 	} from '../context.js';
@@ -21,9 +21,7 @@
 	const fileSystem = getFileSystemContext();
 	const projectState = getActiveProjectState();
 	const project = getActiveProjectContext();
-	let { data }: import('./$types').PageProps = $props();
-	// The project boundary remounts this page when its route or checkpoint changes.
-	const documents = await project.session.require(untrack(() => data.projectNeeds));
+	const documents = getRouteDocuments<import('./$types').PageData['projectNeeds']>();
 	const document = documents.metadata;
 	const readOnly = project.session.readOnly;
 	const initial = document.document;

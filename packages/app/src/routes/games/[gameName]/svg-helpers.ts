@@ -240,6 +240,45 @@ export function generateSvg(
 	return svg;
 }
 
+/** Prioritize visible SVGs, then fill the rest without delaying the first paint. */
+export function queuePreviews<T>(
+	root: Element,
+	items: T[],
+	svg: (item: T) => Element,
+	render: (item: T) => void
+) {
+	const pending = new Map(items.map((item) => [svg(item), item]));
+	const observer = new IntersectionObserver(
+		(entries) => {
+			for (const entry of entries) {
+				if (entry.isIntersecting) visit(entry.target);
+			}
+		},
+		{ root }
+	);
+	function visit(element: Element) {
+		const item = pending.get(element);
+		if (!pending.delete(element)) return;
+		observer.unobserve(element);
+		render(item!);
+	}
+	function next() {
+		let count = 0;
+		for (const element of pending.keys()) {
+			visit(element);
+			if (++count === 12) break;
+		}
+		if (pending.size) frame = requestAnimationFrame(next);
+	}
+	for (const element of pending.keys()) observer.observe(element);
+	let frame = requestAnimationFrame(next);
+	return () => {
+		cancelAnimationFrame(frame);
+		observer.disconnect();
+		pending.clear();
+	};
+}
+
 export function initialSetupForSvgItem(
 	svg: SVGSVGElement,
 	elementId: string,

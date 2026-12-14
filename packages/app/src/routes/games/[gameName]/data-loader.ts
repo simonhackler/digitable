@@ -1,5 +1,4 @@
 import { joinFsPath, type FsDir } from '$lib/components/file-browser/adapters/adapter';
-import { collection, member, optional } from '$lib/collaboration/dependencies';
 import { ASSETS_DIR, COMPONENTS_DIR } from '$lib/workspace/project-layout';
 import type { Column } from 'jspreadsheet-ce';
 import { defineErrors, extractErrorMessage, type InferErrors } from 'wellcrafted/error';
@@ -155,11 +154,9 @@ export async function resolveSessionImageReference(
 	const filePath = getProjectFilePath(projectName, img);
 	if (!filePath) return TRANSPARENT_IMAGE;
 	const path = filePath.replace(new RegExp(`^/${projectName}/`), '') as `assets/${string}`;
-	const { image } = await session.require({ image: optional(member(path)) });
-	const document = image.document;
-	if (!isBinaryFileDocument(document)) return TRANSPARENT_IMAGE;
-	const blob = new Blob([Uint8Array.from(document.content)], { type: imageMimeType(path) });
-	return useDataUrls ? await blobToDataUrl(blob) : URL.createObjectURL(blob);
+	const image = await session.assets.get(path, imageMimeType(path)).catch(() => undefined);
+	if (!image) return TRANSPARENT_IMAGE;
+	return useDataUrls ? await blobToDataUrl(image.blob) : image.url;
 }
 
 export async function resolveSnapshotImageReference(
@@ -180,10 +177,10 @@ export async function resolveSnapshotImageReference(
 	return useDataUrls ? await blobToDataUrl(blob) : URL.createObjectURL(blob);
 }
 
-export async function listSessionImageFiles(session: ProjectSession) {
-	const { images } = await session.require({ images: collection('asset', 'assets') });
-	return images
-		.map((member) => member.path.slice(`${ASSETS_DIR}/`.length))
+export function listSessionImageFiles(session: ProjectSession) {
+	return session.assets
+		.paths()
+		.map((path) => path.slice(`${ASSETS_DIR}/`.length))
 		.filter(isImageFileName)
 		.sort((a, b) => a.localeCompare(b));
 }
@@ -372,36 +369,6 @@ export async function loadImagePaths(
 	return imagePaths;
 }
 
-export async function loadSessionImagePaths(
-	spreadsheetData: { cols: Column[]; data: string[][] },
-	session: ProjectSession,
-	projectName: string,
-	useDataUrls = false
-) {
-	const imageColumnIndexes = spreadsheetData.cols.flatMap((col, index) =>
-		col.type === ImageEditor ? [index] : []
-	);
-	const imageStrings = Array.from(
-		new Set(
-			spreadsheetData.data.flatMap((row) =>
-				imageColumnIndexes
-					.map((index) => row[index])
-					.filter((value) => value && value.trim() !== '')
-			)
-		)
-	);
-	const imagePaths = new Map<string, string>();
-	await Promise.all(
-		imageStrings.map(async (img) => {
-			imagePaths.set(
-				img,
-				img ? await resolveSessionImageReference(session, projectName, img, useDataUrls) : ''
-			);
-		})
-	);
-	return imagePaths;
-}
-
 export async function loadSnapshotImagePaths(
 	spreadsheetData: { cols: Column[]; data: string[][] },
 	snapshot: ProjectSnapshot,
@@ -483,25 +450,16 @@ export async function loadSvgsAndDataForSides(
 	});
 }
 
-export async function loadSvgsAndDataForSidesFromDocument(
-	projectName: string,
+export function loadSvgsAndDataForSidesFromDocument(
 	cardName: string,
-	session: ProjectSession,
 	sides: SvgDataSide[],
 	document: ComponentDataDocument | undefined,
-	useDataUrls = true,
 	options: LoadSpreadsheetDataOptions = {}
-): Promise<DataLoaderResult<LoadedSvgsAndData>> {
+): DataLoaderResult<LoadedSvgsAndData> {
 	const svgData = getSvgDataMapForSides(sides);
 	const spreadsheetData = loadSpreadsheetDataFromDocument(svgData, cardName, document, options);
 	if (spreadsheetData.error) return Err(spreadsheetData.error);
-	const imagePaths = await loadSessionImagePaths(
-		spreadsheetData.data,
-		session,
-		projectName,
-		useDataUrls
-	);
-	return Ok({ svgData, spreadsheetData: spreadsheetData.data, imagePaths });
+	return Ok({ svgData, spreadsheetData: spreadsheetData.data, imagePaths: new Map() });
 }
 
 export async function loadSvgsAndDataForSidesFromSnapshot(

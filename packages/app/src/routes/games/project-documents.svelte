@@ -6,6 +6,7 @@
 	import { classifyProjectFile } from '$lib/collaboration/project-files';
 	import { Button } from '$lib/components/ui/button';
 	import * as Dialog from '$lib/components/ui/dialog';
+	import { setRouteDocuments } from './context';
 
 	let {
 		session,
@@ -16,40 +17,24 @@
 		dependencies: ProjectDependencies;
 		children: Snippet;
 	} = $props();
-	// The scope survives editor mounts and follows the route's declared dependencies.
+	// The layout keys this boundary by session and route dependencies.
 	const scope = untrack(() => session.documents.observe(dependencies));
-	let ready = $state(false);
-	let failure = $state('');
+	const blocked = $derived(scope.errors.length > 0);
+	let resolved: object;
+	setRouteDocuments(() => resolved);
 	let selected = $state<DocumentError | null>(null);
 	let restoring = $state(false);
 	let restoreError = $state('');
-	let destroyed = false;
-	let generation = 0;
+	onDestroy(scope.destroy);
 
-	async function load() {
-		const current = ++generation;
-		failure = '';
-		await session.require(dependencies).then(
-			() => {
-				if (!destroyed && generation === current) ready = true;
-			},
-			(cause: unknown) => {
-				if (!destroyed && generation === current)
-					failure = cause instanceof Error ? cause.message : String(cause);
-			}
-		);
-	}
-	$effect(() => {
-		const next = dependencies;
-		untrack(() => {
-			scope.update(next);
-			void load();
+	// A recovered snapshot must be captured again before mounting the page.
+	let pending = $derived(blocked ? undefined : load());
+	function load(): Promise<void> {
+		const request = untrack(() => session.require(dependencies)).then((documents) => {
+			if (pending === request) resolved = documents;
 		});
-	});
-	onDestroy(() => {
-		destroyed = true;
-		scope.destroy();
-	});
+		return request;
+	}
 
 	async function restore() {
 		if (!selected || restoring) return;
@@ -65,7 +50,7 @@
 	}
 </script>
 
-{#if scope.errors.length}
+{#if blocked}
 	<section class="mx-auto max-w-2xl space-y-4 p-6" aria-labelledby="document-errors-title">
 		<h1 id="document-errors-title" class="text-xl font-semibold">Required files need attention</h1>
 		<p class="text-muted-foreground text-sm">
@@ -91,28 +76,30 @@
 				</li>
 			{/each}
 		</ul>
-		<Button variant="outline" onclick={load}>Retry files</Button>
+		<Button variant="outline" onclick={() => session.require(dependencies)}>Retry files</Button>
 	</section>
-{:else if failure}
-	<div class="space-y-3 p-6">
-		<p role="alert">{failure}</p>
-		<Button onclick={load}>Retry</Button>
-	</div>
-{:else if !ready}
-	<p role="status" class="text-muted-foreground p-6 text-sm">Loading page...</p>
-{:else}
-	<svelte:boundary>
-		{#snippet pending()}<p role="status" class="text-muted-foreground p-6 text-sm">
-				Loading page...
-			</p>{/snippet}
-		{#snippet failed(error, reset)}
-			<div class="space-y-3 p-6">
-				<p role="alert">{error instanceof Error ? error.message : 'Could not load this page.'}</p>
-				<Button onclick={reset}>Retry</Button>
-			</div>
-		{/snippet}
-		{@render children()}
-	</svelte:boundary>
+{:else if pending}
+	{#await pending}
+		<p role="status" class="text-muted-foreground p-6 text-sm">Loading page...</p>
+	{:then}
+		<svelte:boundary>
+			{#snippet pending()}<p role="status" class="text-muted-foreground p-6 text-sm">
+					Loading page...
+				</p>{/snippet}
+			{#snippet failed(error, reset)}
+				<div class="space-y-3 p-6">
+					<p role="alert">{error instanceof Error ? error.message : 'Could not load this page.'}</p>
+					<Button onclick={reset}>Retry</Button>
+				</div>
+			{/snippet}
+			{@render children()}
+		</svelte:boundary>
+	{:catch error}
+		<div class="space-y-3 p-6">
+			<p role="alert">{error instanceof Error ? error.message : String(error)}</p>
+			<Button onclick={() => (pending = load())}>Retry</Button>
+		</div>
+	{/await}
 {/if}
 
 <Dialog.Root

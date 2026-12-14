@@ -2,14 +2,12 @@
 	import { page } from '$app/state';
 	import PlaySurface from '$lib/play/PlaySurface.svelte';
 	import { requireParam } from '$lib/utils/assert';
-	import { getActiveProjectContext } from '../../context';
+	import { getRouteDocuments } from '../../context';
 	import GameTopBar from '../../game-top-bar.svelte';
 
-	const project = getActiveProjectContext();
 	const projectName = $derived(requireParam('gameName'));
 	const e2e = $derived(page.url.searchParams.has('e2e'));
-	let { data }: import('./$types').PageProps = $props();
-	const { snapshot } = $derived(await project.session.require(data.projectNeeds));
+	const { snapshot } = getRouteDocuments<import('./$types').PageData['projectNeeds']>();
 </script>
 
 <main class="flex h-svh min-h-0 w-full flex-col overflow-hidden">

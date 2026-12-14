@@ -20,12 +20,12 @@
 		type SvgEditorApi
 	} from '@svg-table/svgeditor';
 	import { Maximize2, Plus, SquareDashedMousePointer, Trash2 } from '@lucide/svelte';
-	import { onMount, untrack } from 'svelte';
+	import { onMount } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { createPresenceRegionAttachment } from '$lib/collaboration/presence-surfaces';
 	import { Err, trySync } from 'wellcrafted/result';
 	import { ASSETS_DIR } from '$lib/workspace/project-layout';
-	import { getActiveProjectContext, getActiveProjectState } from '../../context';
+	import { getActiveProjectContext, getActiveProjectState, getRouteDocuments } from '../../context';
 	import {
 		getProjectFilePath,
 		loadSpreadsheetDataFromDocument,
@@ -82,8 +82,7 @@
 
 	const project = getActiveProjectContext();
 	const projectState = getActiveProjectState();
-	let { data }: import('./$types').PageProps = $props();
-	const documents = await project.session.require(untrack(() => data.projectNeeds));
+	const documents = getRouteDocuments<import('./$types').PageData['projectNeeds']>();
 	const collaboration = createSvgEditorCollaboration(
 		() => project.session,
 		() => documents.table
@@ -105,11 +104,9 @@
 	}
 
 	async function resolveSvgImagesForEditor(value: string, projectName: string) {
-		return (
-			await resolveSvgEditorImages(value, (href) =>
-				resolveSessionImageReference(project.session, projectName, href, true)
-			)
-		).value;
+		return resolveSvgEditorImages(value, (href) =>
+			resolveSessionImageReference(project.session, projectName, href, true)
+		);
 	}
 
 	function applyTableRootMetadata(root: Element, table: TableInfo) {

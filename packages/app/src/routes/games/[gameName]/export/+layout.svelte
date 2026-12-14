@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { getActiveProjectContext } from '../../context';
+	import { getRouteDocuments } from '../../context';
 	import { loadSvgsAndDataForSidesFromSnapshot } from '../data-loader';
 	import { generateSvg, loadSvgTemplate } from '../svg-helpers';
 	import type { Project } from './types';
@@ -9,14 +9,13 @@
 	import { decodeText, serializeProjectMember } from '$lib/collaboration';
 
 	const projectName = $derived(requireParam('gameName'));
-	const project = getActiveProjectContext();
+	const { snapshot } = getRouteDocuments<import('./$types').LayoutData['exportNeeds']>();
 	const useDataUrls = $derived(page.route.id !== '/games/[gameName]/export/paper');
 
-	let { children, data }: import('./$types').LayoutProps = $props();
+	let { children }: import('./$types').LayoutProps = $props();
 
 	async function getFoldersToExport(projectName: string, useDataUrls: boolean) {
 		const projectData = new ProjectData();
-		const { snapshot } = await project.session.require(data.exportNeeds);
 		for (const front of snapshot
 			.members('component-svg')
 			.filter((member) => member.path.endsWith('/front.svg'))) {

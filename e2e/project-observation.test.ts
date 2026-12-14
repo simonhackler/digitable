@@ -99,6 +99,8 @@ for (const observation of ['native', 'fallback'] as const) {
 
 			// These writes bypass the application, just like an external editor using the same directory.
 			await writeOpfsFiles(page, {
+				[`/${project}/assets/external/faces/card.svg`]:
+					'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"/>',
 				[`/${project}/components/external/front.svg`]:
 					'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><text id="label">External card</text></svg>',
 				[`/${project}/components/external/back.svg`]:
@@ -148,6 +150,9 @@ for (const observation of ['native', 'fallback'] as const) {
 			);
 			await peer.reload();
 			await expect(peer.getByLabel('Game Description')).toHaveValue('Edited through Automerge');
+			// Snapshot pages must accept nested asset directories as well as the new deck.
+			await page.getByRole('link', { name: 'Local Test', exact: true }).click();
+			await expect(page.getByRole('heading', { name: 'Table setup required' })).toBeVisible();
 		});
 	});
 }

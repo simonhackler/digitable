@@ -1,13 +1,10 @@
 import { isValidAutomergeUrl, type DocHandle, type Repo } from '@automerge/automerge-repo';
-import { isStoredSvgDocument } from '@svg-table/svgeditor';
+import { projectMemberCodec } from './project-member-codec';
 import {
 	GAME_METADATA_MEMBER_ID,
-	isBinaryFileDocument,
-	isComponentDataDocument,
 	isGameMetadataDocument,
 	isMarkdownFileDocument,
 	isProjectDocument,
-	isTextFileDocument,
 	type GameMetadataDocument,
 	type MarkdownFileDocument,
 	type ProjectCheckpoint,
@@ -29,6 +26,22 @@ export type ProjectGraph = {
 	metadataHandle: DocHandle<GameMetadataDocument>;
 	memberHandles: Map<string, DocHandle<ProjectMemberDocument>>;
 };
+
+// Automerge returns a new immutable document on every root change. Member edits
+// don't invalidate the root, and old indexes can be collected with their documents.
+const indexes = new WeakMap<ProjectDocument, ReadonlyMap<string, string>>();
+
+export function projectIndex(project: ProjectDocument): ReadonlyMap<string, string> {
+	const cached = indexes.get(project);
+	if (cached) return cached;
+	if (!isProjectDocument(project))
+		throw new Error('The Automerge root document is not a supported Digitable project.');
+	const errors = validateProjectStructure(project);
+	if (errors.length) throw new Error(errors[0]);
+	const index = new Map(Object.entries(project.members).map(([id, member]) => [member.path, id]));
+	indexes.set(project, index);
+	return index;
+}
 
 export async function createProjectGraph(
 	repo: Repo,
@@ -114,12 +127,8 @@ export async function resolveProjectGraph(
 ): Promise<ProjectGraph> {
 	while (true) {
 		const heads = projectHandle.heads();
-		const project = projectHandle.doc();
-		if (!isProjectDocument(project)) {
-			throw new Error('The Automerge root document is not a supported Digitable project.');
-		}
-		const errors = validateProjectStructure(project);
-		if (errors.length) throw new Error(errors[0]);
+		const project = projectHandle.doc() as ProjectDocument;
+		projectIndex(project);
 		const resolved = await Promise.all(
 			Object.entries(project.members)
 				.filter(
@@ -127,12 +136,6 @@ export async function resolveProjectGraph(
 						!loaded || id === GAME_METADATA_MEMBER_ID || loaded.get(id)?.url === member.url
 				)
 				.map(async ([id, member]) => {
-					const classification = classifyProjectFile(member.path);
-					if (!classification || classification.kind !== member.kind) {
-						throw new Error(
-							`Automerge project member ${member.path} is not a recognized ${member.kind} file.`
-						);
-					}
 					const handle =
 						loaded?.get(id)?.url === member.url
 							? loaded.get(id)!
@@ -163,8 +166,7 @@ export async function resolveProjectGraphAtCheckpoint(
 	if (!isProjectDocument(project)) {
 		throw new Error('The Automerge project root is unavailable at the selected checkpoint.');
 	}
-	const errors = validateProjectStructure(project);
-	if (errors.length) throw new Error(errors[0]);
+	projectIndex(project);
 	const resolved = await Promise.all(
 		Object.entries(project.members)
 			.filter(([id]) => !partial || id === GAME_METADATA_MEMBER_ID)
@@ -201,7 +203,7 @@ function graphFromHandles(
 	};
 }
 
-function sameHeads(left: readonly string[], right: readonly string[]): boolean {
+export function sameHeads(left: readonly string[], right: readonly string[]): boolean {
 	return left.length === right.length && left.every((head) => right.includes(head));
 }
 
@@ -209,13 +211,7 @@ export function isProjectMemberDocument(
 	kind: ProjectDocument['members'][string]['kind'],
 	value: unknown
 ): boolean {
-	if (kind === 'game-metadata') return isGameMetadataDocument(value);
-	if (kind === 'component-data') return isComponentDataDocument(value);
-	if (kind === 'asset') return isBinaryFileDocument(value);
-	if (kind === 'rules') return isMarkdownFileDocument(value);
-	if (kind === 'component-svg') return isStoredSvgDocument(value);
-	if (kind === 'table-setup') return isStoredSvgDocument(value) || isTextFileDocument(value);
-	return isTextFileDocument(value);
+	return projectMemberCodec(kind).isDocument(value);
 }
 
 export function validateProjectStructure(project: ProjectDocument): string[] {

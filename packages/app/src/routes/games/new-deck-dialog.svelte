@@ -12,7 +12,7 @@
 	import { z } from 'zod';
 	import { superForm, defaults } from 'sveltekit-superforms';
 	import { zod4 } from 'sveltekit-superforms/adapters';
-	import { goto } from '$app/navigation';
+	import { goto, preloadCode } from '$app/navigation';
 	import { tick } from 'svelte';
 	import { createEmptySvg } from '$lib/utils/svg-helpers.js';
 	import { ASSETS_DIR, COMPONENTS_DIR } from '$lib/workspace/project-layout';
@@ -131,7 +131,11 @@
 		deckName: string,
 		presetId: PremadeDeckPresetId
 	) {
-		const path = `/games/${activeGame.name}/decks/${deckName}/data`;
+		const path = resolve('/games/[gameName]/decks/[deckName]/data', {
+			gameName: activeGame.name,
+			deckName
+		});
+		void preloadCode(path);
 		const inputs = await createPremadeDeck({ deckName, presetId });
 		const created = await projectSession.put(inputs);
 		if (created.error) {
@@ -140,8 +144,7 @@
 			return false;
 		}
 		await tick();
-		// @ts-expect-error Weird sveltekit typing
-		await goto(resolve(path));
+		await goto(path);
 
 		resetCreateDeckForm();
 		return true;

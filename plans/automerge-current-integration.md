@@ -128,11 +128,13 @@ Replacing an asset performs these operations:
 
 Receiving sessions resolve the linked document with `repo.find()`, verify its BLAKE3 hash, and only then materialize its bytes.
 
-Binary payloads do not inflate the root document. There is currently no hash deduplication or external blob protocol.
+Binary payloads do not inflate the root document. Previews read immutable assets directly from the Repo. The session shares in-flight reads by URL, caches verification by immutable document and Blob URLs by URL, hash and media type, and revokes them on close. A replacement has a new URL and hash. An unavailable preview does not delay editing. The spreadsheet mounts with its templates and rows, then links images in frame-sized batches with visible cards first.
 
 ## Dynamic Inventory
 
-The active session scans recognized paths after opening and while the project remains mounted.
+Automerge is authoritative. The project directory is a synchronized working copy, with its own accepted heads and content hashes. Each immutable root revision has a validated path-to-member index. The live and historical sessions share a reader that retains handles by member ID and deduplicates outstanding loads by URL. Historical reads select the checkpoint's exact heads.
+
+The route boundary resolves declared dependencies once and shares the reactive adapters with its pages. Cold dependencies are checked for offline changes before being shown. A warm member read uses the index and retained handle without taking the project lock, reading the working copy, or hashing files. Full snapshots synchronize all members first. An adapter is refreshed only when its path's binding changes.
 
 It handles:
 
@@ -143,11 +145,11 @@ It handles:
 - Optional file deletion.
 - Root members added, removed, relinked, or renamed by another tab.
 
-Refresh requests are coalesced. If a file or root change occurs during an active refresh, one dirty rerun processes the newer state immediately.
+One priority queue coalesces foreground requests, observed paths, membership changes and document writes. Cold scans and Repo loads run outside the project lock. Bounded batches reread config under the lock and compare current heads before falling back to historical reachability. Changes arriving during I/O queue a subsequent pass. An edit to a loaded document queues a projection, not a document reload.
 
 Every synchronization scan verifies current file bytes with BLAKE3. Size and modification time are recorded for diagnostics but are never trusted as content identity.
 
-Reconciliation tracks exact dirty member IDs. A CSV or SVG edit no longer causes every project member to be reserialized.
+The same member codecs handle authoring commands, imports and serialization. Each batch commits completed projections together before removing their individual pending journals. External imports persist accepted branch heads independently before materializing any merged result.
 
 ## Project Commands
 
@@ -160,13 +162,13 @@ The session exposes commands for:
 
 Blank component creation, rename, and deletion use these commands. Component rename changes member paths while preserving component and member IDs.
 
-CSV, table SVG, uploaded assets, and generated assets write through the active project session. Rules and component SVGs edit their linked handles directly and use session reconciliation for filesystem materialization. Premade deck generation and feedback import hand their completed filesystem mutations to an explicit session sync.
+CSV, table SVG, uploaded assets, generated assets and premade decks write through the active project session. Rules and component SVGs edit their linked handles directly and use session reconciliation for filesystem materialization.
 
-New-path writes are projection-first so UI navigation does not wait for whole-project discovery. Existing managed text files are imported into Automerge before their save operation completes. Project switch, close, playtest export, and explicit synchronization await all pending refresh and reconciliation work.
+Multi-file commands check destinations together, reconcile occupied paths, flush new documents before publishing their URLs, then flush the root and record materialization-only baselines. Pages can use the new handles immediately while the working copy catches up. Project switch, close, playtest export, and explicit synchronization await pending work.
 
 ## Bootstrap And Migration
 
-New projects bootstrap a stable root and the required `game.json` member before rendering. The remaining recognized inventory is adopted immediately in the background.
+Initial imports bootstrap the recognized files, root and initial history before rendering. Reopening an existing project requires the active root and metadata; unrelated members can load in the background.
 
 Projects created before Automerge bootstrap directly from their authoring files. Intermediate schemas created while this feature branch was under development are intentionally unsupported.
 
@@ -174,7 +176,7 @@ Pending bootstrap configurations are recovered before source comparison. Existin
 
 When the root and config differ after an interrupted root mutation, opening rebuilds affected projections from the loaded root. Those projections are marked materialization-only so stale filesystem bytes cannot be imported over a newer linked document.
 
-Config version 2 records the root heads it represents. A tab that reads a newer shared config waits until its local root handle contains those heads before repairing or materializing project files.
+Config version 3 records the root heads it represents. A tab that reads a newer shared config waits until its local root handle contains those heads before repairing or materializing project files.
 
 Per-member pending materialization journals protect file/config updates. Structural component operations are serialized with Web Locks. Branch merges build and flush an unpublished merged graph before atomically publishing it through the shared history document.
 
@@ -185,7 +187,7 @@ Each tab owns a project-scoped Automerge Repo backed by `.automerge/storage`.
 Coordination uses:
 
 - BroadcastChannel for document synchronization.
-- Web Locks for bootstrap, root/config changes, reconciliation, and storage adapter mutations.
+- Web Locks for bootstrap, root/config changes and reconciliation. Repo storage uses bounded parallel lanes and locks the first storage-key segment so reads, writes and range operations for a document remain ordered across tabs.
 - Latest-config rereads while holding the project lock.
 - Opaque creation IDs and commit-time path revalidation.
 - Projected heads to prevent stale filesystem imports.
@@ -200,7 +202,7 @@ Sharing uses signed-in bearer capabilities. The reverse proxy authenticates the 
 
 Joining creates `.automerge/pending-join.json` before loading remote data. The client resolves and validates the history document, checked-out branch, root, and linked member documents, flushes them into project-local Repo storage, then writes a version-3 config whose projections are marked materialization-only. The normal reconciler creates every recognized project file without importing absent or stale destination bytes as edits. Failed joins remain resumable for the same history URL.
 
-The active branch is loaded eagerly. Other branches and checkpoints remain available through the shared history document and are fetched when opened. A workspace scan prevents joining the same history URL into a second local folder.
+Joining and switching branches require a complete checkout. Other branches and checkpoints remain available through the shared history document and are fetched when opened. A workspace scan prevents joining the same history URL into a second local folder.
 
 ## Ephemeral Presence
 
@@ -255,7 +257,7 @@ New automatic checkpoints receive concise semantic titles derived from the immut
 
 Branch checkout is shared by every tab that has the project open because all tabs also share one materialized project directory. A checkout first synchronizes and checkpoints the current branch, updates the history document, and then every tab closes and reopens its session against the selected branch. Reconciliation verifies both history identity and branch ID before importing filesystem bytes, so files materialized by a new checkout cannot be imported into the old branch.
 
-Historical selection is per tab and URL-addressable through `checkpoint` and `baseline` search parameters. Opening a checkpoint resolves read-only root and member handles at its exact heads and never runs the filesystem observer or reconciler. A read-only virtual `FsDir` materializes the checkpoint's typed documents in memory for setup, spreadsheet, play, and export readers without touching the real project directory. Session and filesystem mutations reject historical writes, and the authoring UI disables direct editor controls. The baseline is independent from the displayed checkpoint and currently drives changed-file summaries in the history sheet.
+Historical selection is per tab and URL-addressable through `checkpoint` and `baseline` search parameters. Opening a checkpoint resolves read-only root and member handles at its exact heads and never runs the filesystem observer or reconciler. Setup and spreadsheet readers use those handles; play and export use complete snapshots. The session rejects historical writes, and the authoring UI disables direct editor controls. The baseline is independent from the displayed checkpoint and currently drives changed-file summaries in the history sheet.
 
 Creating a branch from history produces a normal writable branch. Nested branches remember their parent and immutable Base checkpoint, merge upward, and retain that Base when an ancestor merge reparents them.
 

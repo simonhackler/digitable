@@ -6,6 +6,7 @@ import {
 	type StoredSvgDocument
 } from '@svg-table/svgeditor';
 import { untrack } from 'svelte';
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import type { ProjectDependencies, RequiredDocuments } from './dependencies';
 import { createDocumentState } from './document-state.svelte';
 import {
@@ -70,10 +71,12 @@ export function createRequiredDocuments({
 	readOnly: boolean;
 }) {
 	let failures: Record<string, DocumentError> = $state.raw({});
-	let inventory = $state.raw(members());
+	const inventory = new SvelteMap(
+		members().map((member) => [member.path as string, member] as const)
+	);
 	const adapters = new Map<string, ReturnType<typeof createAdapter>>();
 	const scopes = new Set<ProjectDependencies>();
-	const loaded = new Set<string>();
+	const loaded = new SvelteSet<string>();
 
 	function matches(dependencies: ProjectDependencies, path: string) {
 		return Object.values(dependencies).some(
@@ -258,48 +261,36 @@ export function createRequiredDocuments({
 		get,
 		report(path: string, error: DocumentError | null) {
 			untrack(() => {
-				const initial = !loaded.has(path);
 				loaded.add(path);
 				const previous = failures[path];
-				if (initial || previous?.message !== error?.message || previous?.hash !== error?.hash) {
+				if (previous?.message !== error?.message || previous?.hash !== error?.hash) {
 					const errors = { ...failures };
 					delete errors[path];
 					if (error) errors[path] = error;
 					failures = errors;
 				}
-				for (const adapter of adapters.values()) adapter.refresh();
-				const next = members();
-				if (
-					next.length !== inventory.length ||
-					next.some(
-						(member, index) =>
-							member.path !== inventory[index].path ||
-							member.id !== inventory[index].id ||
-							member.handle !== inventory[index].handle
-					)
-				)
-					inventory = next;
+				const next = find(path);
+				const reference = inventory.get(path);
+				if (next?.handle === reference?.handle && next?.id === reference?.id) return;
+				if (next) inventory.set(path, next);
+				else inventory.delete(path);
+				adapters.get(path)?.refresh();
 			});
 		},
-		observe(initial: ProjectDependencies) {
-			let dependencies = $state.raw(initial);
+		observe(dependencies: ProjectDependencies) {
 			scopes.add(dependencies);
 			return {
-				update(next: ProjectDependencies) {
-					scopes.delete(dependencies);
-					dependencies = next;
-					scopes.add(next);
-					releaseUnused();
-				},
 				get errors() {
-					void inventory;
 					const errors = Object.values(failures).filter((error) =>
 						matches(dependencies, error.path)
 					);
 					for (const dependency of Object.values(dependencies)) {
 						if (dependency.type !== 'member' || dependency.optional || !loaded.has(dependency.path))
 							continue;
-						if (!find(dependency.path) && !errors.some((error) => error.path === dependency.path))
+						if (
+							!inventory.has(dependency.path) &&
+							!errors.some((error) => error.path === dependency.path)
+						)
 							errors.push({
 								path: dependency.path,
 								message: `Required project file ${dependency.path} is unavailable.`
@@ -331,7 +322,7 @@ export function createRequiredDocuments({
 							get() {
 								if (dependency.type === 'snapshot') return snapshots[key];
 								if (dependency.type === 'member') return get(dependency.path, dependency.kind);
-								return inventory
+								return Array.from(inventory.values())
 									.filter(
 										(member) =>
 											member.kind === dependency.kind &&

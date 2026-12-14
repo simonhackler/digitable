@@ -1,6 +1,7 @@
 import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { getContext, setContext, createContext } from 'svelte';
 import type { Game } from './types';
+import type { ProjectDependencies, RequiredDocuments } from '$lib/collaboration/dependencies';
 import type {
 	DocumentState,
 	GameMetadataDocument,
@@ -44,6 +45,13 @@ export type ActiveProjectState = {
 };
 
 export const [getActiveProjectState, setActiveProjectState] = createContext<ActiveProjectState>();
+
+const [routeDocuments, setRouteDocuments] = createContext<() => object>();
+export { setRouteDocuments };
+
+export function getRouteDocuments<D extends ProjectDependencies>() {
+	return routeDocuments()() as RequiredDocuments<D>;
+}
 
 export function getActiveProjectContext(): ActiveProject {
 	const state = getActiveProjectState();

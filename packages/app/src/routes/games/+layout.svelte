@@ -66,6 +66,14 @@
 	const activeGameName = $derived(page.params.gameName);
 	const activeCheckpointId = $derived(page.url.searchParams.get('checkpoint') ?? undefined);
 	const activeViewKey = $derived(`${activeGameName ?? ''}:${activeCheckpointId ?? 'latest'}`);
+	const documentsKey = $derived(
+		JSON.stringify([
+			activeProjectState.current?.viewKey,
+			page.data.projectNeeds,
+			page.data.componentNeeds,
+			page.data.exportNeeds
+		])
+	);
 	const presencePage = $derived(projectPresencePage(page.route.id, page.params));
 	const surfaces = createPresenceSurfaceRegistry();
 	const presenceSurface = surfaces.surface({ id: 'project-page' });
@@ -317,7 +325,7 @@
 				</div>
 			</div>
 		{:else if !activeGameName || activeProjectState.current?.key === activeGameName}
-			{#key activeProjectState.current?.viewKey}
+			{#key documentsKey}
 				{#if activeProjectState.current}
 					<ProjectDocuments
 						session={activeProjectState.current.session}

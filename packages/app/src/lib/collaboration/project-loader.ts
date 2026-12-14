@@ -1,72 +1,103 @@
-/** A session-owned queue: one background task, up to four tasks for foreground requests. */
-export function createProjectLoader<T>(load: (key: string) => Promise<T>) {
-	const pending = new Map<
-		string,
-		{
-			priority: boolean;
-			started: boolean;
-			promise: Promise<T>;
-			resolve: (value: T) => void;
-			reject: (cause: unknown) => void;
-		}
-	>();
-	let running = 0;
+// Collect requests made in one turn. A foreground batch can bypass background
+// discovery waiting on a missing remote document. Only the commit takes a lock.
+export function createProjectLoader(
+	load: (paths: string[]) => Promise<void>,
+	pathOf = (path: string) => path
+) {
+	type Task = PromiseWithResolvers<void> & { priority: boolean };
+	const queued = new Map<string, Task>();
+	const active = new Map<string, Task>();
 	let stopped = false;
-	function pump(): void {
-		if (stopped || running >= 4) return;
-		const queued = [...pending.entries()].filter(([, task]) => !task.started);
-		const next =
-			queued.find(([, task]) => task.priority) ?? (running === 0 ? queued[0] : undefined);
-		if (!next) return;
-		const [key, task] = next;
-		task.started = true;
-		running += 1;
-		function complete(): void {
-			pending.delete(key);
-			running -= 1;
-			pump();
-		}
-		void load(key).then(
-			(value) => {
-				complete();
-				task.resolve(value);
-			},
-			(cause) => {
-				complete();
-				task.reject(cause);
+	let running = 0;
+
+	async function run(batch: [string, Task][]): Promise<void> {
+		const paths = batch.map(([path]) => path);
+		try {
+			await load(paths);
+			for (const [path, task] of batch) {
+				active.delete(path);
+				task.resolve();
 			}
-		);
-		pump();
+		} catch (error) {
+			// Isolate a malformed file without rejecting unrelated dependencies.
+			if (batch.length === 1) {
+				active.delete(batch[0][0]);
+				batch[0][1].reject(error);
+				return;
+			}
+			const mid = Math.floor(batch.length / 2);
+			await run(batch.slice(0, mid));
+			await run(batch.slice(mid));
+		}
 	}
+
+	function pump() {
+		if (stopped || running >= 2 || !queued.size) return;
+		const priority = Array.from(queued.values()).some((task) => task.priority);
+		if (!priority && running) return;
+		const batch: [string, Task][] = [];
+		// Background discovery must not tie rules or one deck to a remote
+		// document needed by another page. Commit local edits before assets.
+		const candidates = Array.from(queued).filter(
+			([path, task]) => !active.has(path) && task.priority === priority
+		);
+		const first = candidates.find(([key]) => !pathOf(key).startsWith('assets/')) ?? candidates[0];
+		if (!first) return;
+		const file = pathOf(first[0]);
+		const assets = file.startsWith('assets/');
+		const folder = file.slice(0, file.lastIndexOf('/') + 1);
+		for (const [path, task] of candidates) {
+			const next = pathOf(path);
+			if (next.startsWith('assets/') !== assets) continue;
+			if (!priority && !assets && !(folder ? next.startsWith(folder) : next === file)) continue;
+			queued.delete(path);
+			active.set(path, task);
+			batch.push([path, task]);
+			if (batch.length === (priority ? 16 : 8)) break;
+		}
+		running++;
+		void run(batch).finally(() => {
+			running--;
+			pump();
+		});
+	}
+
 	return {
-		promote(): void {
-			for (const task of pending.values()) task.priority = true;
+		promote() {
+			for (const task of queued.values()) task.priority = true;
 			pump();
 		},
-		demote(): void {
-			for (const task of pending.values()) task.priority = false;
+		demote() {
+			for (const task of queued.values()) task.priority = false;
 		},
-		request(key: string, priority = false): Promise<T> {
+		request(path: string, priority = false, changed = false): Promise<void> {
 			if (stopped) return Promise.reject(new Error('The project session is closing.'));
-			const existing = pending.get(key);
+			// A new change during I/O needs a subsequent pass; ordinary readers share the work.
+			const existing = queued.get(path) ?? (!changed && active.get(path));
 			if (existing) {
-				existing.priority ||= priority;
-				pump();
+				if (priority && !existing.priority) {
+					existing.priority = true;
+					queueMicrotask(pump);
+				}
 				return existing.promise;
 			}
-			const deferred = Promise.withResolvers<T>();
-			pending.set(key, { ...deferred, priority, started: false });
-			pump();
-			return deferred.promise;
+			const task = { ...Promise.withResolvers<void>(), priority };
+			queued.set(path, task);
+			if (queued.size === 1 || priority) queueMicrotask(pump);
+			return task.promise;
 		},
-		async close(): Promise<void> {
-			stopped = true;
-			for (const [key, task] of pending) {
-				if (task.started) continue;
-				task.reject(new Error('The project session is closing.'));
-				pending.delete(key);
+		async drain() {
+			while (queued.size || active.size) {
+				await Promise.allSettled(
+					[...active.values(), ...queued.values()].map((task) => task.promise)
+				);
 			}
-			await Promise.allSettled([...pending.values()].map((task) => task.promise));
+		},
+		async close() {
+			stopped = true;
+			for (const task of queued.values()) task.reject(new Error('The project session is closing.'));
+			queued.clear();
+			await Promise.allSettled(Array.from(active.values(), (task) => task.promise));
 		}
 	};
 }

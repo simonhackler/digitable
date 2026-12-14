@@ -509,37 +509,62 @@ test.describe('deck creation', () => {
 			rows: 79
 		}
 	]) {
+		// Before batched project sync, one Chromium worker: 15.6–28.0 s per preset, including setup.
 		deckCreationTest(deck.title, async (page) => {
+			// Sets the 60 s test limit; no separate timing.
 			test.setTimeout(60000);
+			// 1.53–1.66 s — wait for Decks and open the New Deck dialog.
 			await openNewDeckDialog(page);
+			// 235–362 ms — open the deck type menu.
 			await page.getByRole('button', { name: 'Blank deck' }).click();
+			// 156–250 ms — switch to pre-made decks.
 			await page.getByRole('option', { name: 'Pre-made deck' }).click();
+			// No separate timing for the condition; French playing cards skips both clicks.
 			if (deck.preset !== 'French playing cards') {
+				// 63–194 ms — open the preset picker.
 				await page.getByRole('button', { name: 'French playing cards' }).click();
+				// 188–272 ms — select the number and color or Tarot preset.
 				await page.getByRole('option', { name: deck.preset }).click();
 			}
+			// 15–62 ms — fill the deck name.
 			await page.getByPlaceholder('deck name').fill(deck.name);
+			// 94–261 ms — click Create new deck.
+			const submitted = performance.now();
 			await page.getByRole('button', { name: 'Create new deck' }).click();
-			await expect(page).toHaveURL(
-				new RegExp(`/app/games/spreadsheet-smoke/decks/${deck.name}/data`),
-				{
-					timeout: 30000
-				}
-			);
+			// 2.39–4.54 s — wait for the spreadsheet URL after submitting.
+			const url = new RegExp(`/app/games/spreadsheet-smoke/decks/${deck.name}/data$`);
+			await page.waitForURL(url, { waitUntil: 'commit', timeout: 30000 });
+			// Previously 7.19–16.29 s. Editing should be possible while assets are being written.
+			const opened = performance.now();
+			await expect(page).toHaveURL(url);
 			await expect(page.getByRole('toolbar', { name: 'Spreadsheet editor toolbar' })).toBeVisible({
-				timeout: 30000
+				timeout: 5000
 			});
+			await expect(page.locator('#spreadsheet tbody tr')).toHaveCount(deck.rows - 1);
+			const ready = performance.now();
+			await expect(page.locator('main svg image').first()).toBeVisible();
+			await expect(page.locator('main svg image[href^="blob:"]')).toHaveCount(deck.rows - 1);
+			const linked = performance.now();
+			// 10–57 ms — verify the new deck is visible in the sidebar.
 			await expect(page.getByRole('link', { name: deck.name, exact: true })).toBeVisible();
+			// 19–93 ms — verify the front SVG exists in browser storage.
 			await expect
 				.poll(() => opfsEntryExists(page, `/spreadsheet-smoke/components/${deck.name}/front.svg`))
 				.toBe(true);
+			// 15–207 ms — verify the preset asset exists in browser storage.
 			await expect
 				.poll(() => opfsEntryExists(page, `/spreadsheet-smoke/assets/premade-decks/${deck.asset}`))
 				.toBe(true);
+			// 4–142 ms — read the saved CSV from browser storage.
 			const data = await readOpfsText(page, `/spreadsheet-smoke/components/${deck.name}/data.csv`);
+			test.info().annotations.push({
+				type: 'benchmark',
+				description: `${deck.name}: click to URL ${Math.round(opened - submitted)}ms; from URL to rows ${Math.round(ready - opened)}ms, all preview links ${Math.round(linked - opened)}ms, sampled files ${Math.round(performance.now() - opened)}ms`
+			});
+			// 0–2 ms per assertion — check the expected CSV values.
 			for (const value of deck.values) expect(data).toContain(value);
+			// 0–3 ms — check the CSV row count.
 			expect(data.trimEnd().split('\n')).toHaveLength(deck.rows);
-			await expect(page.locator('main svg image').first()).toBeVisible();
 		});
 	}
 });

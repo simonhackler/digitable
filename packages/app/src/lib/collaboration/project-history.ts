@@ -11,7 +11,12 @@ import {
 	type ProjectMerge,
 	type ProjectMemberDocument
 } from './model';
-import { isProjectMemberDocument, resolveProjectGraph, type ProjectGraph } from './project-graph';
+import {
+	isProjectMemberDocument,
+	resolveProjectGraph,
+	sameHeads,
+	type ProjectGraph
+} from './project-graph';
 import { describeProjectCheckpoint } from './checkpoint-title';
 import { encodeText, hashBytes } from './filesystem';
 import { withProjectLock } from './project-lock';
@@ -474,10 +479,6 @@ async function checkpointId(
 		)
 	};
 	return `checkpoint-${await hashBytes(encodeText(JSON.stringify(state)))}`;
-}
-
-function sameHeads(left: readonly string[], right: readonly string[]): boolean {
-	return left.length === right.length && left.every((head) => right.includes(head));
 }
 
 function sameCheckpointState(left: ProjectCheckpoint, right: ProjectCheckpoint): boolean {

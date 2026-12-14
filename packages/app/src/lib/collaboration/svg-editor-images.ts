@@ -13,11 +13,10 @@ export async function resolveSvgEditorImages(
 	source: string,
 	resolve: (href: string) => Promise<string>
 ) {
-	if (!source) return { value: source, objectUrls: [] };
+	if (!source) return source;
 	const document = new DOMParser().parseFromString(source, 'image/svg+xml');
 	const root = document.documentElement;
-	if (root.localName !== 'svg') return { value: source, objectUrls: [] };
-	const objectUrls: string[] = [];
+	if (root.localName !== 'svg') return source;
 	await Promise.all(
 		Array.from(root.querySelectorAll<SVGImageElement>('image')).map(async (image) => {
 			const href = (image.getAttribute('href') ?? image.getAttribute('xlink:href') ?? '').trim();
@@ -25,10 +24,9 @@ export async function resolveSvgEditorImages(
 			const resolved = await resolve(href);
 			image.setAttribute(ORIGINAL_HREF_ATTR, href);
 			setSvgImageHref(image, resolved);
-			if (resolved.startsWith('blob:')) objectUrls.push(resolved);
 		})
 	);
-	return { value: new XMLSerializer().serializeToString(root), objectUrls };
+	return new XMLSerializer().serializeToString(root);
 }
 
 export function restoreSvgEditorImages(root: Element) {

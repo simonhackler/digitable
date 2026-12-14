@@ -1,16 +1,14 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { Button } from '$lib/components/ui/button';
-	import { getActiveProjectContext } from '../../../../context';
+	import { getRouteDocuments } from '../../../../context';
 	import { loadSvgTemplate } from '../../../svg-helpers';
 	import SvgDataEditor from './svg-data-editor.svelte';
 
 	const currentProject = $derived(page.params.gameName);
 	const currentCard = $derived(page.params.deckName);
 
-	let { data }: import('./$types').PageProps = $props();
-	const project = getActiveProjectContext();
-	const documents = $derived(await project.session.require(data.componentNeeds));
+	const documents = getRouteDocuments<import('./$types').PageData['componentNeeds']>();
 	const templateFront = $derived(documents.front.svg ? loadSvgTemplate(documents.front.svg) : null);
 	const templateBack = $derived(documents.back.svg ? loadSvgTemplate(documents.back.svg) : null);
 	const editorPath = $derived(`/games/${currentProject}/decks/${currentCard}/editor`);
