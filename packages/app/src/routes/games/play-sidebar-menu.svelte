@@ -2,7 +2,9 @@
 	/* eslint-disable svelte/no-navigation-without-resolve -- projectViewHref preserves query parameters on resolved paths. */
 	import { resolve } from '$app/paths';
 	import * as Sidebar from '$lib/components/ui/sidebar/index.js';
-	import { ClipboardList, Play, SlidersHorizontal } from '@lucide/svelte';
+	import ClipboardList from '@lucide/svelte/icons/clipboard-list';
+	import Play from '@lucide/svelte/icons/play';
+	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import type { Game } from './types.js';
 	import { peersOnProjectPages, type RemotePresenceState } from '$lib/collaboration';
 	import SidebarPresenceAvatars from './sidebar-presence-avatars.svelte';

@@ -3,22 +3,17 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import {
-		createProjectNetwork,
-		openProjectSession,
-		parseProjectInvitation,
-		readPendingJoin,
-		readProjectConfig
-	} from '$lib/collaboration';
-	import { parseFsPath } from '$lib/components/file-browser/adapters/adapter';
+	import { parseProjectInvitation, readPendingJoin, readProjectConfig } from '$lib/collaboration';
+	import { parseFsPath, type FsEntry } from '$lib/components/file-browser/adapters/adapter';
 	import { Button } from '$lib/components/ui/button';
 	import Input from '$lib/components/ui/input/input.svelte';
 	import { onMount } from 'svelte';
 	import { Ok, tryAsync } from 'wellcrafted/result';
 	import GameTopBar from '../game-top-bar.svelte';
-	import { getFileSystemContext } from '../context';
+	import { getFileSystemContext, getStartProject } from '../context';
 
 	const fileSystem = getFileSystemContext();
+	const startProject = getStartProject();
 	let invitationInput = $state('');
 	let folderName = $state('shared-project');
 	let errorMessage = $state('');
@@ -39,10 +34,8 @@
 		}
 	});
 
-	async function localProject(historyUrl: string) {
-		const root = await fileSystem.list();
-		if (root.error) throw new Error(root.error.message, { cause: root.error });
-		for (const entry of root.data) {
+	async function localProject(historyUrl: string, entries: FsEntry[]) {
+		for (const entry of entries) {
 			if (entry.kind !== 'directory') continue;
 			const directory = await fileSystem.openDir(entry.name);
 			if (directory.error) continue;
@@ -66,16 +59,15 @@
 		}
 
 		joining = true;
-		const existingProject = await localProject(invitation.historyUrl);
-		if (existingProject) {
-			await goto(resolve(`/games/${existingProject}`));
-			return;
-		}
-
 		const entries = await fileSystem.list();
 		if (entries.error) {
 			errorMessage = entries.error.message;
 			joining = false;
+			return;
+		}
+		const existingProject = await localProject(invitation.historyUrl, entries.data);
+		if (existingProject) {
+			await goto(resolve(`/games/${existingProject}`));
 			return;
 		}
 		const existing = entries.data.find((entry) => entry.name === name);
@@ -104,25 +96,17 @@
 			}
 		}
 
-		const opened = await openProjectSession(directory.data, {
-			joinHistoryUrl: invitation.historyUrl,
-			network: createProjectNetwork(window.location.href, true),
-			saveDebounceMs: 0
-		});
+		const opened = await startProject(
+			name,
+			{
+				joinHistoryUrl: invitation.historyUrl
+			},
+			() => goto(resolve(`/games/${name}`))
+		);
 		if (opened.error) {
 			errorMessage = opened.error.message;
-			joining = false;
-			return;
 		}
-		const metadata = opened.data.metadataHandle.doc();
-		const closed = await opened.data.close();
-		if (!metadata || closed.error) {
-			errorMessage = closed.error?.message ?? 'The shared project metadata is unavailable.';
-			joining = false;
-			return;
-		}
-
-		await goto(resolve(`/games/${name}`));
+		joining = false;
 	}
 </script>
 

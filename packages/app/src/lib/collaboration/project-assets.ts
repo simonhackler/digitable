@@ -2,6 +2,7 @@ import type { AutomergeUrl, DocHandle } from '@automerge/automerge-repo';
 import { hashBytes } from './filesystem';
 import { isBinaryFileDocument, type ProjectDocument, type ProjectMemberDocument } from './model';
 import { projectIndex } from './project-graph';
+import { createSubscriber } from 'svelte/reactivity';
 
 // A changed Automerge document has a new identity, even if its URL is unchanged.
 const hashes = new WeakMap<ProjectMemberDocument, Promise<string>>();
@@ -20,16 +21,30 @@ export async function verifiedAsset(
 /** Immutable resources belong to the session, not to an individual preview. */
 export function createProjectAssets(
 	root: () => ProjectDocument,
-	load: (id: string, url: AutomergeUrl) => Promise<DocHandle<ProjectMemberDocument>>
+	load: (id: string, url: AutomergeUrl) => Promise<DocHandle<ProjectMemberDocument>>,
+	discover?: (path: string) => Promise<void>
 ) {
 	const resources = new Map<string, Promise<{ blob: Blob; url: string }>>();
+	let invalidate: (() => void) | undefined;
+	const observe = createSubscriber((update) => {
+		invalidate = update;
+		return () => {
+			invalidate = undefined;
+		};
+	});
 	let closed = false;
 	return {
+		invalidate: () => invalidate?.(),
 		paths() {
+			observe();
 			const project = root();
 			return Array.from(projectIndex(project).keys()).filter((path) => path.startsWith('assets/'));
 		},
 		async get(path: string, type: string) {
+			observe();
+			// A referenced file may have been added offline. Give this one path
+			// foreground priority instead of waiting for background discovery.
+			if (!closed && discover && !projectIndex(root()).has(path)) await discover(path);
 			while (!closed) {
 				const project = root();
 				const id = projectIndex(project).get(path);

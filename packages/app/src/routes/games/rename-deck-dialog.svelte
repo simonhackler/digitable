@@ -5,20 +5,17 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import * as Dialog from '$lib/components/ui/dialog/index.js';
 	import { Input } from '$lib/components/ui/input/index.js';
-	import type { FsDir } from '$lib/components/file-browser/adapters/adapter.js';
-	import { TextCursorInput } from '@lucide/svelte';
+	import TextCursorInput from '@lucide/svelte/icons/text-cursor-input';
 	import type { Snippet } from 'svelte';
 	import { z } from 'zod';
 	import type { ComponentFileStructure } from './types.js';
 	import type { ProjectSession } from '$lib/collaboration';
 
 	let {
-		projectFolder,
 		projectSession,
 		deck,
 		trigger
 	}: {
-		projectFolder: FsDir;
 		projectSession: ProjectSession;
 		deck: ComponentFileStructure;
 		trigger: Snippet<[{ props: Record<string, unknown> }]>;
@@ -68,7 +65,7 @@
 			return;
 		}
 
-		const projectName = projectFolder.name;
+		const projectName = projectSession.name;
 		submitting = true;
 		const moved = await projectSession.renameComponent(oldName, newName);
 		if (moved.error) {
@@ -122,7 +119,7 @@
 						<Button {...props} variant="outline" disabled={submitting}>Cancel</Button>
 					{/snippet}
 				</Dialog.Close>
-				<Button type="submit" disabled={submitting || !projectFolder}>
+				<Button type="submit" disabled={submitting}>
 					<TextCursorInput /> Rename deck
 				</Button>
 			</Dialog.Footer>

@@ -5,7 +5,9 @@
 	import Input from '$lib/components/ui/input/input.svelte';
 	import * as Popover from '$lib/components/ui/popover';
 	import * as Sidebar from '$lib/components/ui/sidebar';
-	import { Check, Copy, Share2 } from '@lucide/svelte';
+	import Check from '@lucide/svelte/icons/check';
+	import Copy from '@lucide/svelte/icons/copy';
+	import Share2 from '@lucide/svelte/icons/share-2';
 	import { Ok, tryAsync } from 'wellcrafted/result';
 
 	let { session }: { session: ProjectSession } = $props();

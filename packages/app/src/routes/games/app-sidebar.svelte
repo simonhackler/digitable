@@ -13,9 +13,9 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import PlaySidebarMenu from './play-sidebar-menu.svelte';
-	import { FsError, type FsDir } from '$lib/components/file-browser/adapters/adapter';
+	import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
 	import Button from '$lib/components/ui/button/button.svelte';
-	import { UserRound } from '@lucide/svelte';
+	import UserRound from '@lucide/svelte/icons/user-round';
 	import type { ProjectSession, RemotePresenceState } from '$lib/collaboration';
 	import ProjectBranches from './project-branches.svelte';
 	import ShareProjectPopover from './share-project-popover.svelte';
@@ -38,13 +38,6 @@
 		const game = games.find((game) => game.name === page.params.gameName);
 		return game ?? null;
 	});
-
-	const activeName = $derived(page.params.gameName);
-	let projectFolderResult = $derived(
-		activeName
-			? await fileSystem.openDir(activeName)
-			: FsError.NotFound({ operation: 'openDir', path: '' })
-	);
 
 	let user = $derived(page.data.user);
 	let projectsRootError = $state('');
@@ -93,20 +86,11 @@
 			{/key}
 		{/if}
 	</Sidebar.Header>
-	{#if projectFolderResult.error}
-		<!-- Todo display error -->
-	{:else}
+	{#if projectSession && activeProject}
 		<Sidebar.Content>
-			{#if projectSession}
-				{#key projectSession}
-					<CreateMenu
-						activeGame={activeProject}
-						fileSystem={projectFolderResult.data}
-						{projectSession}
-						{peers}
-					/>
-				{/key}
-			{/if}
+			{#key projectSession}
+				<CreateMenu activeGame={activeProject} {projectSession} {peers} />
+			{/key}
 			<ExportMenu activeGame={activeProject} {peers} />
 			<PlaySidebarMenu activeGame={activeProject} {peers} />
 			<Sidebar.Group />

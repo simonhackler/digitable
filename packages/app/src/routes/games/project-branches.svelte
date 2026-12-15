@@ -12,12 +12,17 @@
 		ProjectHistoryDocument,
 		ProjectSession
 	} from '$lib/collaboration';
-	import { GitBranch, History, GitFork, GitMerge, MoreHorizontal, RotateCcw } from '@lucide/svelte';
+	import GitBranch from '@lucide/svelte/icons/git-branch';
+	import History from '@lucide/svelte/icons/history';
+	import GitFork from '@lucide/svelte/icons/git-fork';
+	import GitMerge from '@lucide/svelte/icons/git-merge';
+	import MoreHorizontal from '@lucide/svelte/icons/ellipsis';
+	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+	import { branchCheckpoints } from '$lib/collaboration/project-history';
 	import { onMount } from 'svelte';
-	import ProjectMergeDialog from './project-merge-dialog.svelte';
 
 	let { session }: { session: ProjectSession } = $props();
-	let historyUpdate = $state<ProjectHistoryDocument>();
+	let historyUpdate = $state.raw<ProjectHistoryDocument>();
 	const history = $derived(historyUpdate ?? session.getHistory());
 	let historyOpen = $state(false);
 	let pending = $state(false);
@@ -32,10 +37,9 @@
 			.filter(([, value]) => value.deletedAt === undefined && value.mergedAt === undefined)
 			.sort((left, right) => left[1].createdAt - right[1].createdAt)
 	);
-	const checkpoints = $derived(
-		Object.values(history.checkpoints)
-			.filter((checkpoint) => checkpoint.branchId === activeBranchId)
-			.sort((left, right) => right.createdAt - left.createdAt)
+	const checkpoints = $derived(branchCheckpoints(history, activeBranchId));
+	const merges = $derived(
+		new Map(Object.values(history.merges).map((merge) => [merge.resultCheckpointId, merge]))
 	);
 	const chronological = $derived([...checkpoints].reverse());
 	const checkpointIndex = $derived(
@@ -204,7 +208,9 @@
 </Sidebar.Menu>
 
 <Sheet.Root bind:open={historyOpen}>
-	<Sheet.Content class="w-full sm:max-w-xl">
+	<Sheet.Content
+		class="w-full data-[state=closed]:duration-100 data-[state=open]:duration-150 motion-reduce:animate-none sm:max-w-xl"
+	>
 		<Sheet.Header>
 			<Sheet.Title>{branch?.name ?? 'Main'} history</Sheet.Title>
 			<Sheet.Description>
@@ -252,9 +258,7 @@
 			{/if}
 			<div class="relative space-y-2 border-l pl-4">
 				{#each checkpoints as checkpoint (checkpoint.id)}
-					{@const merge = Object.values(history.merges).find(
-						(candidate) => candidate.resultCheckpointId === checkpoint.id
-					)}
+					{@const merge = merges.get(checkpoint.id)}
 					<div
 						class="bg-card space-y-2 rounded-lg border p-3 shadow-xs"
 						role="group"
@@ -314,5 +318,7 @@
 </Sheet.Root>
 
 {#if mergeOpen}
-	<ProjectMergeDialog bind:open={mergeOpen} {session} />
+	{#await import('./project-merge-dialog.svelte') then { default: ProjectMergeDialog }}
+		<ProjectMergeDialog bind:open={mergeOpen} {session} />
+	{/await}
 {/if}

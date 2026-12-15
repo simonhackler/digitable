@@ -1,6 +1,6 @@
 import { FsError, type FsDir, type FsResult } from '$lib/components/file-browser/adapters/adapter';
 import {
-	readProjectsRootMarker,
+	parseProjectsRootMarker,
 	writeProjectsRootMarker,
 	PROJECTS_ROOT_MARKER
 } from './projects-root';
@@ -42,13 +42,13 @@ export async function migrateProjectLayout(
 	fileSystem: FsDir,
 	projectName: string,
 	appVersion = 'dev'
-): Promise<FsResult<void>> {
+): Promise<FsResult<FsDir>> {
 	return withProjectLock(`migration:${projectName}`, async () => {
 		const project = await fileSystem.openDir(projectName);
 		if (project.error) return project;
 		const marker = await project.data.readText(PROJECTS_ROOT_MARKER);
 		if (marker.error && marker.error.name !== 'NotFoundError') return marker;
-		const version = marker.error ? undefined : await readProjectsRootMarker(project.data);
+		const version = marker.error ? undefined : parseProjectsRootMarker(marker.data);
 		if (version?.error)
 			return FsError.Failed({
 				operation: 'readText',
@@ -56,7 +56,7 @@ export async function migrateProjectLayout(
 				cause: version.error
 			});
 		const current = version?.data?.digitableVersion;
-		if (current === DIGITABLE_VERSION) return { data: undefined, error: null };
+		if (current === DIGITABLE_VERSION) return project;
 		if (current && !projectMigrations.some((migration) => migration.targetVersion === current)) {
 			return FsError.Failed({
 				operation: 'readText',
@@ -76,7 +76,7 @@ export async function migrateProjectLayout(
 				path: PROJECTS_ROOT_MARKER,
 				cause: written.error
 			});
-		return { data: undefined, error: null };
+		return project;
 	});
 }
 

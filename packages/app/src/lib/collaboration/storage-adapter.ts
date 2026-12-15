@@ -1,7 +1,26 @@
 import { joinFsPath, type FsDir } from '$lib/components/file-browser/adapters/adapter';
-import type { Chunk, StorageAdapterInterface, StorageKey } from '@automerge/automerge-repo';
+import type { Chunk, Repo, StorageAdapterInterface, StorageKey } from '@automerge/automerge-repo';
 import { readFile, removeFile, writeFile } from './filesystem';
 import { withProjectLock } from './project-lock';
+
+/** Repo's autosave and explicit flush share this subsystem. Join saves before
+ * compression, not at the adapter (where both snapshots already exist).
+ * Automerge supplies the same immutable document until its heads change. */
+export function coalesceProjectSaves(repo: Repo) {
+	const storage = repo.storageSubsystem;
+	if (!storage) return;
+	const save = storage.saveDoc.bind(storage);
+	const pending = new Map<string, { document: unknown; promise: Promise<void> }>();
+	storage.saveDoc = (id, document) => {
+		const active = pending.get(id);
+		if (active && active.document === document) return active.promise;
+		const promise = save(id, document).finally(() => {
+			if (pending.get(id)?.promise === promise) pending.delete(id);
+		});
+		pending.set(id, { document, promise });
+		return promise;
+	};
+}
 
 export class FsDirStorageAdapter implements StorageAdapterInterface {
 	// Prefix operations always include the document ID. Keep every operation

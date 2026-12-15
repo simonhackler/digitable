@@ -4,7 +4,9 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { getGamesContext } from './context.js';
 	import { goto } from '$app/navigation';
-	import { Plus, FolderOpen, Link2 } from '@lucide/svelte';
+	import Plus from '@lucide/svelte/icons/plus';
+	import FolderOpen from '@lucide/svelte/icons/folder-open';
+	import Link2 from '@lucide/svelte/icons/link-2';
 	import { resolve } from '$app/paths';
 	import CreateGamePopover from './create-game-popover.svelte';
 	import GameTopBar from './game-top-bar.svelte';

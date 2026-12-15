@@ -5,6 +5,7 @@
 	"type": "module",
 	"svelte": "./src/lib/index.ts",
 	"exports": {
+		"./document": "./src/lib/document.ts",
 		".": {
 			"svelte": "./src/lib/index.ts",
 			"default": "./src/lib/index.ts"

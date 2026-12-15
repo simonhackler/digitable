@@ -7,7 +7,7 @@ import {
 	storeSvgDocument,
 	type SvgDocument,
 	type StoredSvgDocument
-} from '@svg-table/svgeditor';
+} from '@svg-table/svgeditor/document';
 import type { MemberMaterializer } from './materializer';
 import { isTextFileDocument, type TextFileDocument } from './model';
 import { textFileMaterializer } from './text-file';

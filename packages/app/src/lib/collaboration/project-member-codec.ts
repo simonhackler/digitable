@@ -1,5 +1,5 @@
 import type { DocHandle } from '@automerge/automerge-repo';
-import { storeSvgDocument } from '@svg-table/svgeditor';
+import { storeSvgDocument } from '@svg-table/svgeditor/document';
 import { componentDataMaterializer } from './component-data';
 import { decodeText, encodeText } from './filesystem';
 import { gameMetadataMaterializer } from './game-metadata';

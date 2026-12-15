@@ -1,7 +1,7 @@
 import { joinFsPath, parseFsPath, type FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { hashBytes, readFile } from './filesystem';
-import { seedProjectMember } from './project-member-codec';
-import type { ProjectMemberDocument, ProjectMemberKind } from './model';
+import { seedProjectMember, type ProjectMemberSeed } from './project-member-codec';
+import type { ProjectMemberKind } from './model';
 
 export type ProjectFileSource = {
 	path: string;
@@ -9,7 +9,7 @@ export type ProjectFileSource = {
 	componentName?: string;
 	side?: 'front' | 'back';
 	snapshot: ProjectFileFingerprint;
-	document(): Promise<ProjectMemberDocument>;
+	seed(): ProjectMemberSeed;
 };
 
 export type ProjectFileFingerprint = {
@@ -26,9 +26,11 @@ export function projectComponentId(): string {
 
 export async function scanProjectFiles(
 	project: FsDir,
-	requestedPaths?: readonly string[]
+	requestedPaths?: readonly string[],
+	knownMutable?: ReadonlySet<string>
 ): Promise<{
 	files: ProjectFileSource[];
+	present: Set<string>;
 	scope: readonly string[] | null;
 }> {
 	const paths = requestedPaths
@@ -45,21 +47,25 @@ export async function scanProjectFiles(
 			]
 		: await walkKnownFiles(project);
 	const files: ProjectFileSource[] = [];
+	const present = new Set<string>();
 	for (let index = 0; index < paths.length; index += 4) {
 		files.push(
 			...(
 				await Promise.all(
 					paths.slice(index, index + 4).map(async (path) => {
 						const file = await readFile(project, path);
-						return file
-							? [await projectFileSource(path, new Uint8Array(await file.arrayBuffer()))]
-							: [];
+						if (!file) return [];
+						present.add(path);
+						// Only check existence for mutable members. Reconciliation reads
+						// and hashes their contents under the project lock.
+						if (knownMutable?.has(path)) return [];
+						return [await projectFileSource(path, new Uint8Array(await file.arrayBuffer()))];
 					})
 				)
 			).flat()
 		);
 	}
-	return { files, scope: requestedPaths ?? null };
+	return { files, present, scope: requestedPaths ?? null };
 }
 
 export async function projectFileSource(
@@ -75,10 +81,7 @@ export async function projectFileSource(
 		path,
 		...classification,
 		snapshot: { hash },
-		async document() {
-			return seedProjectMember(classification.kind, bytes, { hash, allowMissingIds: true })
-				.document;
-		}
+		seed: () => seedProjectMember(classification.kind, bytes, { hash, allowMissingIds: true })
 	};
 }
 

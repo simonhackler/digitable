@@ -50,6 +50,9 @@ export class CommandRoom<Metadata = Record<string, unknown>, Auth = unknown> ext
 
 	onCreate(_options?: unknown) {
 		logger.info('CommandRoom created');
+		// Local tables have no playtest metadata. Keep them out of the
+		// lobby's initial query as well as its realtime updates.
+		if (this.roomName === 'my_room') void this.setMatchmaking({ unlisted: true });
 		this.state = new BoardGameRoomState();
 		this.state.phase = 'playing';
 		this.onMessage('cmd', (client, message) => {

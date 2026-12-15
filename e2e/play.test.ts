@@ -1314,6 +1314,16 @@ test('western-cards play mode loads within budget and keeps the surface fixed to
 
 	const loadMs = performance.now() - start;
 	console.log(`western-cards play load benchmark: ${Math.round(loadMs)}ms`);
+	await expect
+		.poll(async () => {
+			const state = await pixiState(page);
+			return [firstStackId!, state.handCardIds[0]].every((id) => state.texturedIds?.includes(id));
+		})
+		.toBe(true);
+	test.info().annotations.push({
+		type: 'benchmark',
+		description: `western-cards textured stack and hand ${Math.round(performance.now() - start)}ms`
+	});
 	test.info().annotations.push({
 		type: 'benchmark',
 		description: `western-cards play load ${Math.round(loadMs)}ms`

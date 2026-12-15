@@ -13,7 +13,11 @@ import type {
 	SvgInteractionKind,
 	SvgInteractionPreview
 } from '@svg-table/svgeditor';
-import { isSvgClaimDomain, isSvgInteractionKind, svgInteractionClaims } from '@svg-table/svgeditor';
+import {
+	isSvgClaimDomain,
+	isSvgInteractionKind,
+	svgInteractionClaims
+} from '@svg-table/svgeditor/document';
 import type { ProjectDocument } from './model';
 
 const NAMESPACE = 'svg-table/project-svg-interactions';

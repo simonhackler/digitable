@@ -41,29 +41,28 @@ function rewriteText(value: string, rewrites: readonly (readonly [RegExp, string
 	);
 }
 
-async function rewriteFiles(
-	dir: FsDir,
-	path: string,
-	shouldRewrite: (fileName: string) => boolean,
-	rewrite: (text: string) => string
-): Promise<FsResult<void>> {
+async function rewriteFiles(dir: FsDir, path: string): Promise<FsResult<void>> {
 	const entries = await dir.list(path);
 	if (entries.error) return entries;
 
 	for (const entry of entries.data) {
 		const entryPath = joinFsPath(path, entry.name);
 		if (entry.kind === 'directory') {
-			const rewritten = await rewriteFiles(dir, entryPath, shouldRewrite, rewrite);
+			const rewritten = await rewriteFiles(dir, entryPath);
 			if (rewritten.error) return rewritten;
 			continue;
 		}
 
-		if (!shouldRewrite(entry.name)) continue;
+		const name = entry.name.toLowerCase();
+		if (!name.endsWith('.csv') && !name.endsWith('.svg')) continue;
 
 		const current = await dir.readText(entryPath);
 		if (current.error) return current;
 
-		const next = rewrite(current.data);
+		const next = rewriteText(
+			current.data,
+			name.endsWith('.csv') ? csvReferenceRewrites : svgReferenceRewrites
+		);
 		if (next === current.data) continue;
 
 		const written = await dir.write(entryPath, next);
@@ -104,21 +103,8 @@ export async function migrateLegacyProjectLayout(
 		if (moved.error) return moved;
 	}
 
-	const svgRewritten = await rewriteFiles(
-		projectDir.data,
-		COMPONENTS_DIR,
-		(name) => name.toLowerCase().endsWith('.svg'),
-		(text) => rewriteText(text, svgReferenceRewrites)
-	);
-	if (svgRewritten.error && svgRewritten.error.name !== 'NotFoundError') return svgRewritten;
-
-	const csvRewritten = await rewriteFiles(
-		projectDir.data,
-		COMPONENTS_DIR,
-		(name) => name.toLowerCase().endsWith('.csv'),
-		(text) => rewriteText(text, csvReferenceRewrites)
-	);
-	if (csvRewritten.error && csvRewritten.error.name !== 'NotFoundError') return csvRewritten;
+	const rewritten = await rewriteFiles(projectDir.data, COMPONENTS_DIR);
+	if (rewritten.error && rewritten.error.name !== 'NotFoundError') return rewritten;
 
 	return { data: undefined, error: null };
 }

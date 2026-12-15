@@ -13,6 +13,7 @@ import {
 } from './model';
 import {
 	isProjectMemberDocument,
+	projectIndex,
 	resolveProjectGraph,
 	sameHeads,
 	type ProjectGraph
@@ -85,23 +86,23 @@ export async function recordProjectCheckpoint(
 		const checkpoint = await checkpointFromGraph(repo, branchId, graph, message ?? 'Project edit');
 		while (true) {
 			const history = historyHandle.doc();
-			const existing = Object.values(history?.checkpoints ?? {}).find(
-				(candidate) => candidate.branchId === branchId && sameCheckpointState(candidate, checkpoint)
-			);
+			assert(history, 'The project history is unavailable while checkpointing.');
+			const match = history.checkpoints[checkpoint.id];
+			if (match && match.branchId === branchId && sameCheckpointState(match, checkpoint))
+				return match.id;
+			// Older manifests may have non-deterministic IDs.
+			const branch = branchCheckpoints(history, branchId);
+			const existing = branch.find((candidate) => sameCheckpointState(candidate, checkpoint));
 			if (existing) return existing.id;
-			const previous = history ? branchCheckpoints(history, branchId)[0] : undefined;
+			const previous = branch[0];
 			checkpoint.message =
 				automatic && previous
 					? await describeProjectCheckpoint(repo, previous, checkpoint).catch(() => 'Project edit')
 					: (message ?? 'Project edit');
 
-			const latest = historyHandle.doc();
-			const duplicate = Object.values(latest?.checkpoints ?? {}).find(
-				(candidate) => candidate.branchId === branchId && sameCheckpointState(candidate, checkpoint)
-			);
-			if (duplicate) return duplicate.id;
-			const latestPrevious = latest ? branchCheckpoints(latest, branchId)[0] : undefined;
-			if (automatic && latestPrevious?.id !== previous?.id) continue;
+			// Only a concurrent history change can invalidate the duplicate and
+			// predecessor checks while resolving the two immutable views.
+			if (historyHandle.doc() !== history) continue;
 
 			historyHandle.change(
 				(document) => {
@@ -408,13 +409,21 @@ export function deleteProjectBranch(
 	});
 }
 
+const branches = new WeakMap<ProjectHistoryDocument, Map<ProjectBranchId, ProjectCheckpoint[]>>();
+
 export function branchCheckpoints(
 	history: ProjectHistoryDocument,
 	branchId: ProjectBranchId
-): ProjectCheckpoint[] {
-	return Object.values(history.checkpoints)
+): readonly ProjectCheckpoint[] {
+	const index = branches.get(history) ?? new Map<ProjectBranchId, ProjectCheckpoint[]>();
+	const cached = index.get(branchId);
+	if (cached) return cached;
+	const checkpoints = Object.values(history.checkpoints)
 		.filter((checkpoint) => checkpoint.branchId === branchId)
 		.sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id));
+	index.set(branchId, checkpoints);
+	branches.set(history, index);
+	return checkpoints;
 }
 
 async function checkpointFromGraph(
@@ -424,8 +433,9 @@ async function checkpointFromGraph(
 	message: string
 ): Promise<ProjectCheckpoint> {
 	const rootHeads = graph.projectHandle.heads();
-	const project = graph.projectHandle.view(rootHeads).doc();
-	assert(isProjectDocument(project), 'The project root is unavailable while checkpointing.');
+	const project = graph.projectHandle.doc();
+	assert(project, 'The project root is unavailable while checkpointing.');
+	projectIndex(project);
 	const resolved = await Promise.all(
 		Object.entries(project.members).map(async ([memberId, member]) => {
 			const current = graph.memberHandles.get(memberId);

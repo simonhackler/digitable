@@ -3,10 +3,8 @@ import { projectMemberCodec } from './project-member-codec';
 import {
 	GAME_METADATA_MEMBER_ID,
 	isGameMetadataDocument,
-	isMarkdownFileDocument,
 	isProjectDocument,
 	type GameMetadataDocument,
-	type MarkdownFileDocument,
 	type ProjectCheckpoint,
 	type ProjectDocument,
 	type ProjectMemberDocument
@@ -17,8 +15,7 @@ import {
 	projectMemberId,
 	type ProjectFileSource
 } from './project-files';
-import { applyMarkdown } from './markdown/markdown-codec';
-import { Err, tryAsync } from 'wellcrafted/result';
+import { Err, trySync } from 'wellcrafted/result';
 
 export type ProjectGraph = {
 	projectHandle: DocHandle<ProjectDocument>;
@@ -49,8 +46,7 @@ export async function createProjectGraph(
 	onInvalid?: (path: string, cause: unknown) => void
 ): Promise<ProjectGraph> {
 	const metadata = sources.find((source) => source.kind === 'game-metadata');
-	const metadataDocument = await metadata?.document();
-	if (!metadata || !metadataDocument || !isGameMetadataDocument(metadataDocument)) {
+	if (!metadata) {
 		throw new Error('Project is missing valid game.json metadata.');
 	}
 	const componentIds = new Map<string, string>();
@@ -66,7 +62,7 @@ export async function createProjectGraph(
 	);
 	const memberHandles = new Map<string, DocHandle<ProjectMemberDocument>>();
 	for (const source of sources) {
-		const parsed = await tryAsync({ try: () => source.document(), catch: (cause) => Err(cause) });
+		const parsed = trySync({ try: source.seed, catch: (cause) => Err(cause) });
 		if (parsed.error) {
 			if (!onInvalid || source.kind === 'game-metadata') throw parsed.error;
 			// Keep invalid source files on disk. The loader reports them per file and
@@ -75,10 +71,7 @@ export async function createProjectGraph(
 			continue;
 		}
 		const id = source.kind === 'game-metadata' ? GAME_METADATA_MEMBER_ID : projectMemberId();
-		const handle = await createProjectMemberHandle(repo, {
-			...source,
-			document: async () => parsed.data!
-		});
+		const handle = createProjectMemberHandle(repo, source, parsed.data!);
 		const componentId = source.componentName ? componentIds.get(source.componentName) : undefined;
 		members[id] = {
 			kind: source.kind,
@@ -103,19 +96,13 @@ export async function createProjectGraph(
 	return graphFromHandles(projectHandle, projectHandle.doc()!, memberHandles);
 }
 
-export async function createProjectMemberHandle(
+export function createProjectMemberHandle(
 	repo: Repo,
-	source: ProjectFileSource
-): Promise<DocHandle<ProjectMemberDocument>> {
-	const handle = repo.create<ProjectMemberDocument>(await source.document());
-	if (source.kind !== 'rules') return handle;
-	const document = handle.doc();
-	if (!isMarkdownFileDocument(document))
-		throw new Error('New rules document has an invalid format.');
-	const markdown = document.content;
-	handle.change((value) => applyMarkdown(value as MarkdownFileDocument, markdown), {
-		message: `Import ${source.path}`
-	});
+	source: ProjectFileSource,
+	seed = source.seed()
+): DocHandle<ProjectMemberDocument> {
+	const handle = repo.create<ProjectMemberDocument>(seed.document);
+	if (seed.initialize) handle.change(seed.initialize, { message: `Import ${source.path}` });
 	return handle;
 }
 

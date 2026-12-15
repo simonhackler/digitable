@@ -4,7 +4,7 @@
 	import * as Sidebar from '$lib/components/ui/sidebar/index.js';
 	import { useSidebar } from '$lib/components/ui/sidebar/index.js';
 	import ChevronsUpDownIcon from '@lucide/svelte/icons/chevrons-up-down';
-	import { Plus } from '@lucide/svelte';
+	import Plus from '@lucide/svelte/icons/plus';
 	import type { Game } from './types.js';
 	import CreateGamePopover from './create-game-popover.svelte';
 	import { peersOnProjectPages, type RemotePresenceState } from '$lib/collaboration';

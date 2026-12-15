@@ -2,8 +2,6 @@ import { Ok } from 'wellcrafted/result';
 import { observeDirectory } from '../watch';
 import {
 	FsError,
-	basename,
-	dirname,
 	fsCause,
 	fsFailed,
 	joinFsPath,
@@ -204,12 +202,9 @@ export class OPFSAdapter implements FsDir {
 				expected: 'file'
 			},
 			async () => {
-				const parent = dirname(path);
-				if (parent) await this.getDirectoryHandle(parent, true);
-
-				const { parent: parentPath, name } = this.splitPath(path);
-				const dir = parentPath ? await this.getDirectoryHandle(parentPath) : this.root;
-				const fileHandle = await dir.getFileHandle(name || basename(path), { create: true });
+				const { parent, name } = this.splitPath(path);
+				const dir = parent ? await this.getDirectoryHandle(parent, true) : this.root;
+				const fileHandle = await dir.getFileHandle(name, { create: true });
 				let writable: FileSystemWritableFileStream | undefined;
 
 				try {

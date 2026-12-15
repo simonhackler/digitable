@@ -4,7 +4,7 @@ import {
 	isStoredSvgDocument,
 	type SvgDocumentBinding,
 	type StoredSvgDocument
-} from '@svg-table/svgeditor';
+} from '@svg-table/svgeditor/document';
 import { untrack } from 'svelte';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import type { ProjectDependencies, RequiredDocuments } from './dependencies';

@@ -2,18 +2,14 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { Plus } from '@lucide/svelte';
+	import Plus from '@lucide/svelte/icons/plus';
 	import * as Popover from '$lib/components/ui/popover/index.js';
 	import Input from '$lib/components/ui/input/input.svelte';
 	import { navigateToCreateGameSchema } from './schemas.js';
 	import type { Snippet } from 'svelte';
-	import { getFileSystemContext } from './context.js';
+	import { getFileSystemContext, getStartProject } from './context.js';
 	import { parseFsPath } from '$lib/components/file-browser/adapters/adapter';
-	import {
-		createProject,
-		gameMetadataMaterializer,
-		type GameMetadataDocument
-	} from '$lib/collaboration';
+	import { gameMetadataMaterializer, type GameMetadataDocument } from '$lib/collaboration';
 	import { DIGITABLE_VERSION } from '$lib/workspace/digitable-version';
 	import { withProjectLock } from '$lib/collaboration/project-lock';
 
@@ -24,6 +20,7 @@
 
 	let { trigger, open = $bindable(false) }: Props = $props();
 	const fileSystem = getFileSystemContext();
+	const startProject = getStartProject();
 	let gameName = $state('');
 	let nameError = $state('');
 	let creationError = $state('');
@@ -62,9 +59,17 @@
 
 			const project = await fileSystem.ensureDir(folderName);
 			if (project.error) return project;
-			const written = await createProject(project.data, [
-				{ path: 'game.json', data: gameMetadataMaterializer.serialize(metadata) }
-			]);
+			const searchParams = new URLSearchParams({ gameName });
+			const written = await startProject(
+				folderName,
+				{
+					initial: [
+						{ path: 'game.json', data: gameMetadataMaterializer.serialize(metadata) },
+						{ path: 'rules.md', data: '' }
+					]
+				},
+				() => goto(resolve(`/games/${folderName}?${searchParams}`))
+			);
 			if (written.error) await fileSystem.remove(folderName, { recursive: true });
 			return written;
 		});
@@ -75,8 +80,6 @@
 		}
 
 		open = false;
-		const searchParams = new URLSearchParams({ gameName });
-		await goto(resolve(`/games/${folderName}?${searchParams}`));
 		isCreating = false;
 	}
 

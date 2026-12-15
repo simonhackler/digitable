@@ -5,7 +5,8 @@
 	import PlusIcon from '@lucide/svelte/icons/plus';
 	import * as Form from '$lib/components/ui/form/index.js';
 	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import { LoaderCircle } from '@lucide/svelte';
+	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+	import { fromAction } from 'svelte/attachments';
 	import type { Game } from './types.js';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Input } from '$lib/components/ui/input/index.js';
@@ -95,7 +96,11 @@
 		width: number | string,
 		height: number | string
 	) {
-		const path = `/games/${activeGame.name}/decks/${deckName}/editor`;
+		const path = resolve('/games/[gameName]/decks/[deckName]/editor', {
+			gameName: activeGame.name,
+			deckName
+		});
+		void preloadCode(path);
 		const normalizedWidth = Number(String(width).replace(',', '.'));
 		const normalizedHeight = Number(String(height).replace(',', '.'));
 		const frontSvg = createEmptySvg(normalizedWidth, normalizedHeight);
@@ -119,8 +124,7 @@
 		}
 
 		await tick();
-		// @ts-expect-error Weird sveltekit typing
-		await goto(resolve(path));
+		await goto(path);
 
 		resetCreateDeckForm();
 		return true;
@@ -228,7 +232,7 @@
 	<Dialog.Content>
 		<Dialog.Header>
 			<Dialog.Title>New deck</Dialog.Title>
-			<form use:enhance class="space-y-3">
+			<form {@attach fromAction(enhance)} class="space-y-3">
 				<div class="space-y-1">
 					<div class="text-sm font-medium">Deck type</div>
 					<Select.Root type="single" bind:value={deckMode}>

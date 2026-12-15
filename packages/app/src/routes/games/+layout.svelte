@@ -9,9 +9,10 @@
 		setActiveProjectState,
 		setFileSystemContext,
 		setGamesContext,
+		setStartProject,
 		type ActiveProjectState
 	} from './context';
-	import { generateAgentFiles } from '$lib/utils/agent-generator.js';
+	import { member } from '$lib/collaboration/dependencies';
 	import { DevProjectsAdapter } from '$lib/dev-projects/adapter';
 	import { observeProjects } from '$lib/workspace/project-discovery';
 	import { Button } from '$lib/components/ui/button';
@@ -26,6 +27,7 @@
 		openProjectSession,
 		projectPresencePage,
 		setPresenceSurfaceRegistry,
+		type OpenProjectSessionOptions,
 		type ProjectSession
 	} from '$lib/collaboration';
 	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
@@ -84,6 +86,41 @@
 	let closing = Promise.resolve<Awaited<ReturnType<ProjectSession['close']>>>(Ok(undefined));
 	let opening: Promise<void> = Promise.resolve();
 	let openingTarget: { adapter: FsDir | null; view: string } | undefined;
+	let staged:
+		| { session: ProjectSession; options: OpenProjectSessionOptions; claimed: boolean }
+		| undefined;
+
+	// Keep the current view alive until creation/join succeeds. Navigation
+	// claims the new session synchronously; cancelled transitions release it.
+	setStartProject(async (name, input, navigate) => {
+		const generation = projectGeneration;
+		if (!fileSystem) return { error: { message: 'No workspace selected.' } };
+		const directory = await migrateProjectLayout(fileSystem, name, appVersion);
+		if (directory.error) return directory;
+		const options: OpenProjectSessionOptions = {
+			...input,
+			network: createProjectNetwork(window.location.href, Boolean(page.data.user)),
+			saveDebounceMs: 0
+		};
+		const opened = await openProjectSession(directory.data, options);
+		if (opened.error) return opened;
+		const session = opened.data;
+		const target = { session, options, claimed: false };
+		try {
+			// Publish the workspace entry before navigation. Other members can
+			// continue projecting while the user works on the details page.
+			await session.require({ metadata: member('game.json') });
+			const error = session.documents.errors.find((error) => error.path === 'game.json');
+			if (error) return { error };
+			if (generation !== projectGeneration || staged) return { error: null };
+			staged = target;
+			await navigate();
+			return { error: null };
+		} finally {
+			if (staged === target) staged = undefined;
+			if (!target.claimed) await session.close();
+		}
+	});
 
 	function configurePresence(session: ProjectSession): void {
 		session.presence.setParticipant({ displayName: page.data.user?.name || 'Collaborator' });
@@ -131,6 +168,12 @@
 			return;
 		}
 		const generation = ++projectGeneration;
+		const transfer =
+			staged && staged.session.name === gameName && !activeCheckpointId ? staged : undefined;
+		if (transfer) {
+			transfer.claimed = true;
+			staged = undefined;
+		}
 		openingTarget = { adapter: fileSystem, view: activeViewKey };
 		const previous = activeProjectState.current;
 		activeProjectState.current = null;
@@ -146,34 +189,29 @@
 		}
 		await opening;
 		const closed = await closing;
-		if (generation !== projectGeneration || !fileSystem || !gameName) return;
+		if (generation !== projectGeneration || !fileSystem || !gameName) {
+			await transfer?.session.close();
+			return;
+		}
 		if (closed.error) {
+			await transfer?.session.close();
 			closing = Promise.resolve(Ok(undefined));
 			activeProjectState.phase = 'error';
 			activeProjectState.error = closed.error.message;
 			return;
 		}
-		const migrated = await migrateProjectLayout(fileSystem, gameName, appVersion);
+		const projectDir = transfer
+			? undefined
+			: await migrateProjectLayout(fileSystem, gameName, appVersion);
 		if (generation !== projectGeneration) return;
-		if (migrated.error) {
-			activeProjectState.phase = 'error';
-			activeProjectState.error = migrated.error.message;
-			return;
-		}
-
-		const projectDir = await fileSystem.openDir(gameName);
-		if (generation !== projectGeneration) return;
-		if (projectDir.error) {
+		if (projectDir?.error) {
 			activeProjectState.phase = 'error';
 			activeProjectState.error = projectDir.error.message;
 			return;
 		}
 
 		let openingError: string | null = null;
-		const pending = openProjectSession(projectDir.data, {
-			network: createProjectNetwork(window.location.href, Boolean(page.data.user)),
-			saveDebounceMs: 0,
-			checkpointId: activeCheckpointId,
+		const events: OpenProjectSessionOptions = {
 			onBackground: (status) => {
 				if (generation === projectGeneration) activeProjectState.background = status;
 			},
@@ -197,7 +235,16 @@
 					activeProjectState.error = status.message;
 				}
 			}
-		});
+		};
+		if (transfer) Object.assign(transfer.options, events);
+		const pending = transfer
+			? Promise.resolve(Ok(transfer.session))
+			: openProjectSession(projectDir!.data, {
+					...events,
+					network: createProjectNetwork(window.location.href, Boolean(page.data.user)),
+					saveDebounceMs: 0,
+					checkpointId: activeCheckpointId
+				});
 		const completion = pending.then(async (opened) => {
 			if (generation === projectGeneration || opened.error) return;
 			closing = opened.data.close();
@@ -264,7 +311,10 @@
 			if (generation !== workspaceGeneration) return stop();
 			stopDiscovery = stop;
 		});
-		if (!(adapter instanceof DevProjectsAdapter)) void generateAgentFiles(adapter);
+		if (!(adapter instanceof DevProjectsAdapter))
+			void import('$lib/utils/agent-generator.js').then(({ generateAgentFiles }) =>
+				generateAgentFiles(adapter)
+			);
 		await openActiveProject(adapter, page.params.gameName);
 	}
 

@@ -224,7 +224,7 @@ export function generateSvg(
 	svgTemplate: SVGSVGElement,
 	headers: string[],
 	row: string[],
-	imagePaths: Map<string, string>,
+	imagePaths: Map<string, string> | undefined,
 	options: { columnPrefix?: string } = {}
 ): SVGSVGElement {
 	const svg = svgTemplate.cloneNode(true) as SVGSVGElement;
@@ -283,13 +283,14 @@ export function initialSetupForSvgItem(
 	svg: SVGSVGElement,
 	elementId: string,
 	data: string,
-	imagePaths: Map<string, string>
+	imagePaths: Map<string, string> | undefined
 ): SVGTextElement | null {
 	const el = svg.getElementById(elementId) as SVGGraphicsElement | null;
 	if (!el) {
 		return null;
 	} else if (el.tagName === 'image') {
-		const path = imagePaths.get(data) || '';
+		// Play resolves image references lazily, after choosing a rendering path.
+		const path = imagePaths ? imagePaths.get(data) || '' : data;
 		updateSvgImageLink(el, path);
 	}
 	if (el.tagName !== 'text') return null;

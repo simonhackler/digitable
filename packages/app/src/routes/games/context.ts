@@ -5,6 +5,7 @@ import type { ProjectDependencies, RequiredDocuments } from '$lib/collaboration/
 import type {
 	DocumentState,
 	GameMetadataDocument,
+	OpenProjectSessionOptions,
 	ProjectSession,
 	ProjectPresenceState,
 	ReconciliationStatus
@@ -45,6 +46,15 @@ export type ActiveProjectState = {
 };
 
 export const [getActiveProjectState, setActiveProjectState] = createContext<ActiveProjectState>();
+
+export const [getStartProject, setStartProject] =
+	createContext<
+		(
+			name: string,
+			options: Pick<OpenProjectSessionOptions, 'joinHistoryUrl' | 'initial'>,
+			navigate: () => Promise<void>
+		) => Promise<{ error: { message: string } | null }>
+	>();
 
 const [routeDocuments, setRouteDocuments] = createContext<() => object>();
 export { setRouteDocuments };

@@ -65,8 +65,12 @@ export async function hashBytes(bytes: Uint8Array): Promise<string> {
 
 	if (!hasher) {
 		hasher = new Worker(new URL('./hash.worker.ts', import.meta.url), { type: 'module' });
-		// The worker hashes synchronously, so replies arrive in request order.
-		hasher.onmessage = ({ data }: MessageEvent<string>) => pending.shift()?.resolve(data);
+		// All requests await the same initialization, then hash synchronously in order.
+		hasher.onmessage = ({ data }: MessageEvent<string | { error: string }>) => {
+			const request = pending.shift();
+			if (typeof data === 'string') request?.resolve(data);
+			else request?.reject(new Error(data.error));
+		};
 		hasher.onerror = (event) => {
 			hasher?.terminate();
 			hasher = undefined;

@@ -116,6 +116,13 @@ export async function readPendingMaterialization(
 	const path = pendingMaterializationPath(memberId);
 	const source = await readText(fs, path);
 	if (source === undefined) return undefined;
+	// OPFS creates the directory entry before committing the first writable
+	// stream. An unload here leaves a zero-byte journal, before the working
+	// file can have been touched. Non-empty corruption must still be reported.
+	if (source === '') {
+		await removeFile(fs, path);
+		return undefined;
+	}
 	const value = parseJson(source, path);
 	if (
 		!isObject(value) ||

@@ -8,7 +8,7 @@
 	import { Input } from '$lib/components/ui/input';
 	import { assert } from '$lib/utils/assert';
 	import { updateText } from '@automerge/automerge-repo';
-	import { CircleCheck } from '@lucide/svelte';
+	import CircleCheck from '@lucide/svelte/icons/circle-check';
 	import { createGameSchema, type CreateGameForm } from '../schemas.js';
 	import {
 		getActiveProjectContext,

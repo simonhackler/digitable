@@ -3,7 +3,9 @@
 	import { resolve } from '$app/paths';
 	import * as Collapsible from '$lib/components/ui/collapsible/index.js';
 	import * as Sidebar from '$lib/components/ui/sidebar/index.js';
-	import { Download, Gamepad2, Printer } from '@lucide/svelte';
+	import Download from '@lucide/svelte/icons/download';
+	import Gamepad2 from '@lucide/svelte/icons/gamepad-2';
+	import Printer from '@lucide/svelte/icons/printer';
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 	import type { Game } from './types.js';
 	import { peersOnProjectPages, type RemotePresenceState } from '$lib/collaboration';

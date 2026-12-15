@@ -130,6 +130,8 @@ Receiving sessions resolve the linked document with `repo.find()`, verify its BL
 
 Binary payloads do not inflate the root document. Previews read immutable assets directly from the Repo. The session shares in-flight reads by URL, caches verification by immutable document and Blob URLs by URL, hash and media type, and revokes them on close. A replacement has a new URL and hash. An unavailable preview does not delay editing. The spreadsheet mounts with its templates and rows, then links images in frame-sized batches with visible cards first.
 
+Play builds the room from card IDs and template dimensions. Pixi requests a face when it becomes visible, and the play surface caches its texture by template side and relevant row values. Ordinary background images are decoded once and drawn under the SVG overlay. Templates with interleaved paint, clipping, filters or other SVG-specific effects use a self-contained SVG so the browser preserves the original composition. The play surface releases its textures on teardown.
+
 ## Dynamic Inventory
 
 Automerge is authoritative. The project directory is a synchronized working copy, with its own accepted heads and content hashes. Each immutable root revision has a validated path-to-member index. The live and historical sessions share a reader that retains handles by member ID and deduplicates outstanding loads by URL. Historical reads select the checkpoint's exact heads.
@@ -169,6 +171,10 @@ Multi-file commands check destinations together, reconcile occupied paths, flush
 ## Bootstrap And Migration
 
 Initial imports bootstrap the recognized files, root and initial history before rendering. Reopening an existing project requires the active root and metadata; unrelated members can load in the background.
+
+Creation and invitation joins hand their open session to the games layout after metadata is ready. A cancelled navigation closes the unclaimed session. Concurrent Repo autosaves and explicit flushes of the same immutable document share one pending save, including its compression and durability result. Large files use a worker-local WASM BLAKE3 hasher with the same digest format as small files.
+
+Deck renames load the moved members and recheck their identities under the project lock. Deletions use the last durable projection to retire files. Neither operation waits for unrelated background loads. The normal projection recovery rules still preserve offline edits and unmanaged files.
 
 Projects created before Automerge bootstrap directly from their authoring files. Intermediate schemas created while this feature branch was under development are intentionally unsupported.
 

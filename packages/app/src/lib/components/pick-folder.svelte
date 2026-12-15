@@ -20,7 +20,8 @@
 	import { onMount } from 'svelte';
 	import * as AlertDialog from '$lib/components/ui/alert-dialog/index.js';
 	import { Button } from '$lib/components/ui/button';
-	import { Check, Copy } from '@lucide/svelte';
+	import Check from '@lucide/svelte/icons/check';
+	import Copy from '@lucide/svelte/icons/copy';
 
 	let { onSetProjectsAdapter }: { onSetProjectsAdapter: (adapter: FsDir) => Promise<void> } =
 		$props();

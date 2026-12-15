@@ -1,4 +1,4 @@
-import type { Application, Container, PointData } from 'pixi.js';
+import { Sprite, Texture, type Application, type Container, type PointData } from 'pixi.js';
 import type { Viewport } from 'pixi-viewport';
 import { CardContainer, type BoardGameItemNew } from '$lib/pixi/item';
 import type { HandContainer } from './HandContainer';
@@ -9,6 +9,7 @@ import { tableSlotCellPose } from './table-geometry';
 
 export interface PlayE2EState {
 	visibleStackIds: string[];
+	texturedIds: string[];
 	stackComponentIds: Record<string, string[]>;
 	visibleBoardCardIds: string[];
 	handCardIds: string[];
@@ -107,6 +108,13 @@ function toCanvasPoint(app: Application, global: PointData): { x: number; y: num
 	};
 }
 
+function textured(node: Container): boolean {
+	if (!node.visible || !node.renderable) return false;
+	if (node instanceof Sprite)
+		return node.texture !== Texture.WHITE && node.texture !== Texture.EMPTY;
+	return node.children.some(textured);
+}
+
 function cardFaceSnapshot(item: BoardGameItemNew) {
 	if (!(item.itemContainer instanceof CardContainer)) return null;
 
@@ -153,6 +161,7 @@ export function installPlayE2EBridge(
 	const bridge: PlayE2EBridge = {
 		state() {
 			const visibleStackIds: string[] = [];
+			const texturedIds: string[] = [];
 			const stackComponentIds: PlayE2EState['stackComponentIds'] = {};
 			const visibleBoardCardIds: string[] = [];
 			const handCardIds: string[] = [];
@@ -161,6 +170,7 @@ export function installPlayE2EBridge(
 			const cardFaces: PlayE2EState['cardFaces'] = {};
 
 			for (const [id, item] of boardGameItems.entries()) {
+				if (textured(item)) texturedIds.push(id);
 				parentIds[id] = item.clientPosition?.clientPositionState.parentId ?? '';
 				rotations[id] = {
 					state: item.clientPosition?.clientPositionState.rotation ?? 0,
@@ -190,6 +200,7 @@ export function installPlayE2EBridge(
 
 			return {
 				visibleStackIds,
+				texturedIds,
 				stackComponentIds,
 				visibleBoardCardIds,
 				handCardIds,
