@@ -120,9 +120,14 @@ export async function readProjectsRootMarker(
 ): Promise<Result<ProjectsRootMarker, ProjectsRootError>> {
 	const text = await root.readText(PROJECTS_ROOT_MARKER);
 	if (text.error) return ProjectsRootError.MarkerReadFailed({ cause: text.error });
+	return parseProjectsRootMarker(text.data);
+}
 
+export function parseProjectsRootMarker(
+	text: string
+): Result<ProjectsRootMarker, ProjectsRootError> {
 	const parsed = trySync({
-		try: () => JSON.parse(text.data) as unknown,
+		try: () => JSON.parse(text) as unknown,
 		catch: (cause) => ProjectsRootError.MarkerJsonInvalid({ cause })
 	});
 	if (parsed.error) return Err(parsed.error);

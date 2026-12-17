@@ -11,8 +11,7 @@ type SavedRootOptions = {
 };
 
 async function saveOpfsRootAsDirectoryPreference(page: Page, options: SavedRootOptions = {}) {
-	await page.goto('/app/games');
-	await page.setContent('<!doctype html><html><body><h1>Workspace seed</h1></body></html>');
+	await page.goto('/app/placeholder.svg');
 	await page.evaluate(
 		async ({ markerName, marker, project, junkFile }) => {
 			const storage = navigator.storage as StorageManager & {
@@ -27,6 +26,8 @@ async function saveOpfsRootAsDirectoryPreference(page: Page, options: SavedRootO
 				await gameWritable.write(
 					JSON.stringify({
 						name: 'Western Cards',
+						minPlayers: 1,
+						maxPlayers: 4,
 						description: 'Seeded workspace root validation project.',
 						tags: ['E2E']
 					})

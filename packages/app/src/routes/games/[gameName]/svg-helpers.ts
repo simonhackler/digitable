@@ -3,6 +3,7 @@ import { applyPretextSvgText, getTextFontSize } from './pretext-svg-text';
 import type { ColumnWithData } from './types';
 
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
+const FRAME_ORIGIN_ATTR = 'data-svgedit-frame-origin';
 
 const getDirectTspans = (text: SVGTextElement) =>
 	Array.from(text.childNodes).filter(
@@ -53,8 +54,11 @@ export const getTextFrameBounds = (svg: SVGSVGElement, text: SVGTextElement) => 
 	const hasWrapBox = x && rawY && wrapWidth && wrapHeight;
 	if (hasWrapBox) {
 		const fontSize = getTextFontSize(text);
+		const topOrigin = text.getAttribute(FRAME_ORIGIN_ATTR) === 'top';
 		const y =
-			Number.isFinite(fontSize) && fontSize > 0 ? String(Number.parseFloat(rawY) - fontSize) : rawY;
+			topOrigin || !Number.isFinite(fontSize) || fontSize <= 0
+				? rawY
+				: String(Number.parseFloat(rawY) - fontSize);
 		return {
 			x,
 			y,
@@ -129,7 +133,12 @@ function applySvgTextData(svg: SVGSVGElement, text: SVGTextElement, data: string
 
 	if (frameBounds) {
 		text.setAttribute('x', frameBounds.x);
-		text.setAttribute('y', stringifyNumber((toNumber(frameBounds.y) ?? 0) + fontSize));
+		text.setAttribute(
+			'y',
+			text.getAttribute(FRAME_ORIGIN_ATTR) === 'top'
+				? frameBounds.y
+				: stringifyNumber((toNumber(frameBounds.y) ?? 0) + fontSize)
+		);
 		text.setAttribute('data-svgedit-wrap-width', frameBounds.width);
 		text.setAttribute('data-svgedit-wrap-height', frameBounds.height);
 		if (frameBounds.shapeId) {
@@ -215,7 +224,7 @@ export function generateSvg(
 	svgTemplate: SVGSVGElement,
 	headers: string[],
 	row: string[],
-	imagePaths: Map<string, string>,
+	imagePaths: Map<string, string> | undefined,
 	options: { columnPrefix?: string } = {}
 ): SVGSVGElement {
 	const svg = svgTemplate.cloneNode(true) as SVGSVGElement;
@@ -231,17 +240,57 @@ export function generateSvg(
 	return svg;
 }
 
+/** Prioritize visible SVGs, then fill the rest without delaying the first paint. */
+export function queuePreviews<T>(
+	root: Element,
+	items: T[],
+	svg: (item: T) => Element,
+	render: (item: T) => void
+) {
+	const pending = new Map(items.map((item) => [svg(item), item]));
+	const observer = new IntersectionObserver(
+		(entries) => {
+			for (const entry of entries) {
+				if (entry.isIntersecting) visit(entry.target);
+			}
+		},
+		{ root }
+	);
+	function visit(element: Element) {
+		const item = pending.get(element);
+		if (!pending.delete(element)) return;
+		observer.unobserve(element);
+		render(item!);
+	}
+	function next() {
+		let count = 0;
+		for (const element of pending.keys()) {
+			visit(element);
+			if (++count === 12) break;
+		}
+		if (pending.size) frame = requestAnimationFrame(next);
+	}
+	for (const element of pending.keys()) observer.observe(element);
+	let frame = requestAnimationFrame(next);
+	return () => {
+		cancelAnimationFrame(frame);
+		observer.disconnect();
+		pending.clear();
+	};
+}
+
 export function initialSetupForSvgItem(
 	svg: SVGSVGElement,
 	elementId: string,
 	data: string,
-	imagePaths: Map<string, string>
+	imagePaths: Map<string, string> | undefined
 ): SVGTextElement | null {
 	const el = svg.getElementById(elementId) as SVGGraphicsElement | null;
 	if (!el) {
 		return null;
 	} else if (el.tagName === 'image') {
-		const path = imagePaths.get(data) || '';
+		// Play resolves image references lazily, after choosing a rendering path.
+		const path = imagePaths ? imagePaths.get(data) || '' : data;
 		updateSvgImageLink(el, path);
 	}
 	if (el.tagName !== 'text') return null;
@@ -293,12 +342,14 @@ export function createHighlightRect(
 ): SVGRectElement | null {
 	const rootToScreen = svg.getScreenCTM();
 	const elemToScreen = el.getScreenCTM();
-	if (!rootToScreen || !elemToScreen) return null;
+	if (!rootToScreen || !elemToScreen || !Number.isFinite(scale) || !Number.isFinite(pad))
+		return null;
 
 	const screenToRoot = rootToScreen.inverse();
 
 	// element's bbox in its own coord-sys
 	const bb = getHighlightBounds(svg, el);
+	if (![bb.x, bb.y, bb.width, bb.height].every(Number.isFinite)) return null;
 	const p1 = svg.createSVGPoint();
 	const p2 = svg.createSVGPoint();
 	p1.x = bb.x - pad; // top-left (with padding)

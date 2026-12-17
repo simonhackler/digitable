@@ -41,20 +41,10 @@ export async function generateAgentFiles(adapter: FsDir) {
 	];
 
 	const uploadPromises = files.map(async ({ content, name, path }) => {
-		const dir = await adapter.ensureDir(path);
-		if (dir.error) {
-			console.error(`Failed to open ${path}:`, dir.error);
-			return;
-		}
-
-		const file = new File([content], name, {
-			type: name.endsWith('.json')
-				? 'application/json'
-				: name.endsWith('.svg')
-					? 'image/svg+xml'
-					: 'text/markdown'
-		});
-		const result = await dir.data.write(name, file);
+		const target = `${path}/${name}`;
+		const current = await adapter.readText(target);
+		if (current.data === content) return;
+		const result = await adapter.write(target, content);
 		if (result.error) {
 			console.error(`Failed to upload ${name}:`, result.error);
 		}

@@ -1,8 +1,7 @@
 import { Ok } from 'wellcrafted/result';
+import { observeDirectory } from '../watch';
 import {
 	FsError,
-	basename,
-	dirname,
 	fsCause,
 	fsFailed,
 	joinFsPath,
@@ -13,6 +12,7 @@ import {
 	type FsResult,
 	type FsWriteData
 } from '../adapter';
+import type { FsChanges, FsWatchOptions } from '../adapter';
 
 /**
  * Adapter implementation for the Origin Private File System (OPFS) and picked
@@ -28,6 +28,12 @@ export class OPFSAdapter implements FsDir {
 	static async create(): Promise<OPFSAdapter> {
 		const root = await navigator.storage.getDirectory();
 		return new OPFSAdapter(root);
+	}
+
+	watch(onChange: (paths: FsChanges) => void, options?: FsWatchOptions) {
+		return wrapFs({ operation: 'watch' }, () =>
+			observeDirectory(this.root, this, onChange, options)
+		);
 	}
 
 	private splitPath(path: string): { parent: string; name: string } {
@@ -196,12 +202,9 @@ export class OPFSAdapter implements FsDir {
 				expected: 'file'
 			},
 			async () => {
-				const parent = dirname(path);
-				if (parent) await this.getDirectoryHandle(parent, true);
-
-				const { parent: parentPath, name } = this.splitPath(path);
-				const dir = parentPath ? await this.getDirectoryHandle(parentPath) : this.root;
-				const fileHandle = await dir.getFileHandle(name || basename(path), { create: true });
+				const { parent, name } = this.splitPath(path);
+				const dir = parent ? await this.getDirectoryHandle(parent, true) : this.root;
+				const fileHandle = await dir.getFileHandle(name, { create: true });
 				let writable: FileSystemWritableFileStream | undefined;
 
 				try {

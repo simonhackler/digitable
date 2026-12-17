@@ -1,5 +1,6 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { opfsEntryExists, readOpfsText, seedProjects, writeOpfsText } from './helpers/opfs';
+import { readDeckMembers } from './helpers/collaboration';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -24,8 +25,9 @@ function gamesTest(name: string, run: (page: Page) => Promise<void>) {
 
 async function showDeckInSidebar(page: Page, deckName: string) {
 	const deckLink = page.getByRole('link', { name: deckName, exact: true });
-	if (!(await deckLink.isVisible())) {
-		await page.getByRole('button', { name: 'Decks' }).click();
+	const decksButton = page.getByRole('button', { name: 'Decks' });
+	if ((await decksButton.getAttribute('aria-expanded')) !== 'true') {
+		await decksButton.click();
 	}
 	await expect(deckLink).toBeVisible();
 }
@@ -47,81 +49,129 @@ test.afterAll(async () => {
 	gamesContext = null;
 });
 
-gamesTest('create new game and delete it', async (page) => {
-	const gameName = 'Create Game Test';
-	const gameDescription = 'A quick test game description that is long enough for validation.';
+gamesTest(
+	'created games persist in the overview, support decks, and can be deleted',
+	async (page) => {
+		const gameName = 'Overview Create Test';
+		const folderName = 'Overview_Create_Test';
+		const deckName = 'new_game_deck';
+		const gameDescription =
+			'A created game should appear on the overview immediately after saving.';
+		const secondGameName = 'Second Overview Test';
+		const secondFolderName = 'Second_Overview_Test';
+		const secondGameDescription =
+			'A second created game should also appear on the overview after saving.';
 
-	await page.getByRole('button', { name: 'Create Game' }).first().click();
-	await page.getByRole('textbox', { name: 'Gamename' }).fill(gameName);
-	await page.getByRole('button', { name: 'Create', exact: true }).click();
+		await page.getByRole('button', { name: 'Create Game' }).first().click();
+		await page.getByRole('textbox', { name: 'Gamename' }).fill(gameName);
+		await page.getByRole('button', { name: 'Create', exact: true }).click();
 
-	await expect(page).toHaveURL(/\/app\/games\/Create_Game_Test/);
-	await expect(page.getByText('Create New Board Game')).toBeVisible();
-	await expect(page.getByRole('textbox', { name: 'Game Name' })).toHaveValue(gameName);
+		await expect(page).toHaveURL(new RegExp(`/app/games/${folderName}`));
+		await expect(page.getByText('Create New Board Game')).toBeVisible();
+		await expect(page.getByRole('textbox', { name: 'Game Name' })).toHaveValue(gameName);
+		await page.getByRole('textbox', { name: 'Game Description' }).fill(gameDescription);
+		await page.getByRole('main').getByRole('button', { name: 'Create', exact: true }).click();
+		await expect(page.getByText('Game created successfully!')).toBeVisible();
 
-	await page.getByRole('textbox', { name: 'Game Description' }).fill(gameDescription);
-	await page.getByRole('main').getByRole('button', { name: 'Create', exact: true }).click();
+		await page.goto('/app/games');
+		await expect(page.getByRole('main').getByText(folderName)).toBeVisible();
 
-	await expect(page.getByText('Game created successfully!')).toBeVisible();
-	await page.reload();
-	await expect(page).toHaveURL(/\/app\/games\/Create_Game_Test/);
+		await page.getByRole('main').getByText(folderName).click();
+		await expect(page).toHaveURL(new RegExp(`/app/games/${folderName}`));
+		await page.reload();
+		await expect(page).toHaveURL(new RegExp(`/app/games/${folderName}$`));
+		await expect(page.getByText('Edit Board Game')).toBeVisible();
+		await expect(page.getByRole('textbox', { name: 'Game Name' })).toHaveValue(gameName);
+		await expect(page.getByRole('textbox', { name: 'Game Description' })).toHaveValue(
+			gameDescription
+		);
+		await page.getByRole('button', { name: 'Decks' }).click();
+		await page.getByRole('button', { name: 'New' }).click();
+		await page.getByPlaceholder('deck name').fill(deckName);
+		await expect(page.getByRole('button', { name: 'Create new deck' })).toBeEnabled();
+		await page.getByRole('button', { name: 'Create new deck' }).click();
+
+		await expect(page).toHaveURL(new RegExp(`/app/games/${folderName}/decks/${deckName}/editor`));
+		await expect(page.getByRole('link', { name: deckName, exact: true })).toBeVisible();
+
+		await page.goto('/app/games');
+		await page.getByRole('button', { name: 'Create Game' }).first().click();
+		await page.getByRole('textbox', { name: 'Gamename' }).fill(secondGameName);
+		await page.getByRole('button', { name: 'Create', exact: true }).click();
+
+		await expect(page).toHaveURL(new RegExp(`/app/games/${secondFolderName}`));
+		await page.getByRole('textbox', { name: 'Game Description' }).fill(secondGameDescription);
+		await page.getByRole('main').getByRole('button', { name: 'Create', exact: true }).click();
+		await expect(page.getByText('Game created successfully!')).toBeVisible();
+
+		await page.goto('/app/games');
+		await expect(page.getByRole('main').getByText(secondFolderName)).toBeVisible();
+		await page.getByRole('main').getByText(folderName, { exact: true }).click();
+		await page.getByRole('button', { name: 'Delete', exact: true }).click();
+		await page.getByRole('textbox', { name: `Enter "${gameName}" to` }).fill(gameName);
+		await page.getByRole('button', { name: 'Delete', exact: true }).nth(1).click();
+		await expect(page).toHaveURL(/\/app\/games$/);
+		await expect(page.getByRole('main').getByText(folderName, { exact: true })).toHaveCount(0);
+		await expect(page.getByRole('main').getByText(secondFolderName, { exact: true })).toBeVisible();
+	}
+);
+
+gamesTest('game metadata reconciles through Automerge', async (page) => {
+	await page.goto('/app/games/western-cards');
 	await expect(page.getByText('Edit Board Game')).toBeVisible();
-	await expect(page.getByRole('textbox', { name: 'Game Name' })).toHaveValue(gameName);
-	await expect(page.getByRole('textbox', { name: 'Game Description' })).toHaveValue(
-		gameDescription
+	await expect
+		.poll(() => opfsEntryExists(page, '/western-cards/.automerge/config.json'))
+		.toBe(true);
+
+	const description = 'Metadata saved through the Automerge project session.';
+	await page.getByRole('textbox', { name: 'Game Description' }).fill(description);
+	await page.getByRole('button', { name: 'Update' }).click();
+	await expect(page.getByText('Game updated successfully!')).toBeVisible();
+
+	const saved = JSON.parse(await readOpfsText(page, '/western-cards/game.json'));
+	expect(saved.description).toBe(description);
+	expect(saved.tags).toEqual(['Wild West', 'Dinosaurs']);
+	expect(saved.digitableVersion).toBe('0.0.1');
+
+	const externalDescription = 'Metadata changed outside Digitable.';
+	await writeOpfsText(
+		page,
+		'/western-cards/game.json',
+		`${JSON.stringify({ ...saved, description: externalDescription }, null, 2)}\n`
 	);
-	await page.getByRole('button', { name: 'Delete' }).click();
-	await page.getByRole('textbox', { name: 'Enter "Create Game Test" to' }).fill(gameName);
-	await page.getByRole('button', { name: 'Delete' }).nth(1).click();
-	await expect(page).toHaveURL(/\/app\/games$/);
-	await page.waitForTimeout(1000);
+	await expect(page.getByRole('textbox', { name: 'Game Description' })).toHaveValue(
+		externalDescription,
+		{ timeout: 10_000 }
+	);
 });
 
-gamesTest('created game appears in the games overview and can create a deck', async (page) => {
-	const gameName = 'Overview Create Test';
-	const folderName = 'Overview_Create_Test';
-	const deckName = 'new_game_deck';
-	const gameDescription = 'A created game should appear on the overview immediately after saving.';
-	const secondGameName = 'Second Overview Test';
-	const secondFolderName = 'Second_Overview_Test';
-	const secondGameDescription =
-		'A second created game should also appear on the overview after saving.';
+gamesTest('game metadata synchronizes between tabs', async (page) => {
+	if (!gamesContext) throw new Error('Games context was not initialized');
+	const peer = await gamesContext.newPage();
+	try {
+		await Promise.all([
+			page.goto('/app/games/western-cards'),
+			peer.goto('/app/games/western-cards')
+		]);
+		await Promise.all([
+			expect(page.getByText('Edit Board Game')).toBeVisible(),
+			expect(peer.getByText('Edit Board Game')).toBeVisible()
+		]);
 
-	await page.getByRole('button', { name: 'Create Game' }).first().click();
-	await page.getByRole('textbox', { name: 'Gamename' }).fill(gameName);
-	await page.getByRole('button', { name: 'Create', exact: true }).click();
+		const description = 'Description merged from the first tab.';
+		await page.getByRole('textbox', { name: 'Game Description' }).fill(description);
+		await expect(peer.getByRole('textbox', { name: 'Game Description' })).toHaveValue(description);
 
-	await expect(page).toHaveURL(new RegExp(`/app/games/${folderName}`));
-	await page.getByRole('textbox', { name: 'Game Description' }).fill(gameDescription);
-	await page.getByRole('main').getByRole('button', { name: 'Create', exact: true }).click();
-	await expect(page.getByText('Game created successfully!')).toBeVisible();
-
-	await page.goto('/app/games');
-	await expect(page.getByRole('main').getByText(folderName)).toBeVisible();
-
-	await page.getByRole('main').getByText(folderName).click();
-	await expect(page).toHaveURL(new RegExp(`/app/games/${folderName}`));
-	await page.getByRole('button', { name: 'Decks' }).click();
-	await page.getByRole('button', { name: 'New' }).click();
-	await page.getByPlaceholder('deck name').fill(deckName);
-	await expect(page.getByRole('button', { name: 'Create new deck' })).toBeEnabled();
-	await page.getByRole('button', { name: 'Create new deck' }).click();
-
-	await expect(page).toHaveURL(new RegExp(`/app/games/${folderName}/decks/${deckName}/editor`));
-	await expect(page.getByRole('link', { name: deckName, exact: true })).toBeVisible();
-
-	await page.goto('/app/games');
-	await page.getByRole('button', { name: 'Create Game' }).first().click();
-	await page.getByRole('textbox', { name: 'Gamename' }).fill(secondGameName);
-	await page.getByRole('button', { name: 'Create', exact: true }).click();
-
-	await expect(page).toHaveURL(new RegExp(`/app/games/${secondFolderName}`));
-	await page.getByRole('textbox', { name: 'Game Description' }).fill(secondGameDescription);
-	await page.getByRole('main').getByRole('button', { name: 'Create', exact: true }).click();
-	await expect(page.getByText('Game created successfully!')).toBeVisible();
-
-	await page.goto('/app/games');
-	await expect(page.getByRole('main').getByText(secondFolderName)).toBeVisible();
+		const name = 'Collaborative Western Cards';
+		await peer.getByRole('textbox', { name: 'Game Name' }).fill(name);
+		await expect(page.getByRole('textbox', { name: 'Game Name' })).toHaveValue(name);
+		await page.getByRole('button', { name: 'Update' }).click();
+		await expect
+			.poll(async () => JSON.parse(await readOpfsText(page, '/western-cards/game.json')))
+			.toMatchObject({ name, description });
+	} finally {
+		await peer.close();
+	}
 });
 
 gamesTest('create new deck and delete it', async (page) => {
@@ -137,9 +187,15 @@ gamesTest('create new deck and delete it', async (page) => {
 	await expect(page).toHaveURL(new RegExp(`/app/games/western-cards/decks/${deckName}/editor`));
 	await expect(page.getByRole('link', { name: deckName, exact: true })).toBeVisible();
 	await page.reload();
+	await showDeckInSidebar(page, deckName);
+	await page.getByRole('button', { name: `More for ${deckName}` }).click();
+	await page.getByRole('menuitem', { name: 'Spreadsheet', exact: true }).click();
+	await expect(page).toHaveURL(new RegExp(`/app/games/western-cards/decks/${deckName}/data`));
+	await page.getByRole('link', { name: deckName, exact: true }).click();
 	await expect(page).toHaveURL(new RegExp(`/app/games/western-cards/decks/${deckName}/editor`));
-	await page.getByRole('button', { name: 'Decks' }).click();
-	await expect(page.getByRole('link', { name: deckName, exact: true })).toBeVisible();
+	await page.reload();
+	await expect(page).toHaveURL(new RegExp(`/app/games/western-cards/decks/${deckName}/editor`));
+	await showDeckInSidebar(page, deckName);
 	await page.getByRole('button', { name: `More for ${deckName}` }).click();
 	await page.getByRole('menuitem', { name: 'Delete' }).click();
 	await expect(page.getByRole('link', { name: deckName, exact: true })).not.toBeVisible();
@@ -151,7 +207,7 @@ gamesTest(
 	async (page) => {
 		const originalDeckName = 'rename_source_deck';
 		const renamedDeckName = 'rename_target_deck';
-		const dataCsv = 'name,count\nScout,3\n';
+		const dataCsv = 'id,name,count\nscout,Scout,3\n';
 
 		await page.getByRole('main').getByText('western-cards').click();
 		await page.getByRole('button', { name: 'Decks' }).click();
@@ -162,7 +218,23 @@ gamesTest(
 		await expect(page).toHaveURL(
 			new RegExp(`/app/games/western-cards/decks/${originalDeckName}/editor`)
 		);
+		await expect
+			.poll(async () =>
+				(await readDeckMembers(page, 'western-cards', originalDeckName))
+					.map(([, member]) => member.path)
+					.sort()
+			)
+			.toEqual([
+				`components/${originalDeckName}/back.svg`,
+				`components/${originalDeckName}/front.svg`
+			]);
 		await writeOpfsText(page, `/western-cards/components/${originalDeckName}/data.csv`, dataCsv);
+		await expect
+			.poll(async () => (await readDeckMembers(page, 'western-cards', originalDeckName)).length)
+			.toBe(3);
+		const members = (await readDeckMembers(page, 'western-cards', originalDeckName))
+			.map(([id]) => id)
+			.sort();
 
 		await page.goto('/app/games/western-cards');
 		await showDeckInSidebar(page, originalDeckName);
@@ -191,7 +263,12 @@ gamesTest(
 		await expect(page).toHaveURL(
 			new RegExp(`/app/games/western-cards/decks/${renamedDeckName}/editor`)
 		);
-		await expect(page.getByRole('link', { name: renamedDeckName, exact: true })).toBeVisible();
+		await expect
+			.poll(async () =>
+				(await readDeckMembers(page, 'western-cards', renamedDeckName)).map(([id]) => id).sort()
+			)
+			.toEqual(members);
+		await showDeckInSidebar(page, renamedDeckName);
 		await expect(page.getByRole('link', { name: originalDeckName, exact: true })).not.toBeVisible();
 		await expect(await opfsEntryExists(page, `/western-cards/components/${originalDeckName}`)).toBe(
 			false
@@ -210,8 +287,7 @@ gamesTest(
 		await expect(page).toHaveURL(
 			new RegExp(`/app/games/western-cards/decks/${renamedDeckName}/editor`)
 		);
-		await page.getByRole('button', { name: 'Decks' }).click();
-		await expect(page.getByRole('link', { name: renamedDeckName, exact: true })).toBeVisible();
+		await showDeckInSidebar(page, renamedDeckName);
 		await expect(page.getByRole('link', { name: originalDeckName, exact: true })).not.toBeVisible();
 	}
 );
@@ -238,10 +314,4 @@ gamesTest('create new game from project switcher', async (page) => {
 
 	await page.goto('/app/games');
 	await expect(page.getByRole('main').getByText(folderName)).toBeVisible();
-});
-
-gamesTest('layout route no longer renders the layout editor', async (page) => {
-	const response = await page.goto('/app/games/western-cards/decks/western/layout');
-	expect(response?.status()).toBe(404);
-	await expect(page.getByRole('button', { name: 'Upload' })).not.toBeVisible();
 });

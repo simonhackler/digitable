@@ -5,16 +5,16 @@
 	import PlusIcon from '@lucide/svelte/icons/plus';
 	import * as Form from '$lib/components/ui/form/index.js';
 	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import { LoaderCircle } from '@lucide/svelte';
+	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+	import { fromAction } from 'svelte/attachments';
 	import type { Game } from './types.js';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Input } from '$lib/components/ui/input/index.js';
 	import { z } from 'zod';
 	import { superForm, defaults } from 'sveltekit-superforms';
 	import { zod4 } from 'sveltekit-superforms/adapters';
-	import { goto } from '$app/navigation';
+	import { goto, preloadCode } from '$app/navigation';
 	import { tick } from 'svelte';
-	import { joinFsPath, type FsDir } from '$lib/components/file-browser/adapters/adapter.js';
 	import { createEmptySvg } from '$lib/utils/svg-helpers.js';
 	import { ASSETS_DIR, COMPONENTS_DIR } from '$lib/workspace/project-layout';
 	import {
@@ -23,15 +23,14 @@
 		premadeDeckPresets,
 		type PremadeDeckPresetId
 	} from '$lib/premade-decks';
+	import type { ProjectSession } from '$lib/collaboration';
 
 	let {
 		activeGame,
-		fileSystem,
-		onDeckCreated
+		projectSession
 	}: {
 		activeGame: Game | null;
-		fileSystem: FsDir;
-		onDeckCreated: (deckName: string) => void;
+		projectSession: ProjectSession;
 	} = $props();
 
 	let open = $state(false);
@@ -97,24 +96,35 @@
 		width: number | string,
 		height: number | string
 	) {
-		const path = `/games/${activeGame.name}/decks/${deckName}/editor`;
+		const path = resolve('/games/[gameName]/decks/[deckName]/editor', {
+			gameName: activeGame.name,
+			deckName
+		});
+		void preloadCode(path);
 		const normalizedWidth = Number(String(width).replace(',', '.'));
 		const normalizedHeight = Number(String(height).replace(',', '.'));
 		const frontSvg = createEmptySvg(normalizedWidth, normalizedHeight);
 		const backSvg = createEmptySvg(normalizedWidth, normalizedHeight);
-		const uploaded = await Promise.all([
-			uploadSvgAsSide(fileSystem, deckName, frontSvg, 'front'),
-			uploadSvgAsSide(fileSystem, deckName, backSvg, 'back')
+		const serializer = new XMLSerializer();
+		const created = await projectSession.put([
+			{
+				path: `${COMPONENTS_DIR}/${deckName}/front.svg`,
+				data: serializer.serializeToString(frontSvg)
+			},
+			{
+				path: `${COMPONENTS_DIR}/${deckName}/back.svg`,
+				data: serializer.serializeToString(backSvg)
+			},
+			{ path: `${ASSETS_DIR}/placeholder.svg`, data: placeholderFrontSvg }
 		]);
-		if (uploaded.some((done) => !done)) {
+		if (created.error) {
+			console.error(created.error);
 			createDeckError = 'Could not create the deck files.';
 			return false;
 		}
 
 		await tick();
-		// @ts-expect-error Weird sveltekit typing
-		await goto(resolve(path));
-		onDeckCreated(deckName);
+		await goto(path);
 
 		resetCreateDeckForm();
 		return true;
@@ -125,18 +135,20 @@
 		deckName: string,
 		presetId: PremadeDeckPresetId
 	) {
-		const path = `/games/${activeGame.name}/decks/${deckName}/data`;
-		const created = await createPremadeDeck({ fileSystem, deckName, presetId });
+		const path = resolve('/games/[gameName]/decks/[deckName]/data', {
+			gameName: activeGame.name,
+			deckName
+		});
+		void preloadCode(path);
+		const inputs = await createPremadeDeck({ deckName, presetId });
+		const created = await projectSession.put(inputs);
 		if (created.error) {
 			console.error(created.error);
 			createDeckError = 'Could not create the pre-made deck.';
 			return false;
 		}
-
 		await tick();
-		// @ts-expect-error Weird sveltekit typing
-		await goto(resolve(path));
-		onDeckCreated(deckName);
+		await goto(path);
 
 		resetCreateDeckForm();
 		return true;
@@ -152,42 +164,6 @@
 		$formData.height = cardFormats.poker.height;
 		isCreatingDeck = false;
 		createDeckError = '';
-	}
-
-	async function uploadSvgAsSide(
-		fileSystem: FsDir,
-		deckName: string,
-		svg: SVGElement,
-		side: 'front' | 'back'
-	) {
-		const svgString = new XMLSerializer().serializeToString(svg);
-		const svgFile = new File([svgString], `${side}.svg`, { type: 'image/svg+xml' });
-		const deckDir = await fileSystem.ensureDir(joinFsPath(COMPONENTS_DIR, deckName));
-		if (deckDir.error) {
-			console.error(deckDir.error);
-			return false;
-		}
-		const svgWrite = await deckDir.data.write(svgFile.name, svgFile);
-		if (svgWrite.error) {
-			console.error(svgWrite.error);
-			return false;
-		}
-
-		const file = new File([placeholderFrontSvg], 'placeholder.svg', {
-			type: 'image/svg+xml'
-		});
-		const filesDir = await fileSystem.ensureDir(ASSETS_DIR);
-		if (filesDir.error) {
-			console.error(filesDir.error);
-			return false;
-		}
-		const placeholderWrite = await filesDir.data.write(file.name, file);
-		if (placeholderWrite.error) {
-			console.error(placeholderWrite.error);
-			return false;
-		}
-
-		return true;
 	}
 
 	const cardFormats = {
@@ -256,7 +232,7 @@
 	<Dialog.Content>
 		<Dialog.Header>
 			<Dialog.Title>New deck</Dialog.Title>
-			<form use:enhance class="space-y-3">
+			<form {@attach fromAction(enhance)} class="space-y-3">
 				<div class="space-y-1">
 					<div class="text-sm font-medium">Deck type</div>
 					<Select.Root type="single" bind:value={deckMode}>

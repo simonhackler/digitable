@@ -1,5 +1,7 @@
 import { defineConfig } from 'jsrepo';
-import prettier from '@jsrepo/transform-prettier';
+import oxfmt from '@jsrepo/transform-oxfmt';
+import type { FormatConfig } from 'oxfmt';
+import config from '../../.oxfmtrc.json';
 
 export default defineConfig({
 	registries: [
@@ -15,5 +17,5 @@ export default defineConfig({
 		'file-browser': '$lib/components/file-browser',
 		lib: 'src/lib/blocks'
 	},
-	transforms: [prettier()]
+	transforms: [oxfmt(config as FormatConfig)]
 });
