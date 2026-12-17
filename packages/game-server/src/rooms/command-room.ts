@@ -1,4 +1,4 @@
-import { Client, Room, logger } from 'colyseus';
+import { type Client, Room, logger } from '@colyseus/core';
 
 import {
 	BoardGameRoomState,
@@ -53,6 +53,15 @@ export class CommandRoom<Metadata = Record<string, unknown>, Auth = unknown> ext
 		this.state = new BoardGameRoomState();
 		this.state.phase = 'playing';
 		this.onMessage('cmd', (client, message) => {
+			if (
+				!this.state.players.has(client.sessionId) ||
+				!message ||
+				typeof message.commandType !== 'string' ||
+				!message.payload ||
+				typeof message.payload !== 'object' ||
+				Array.isArray(message.payload)
+			)
+				return;
 			logger.info(`Received command: ${message.commandType} from ${client.sessionId}`);
 			const CommandClass = this.roomCommands.get(message.commandType);
 			if (CommandClass) {
@@ -80,8 +89,25 @@ export class CommandRoom<Metadata = Record<string, unknown>, Auth = unknown> ext
 	}
 
 	protected removePlayer(sessionId: string) {
+		for (const component of this.state.components.values()) {
+			if (component.owner !== sessionId) continue;
+			component.owner = '';
+			const position = this.state.positions.get(component.id);
+			if (position) position.visible = true;
+			if (this.state.players.get(sessionId)?.hand.has(component.id)) {
+				const flip = this.state.flippable.get(component.id);
+				if (flip) flip.isFaceUp = false;
+			}
+		}
 		this.state.players.delete(sessionId);
 		void this.onLobbyChanged();
+	}
+
+	protected releaseDragLocks(sessionId: string) {
+		const hand = this.state.players.get(sessionId)?.hand;
+		for (const component of this.state.components.values()) {
+			if (component.owner === sessionId && !hand?.has(component.id)) component.owner = '';
+		}
 	}
 
 	async onLobbyChanged() {}
@@ -126,6 +152,10 @@ function getValidComponent(
 	if (!allowOwned && component.owner !== '' && component.owner !== sessionId) {
 		console.warn(`Component ${componentId} is currently owned by another player.`);
 		return null;
+	}
+	// Stack contents can only be manipulated through their containing stack.
+	for (const stack of state.stacks.values()) {
+		if (stack.componentIds.includes(componentId)) return null;
 	}
 	return component;
 }
@@ -360,6 +390,11 @@ export class DrawCommand extends Command<
 	validate(payload: this['payload']) {
 		const card = getValidComponent(this.state, payload.cardId, payload.sessionId, false);
 		if (!card) return false;
+		const position = this.state.positions.get(card.id);
+		if (!position || !position.visible || position.locked || !this.state.flippable.has(card.id))
+			return false;
+		const stack = this.state.stacks.get(card.id);
+		if (card.type === 'stack' && (!stack || stack.componentIds.length === 0)) return false;
 
 		const player = this.state.players.get(payload.sessionId);
 		if (!player) {
