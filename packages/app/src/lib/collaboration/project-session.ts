@@ -1,5 +1,6 @@
 import type { FsChanges, FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { createProjectLoader } from './project-loader';
+import { openProjectDocuments } from './project-opening';
 import { createProjectAssets } from './project-assets';
 import { reconcileProjectProjection } from './project-projection';
 import type { ProjectDependencies, RequiredDocuments } from './dependencies';
@@ -11,7 +12,6 @@ import {
 import { includesFsPath, pollDirectory } from '$lib/components/file-browser/adapters/watch';
 import {
 	Repo,
-	decodeHeads,
 	stringifyAutomergeUrl,
 	type AutomergeUrl,
 	type Doc,
@@ -19,7 +19,6 @@ import {
 	type NetworkAdapterInterface,
 	type UrlHeads
 } from '@automerge/automerge-repo';
-import { hasHeads } from '@automerge/automerge';
 import { BroadcastChannelNetworkAdapter } from '@automerge/automerge-repo-network-broadcastchannel';
 import { createProjectPresence, type ProjectPresence } from './project-presence';
 import {
@@ -35,7 +34,7 @@ import {
 	projectIndex,
 	sameHeads,
 	resolveProjectGraph,
-	resolveProjectGraphAtCheckpoint,
+	waitForRootHeads,
 	type ProjectGraph
 } from './project-graph';
 import {
@@ -74,6 +73,7 @@ import {
 import type { ProjectMergePlan, ProjectMergeResolution } from './project-merge';
 import {
 	classifyProjectFile,
+	isRequiredProjectMember,
 	projectComponentId,
 	projectMemberId,
 	projectFileSource,
@@ -419,90 +419,30 @@ export async function openProjectSession(
 			repo = projectRepo;
 			coalesceProjectSaves(projectRepo);
 
-			let imported: ProjectGraph | undefined;
-			const restored = await withProjectLock(`bootstrap:${project.name}`, () =>
+			const { config, imported } = await withProjectLock(`bootstrap:${project.name}`, () =>
 				restoreOrCreateProject(
 					project,
 					projectRepo,
 					hadStoredData,
 					options.joinHistoryUrl,
 					options.initial,
-					(graph) => {
-						imported = graph;
-					},
 					(path) => {
 						pendingPaths.add(path);
 					}
 				)
 			);
-			const historyHandle = await projectRepo.find<ProjectHistoryDocument>(restored.historyUrl);
-			if (!isProjectHistoryDocument(historyHandle.doc())) {
-				throw new Error('The Automerge project history document is invalid.');
+			const opening = await openProjectDocuments(
+				project,
+				projectRepo,
+				config,
+				imported,
+				options.checkpointId
+			);
+			if (opening.historical) {
+				return createHistoricalProjectSession({ project, repo: projectRepo, ...opening, options });
 			}
-			const lockId = restored.historyUrl;
-			if (options.checkpointId) {
-				const branchId = historyHandle.doc()!.checkedOutBranchId;
-				const checkpoint = historyHandle.doc()?.checkpoints[options.checkpointId];
-				if (!checkpoint || checkpoint.branchId !== branchId) {
-					throw new Error('The selected checkpoint does not belong to the checked-out branch.');
-				}
-				const checkpointGraph = await resolveProjectGraphAtCheckpoint(
-					projectRepo,
-					checkpoint,
-					true
-				);
-				return createHistoricalProjectSession({
-					project,
-					repo: projectRepo,
-					historyHandle,
-					branchId,
-					graph: checkpointGraph,
-					options
-				});
-			}
-			const activeBranch = await resolveBranchGraph(projectRepo, historyHandle, undefined, true);
-			const branchId = activeBranch.branchId;
-			const rootHandle = activeBranch.graph.projectHandle;
-			// A branch checkout replaces the working tree. Finish that transaction before publishing
-			// the new session, so background materialization cannot overwrite a subsequent external edit.
-			const checkingOut = restored.branchId !== branchId || restored.rootUrl !== rootHandle.url;
-			const branchConfig: ProjectConfig = {
-				...restored,
-				version: 3,
-				branchId,
-				rootUrl: rootHandle.url
-			};
-			const { repaired, createdRules } = await withProjectLock(lockId, async () => {
-				const latestConfig = await readProjectConfig(project);
-				if (
-					latestConfig?.branchId === branchId &&
-					latestConfig.rootUrl === rootHandle.url &&
-					latestConfig.rootHeads
-				) {
-					await waitForRootHeads(rootHandle, latestConfig.rootHeads);
-				}
-				const retained =
-					imported?.projectHandle.url === rootHandle.url ? imported : activeBranch.graph;
-				let graph = await resolveProjectGraph(
-					projectRepo,
-					rootHandle,
-					checkingOut ? undefined : retained.memberHandles
-				);
-				const ensured = await ensureRulesDocument(
-					project,
-					projectRepo,
-					graph,
-					latestConfig?.branchId === branchId ? latestConfig : branchConfig
-				);
-				graph = ensured.graph;
-				const repaired = await reconcileProjectProjection(
-					project,
-					projectRepo,
-					graph,
-					ensured.config.branchId === branchId ? ensured.config : branchConfig
-				);
-				return { repaired, createdRules: ensured.createdRules };
-			});
+			const { historyHandle, branchId, repaired, checkingOut, createdRules } = opening;
+			const lockId = config.historyUrl;
 			let graph = repaired.graph;
 			const find = createMemberReader(projectRepo, () => graph);
 			const assets = createProjectAssets(
@@ -626,17 +566,15 @@ export async function openProjectSession(
 				const started = revision;
 				const observed = graph.projectHandle.doc()!;
 				const inspect = paths.filter(needsInspection);
-				const mutable = new Set(
-					inspect.filter((path) => {
-						const id = projectIndex(observed).get(path);
-						return id && projectMemberCodec(observed.members[id].kind).mutable;
-					})
-				);
+				const index = projectIndex(observed);
 				const loaded = new Map<string, DocHandle<ProjectMemberDocument>>();
 				const [scanned] = await Promise.all([
-					scanProjectFiles(project, inspect, mutable),
+					scanProjectFiles(project, inspect, (path) => {
+						const id = index.get(path);
+						return id ? observed.members[id].kind : undefined;
+					}),
 					...inspect.map(async (path) => {
-						const id = projectIndex(observed).get(path);
+						const id = index.get(path);
 						if (!id) return;
 						const { url } = observed.members[id];
 						if (graph.memberHandles.get(id)?.url !== url) loaded.set(id, await find(id, url));
@@ -1274,7 +1212,7 @@ export async function openProjectSession(
 			return {
 				name: project.name,
 				rootUrl: graph.projectHandle.url,
-				historyUrl: restored.historyUrl,
+				historyUrl: lockId,
 				branchId,
 				readOnly: false,
 				canEditStructure: true,
@@ -1793,9 +1731,8 @@ async function restoreOrCreateProject(
 	hadStoredData: boolean,
 	joinHistoryUrl?: AutomergeUrl,
 	initial?: ProjectInput[],
-	onCreate?: (graph: ProjectGraph) => void,
 	onInvalid?: (path: string, cause: unknown) => void
-): Promise<ProjectConfig> {
+): Promise<{ config: ProjectConfig; imported?: ProjectGraph }> {
 	const [existing, pending, pendingJoin] = await Promise.all([
 		readProjectConfig(project),
 		readPendingBootstrap(project),
@@ -1809,7 +1746,7 @@ async function restoreOrCreateProject(
 		}
 		if (pending?.config?.rootUrl === existing.rootUrl) await removePendingBootstrap(project);
 		if (pendingJoin?.historyUrl === existing.historyUrl) await removePendingJoin(project);
-		return existing;
+		return { config: existing };
 	}
 	if (pendingJoin?.config) {
 		if (joinHistoryUrl && pendingJoin.historyUrl !== joinHistoryUrl) {
@@ -1817,18 +1754,18 @@ async function restoreOrCreateProject(
 		}
 		await writeProjectConfig(project, pendingJoin.config);
 		await removePendingJoin(project);
-		return pendingJoin.config;
+		return { config: pendingJoin.config };
 	}
 	const sharedHistoryUrl = joinHistoryUrl ?? pendingJoin?.historyUrl;
 	if (sharedHistoryUrl) {
 		if (pending)
 			throw new Error('The selected folder contains an unfinished local project bootstrap.');
-		return joinSharedProject(project, repo, sharedHistoryUrl, pendingJoin, onCreate);
+		return joinSharedProject(project, repo, sharedHistoryUrl, pendingJoin);
 	}
 	if (pending?.config) {
 		await writeProjectConfig(project, pending.config);
 		await removePendingBootstrap(project);
-		return pending.config;
+		return { config: pending.config };
 	}
 	if (!pending && hadStoredData) {
 		throw new Error(
@@ -1852,7 +1789,6 @@ async function restoreOrCreateProject(
 	if (!pending) await writePendingBootstrap(project, { version: 1, sources: sourceHashes });
 
 	const graph = await createProjectGraph(repo, sources.files, initial ? undefined : onInvalid);
-	onCreate?.(graph);
 	const history = await createProjectHistory(repo, graph);
 	const config = configFromGraph(
 		graph,
@@ -1863,16 +1799,15 @@ async function restoreOrCreateProject(
 	await writePendingBootstrap(project, { version: 1, sources: sourceHashes, config });
 	await writeProjectConfig(project, config);
 	await removePendingBootstrap(project);
-	return config;
+	return { config, imported: graph };
 }
 
 async function joinSharedProject(
 	project: FsDir,
 	repo: Repo,
 	historyUrl: AutomergeUrl,
-	pending: Awaited<ReturnType<typeof readPendingJoin>>,
-	onCreate?: (graph: ProjectGraph) => void
-): Promise<ProjectConfig> {
+	pending: Awaited<ReturnType<typeof readPendingJoin>>
+) {
 	if (pending && pending.historyUrl !== historyUrl) {
 		throw new Error('The selected folder has an unfinished join for a different project.');
 	}
@@ -1910,12 +1845,11 @@ async function joinSharedProject(
 		graph.projectHandle.documentId,
 		...Array.from(graph.memberHandles.values(), (handle) => handle.documentId)
 	]);
-	onCreate?.(graph);
 	const config = configFromGraph(graph, [], historyUrl, branchId);
 	await writePendingJoin(project, { version: 1, historyUrl, config });
 	await writeProjectConfig(project, config);
 	await removePendingJoin(project);
-	return config;
+	return { config, imported: graph };
 }
 
 function configFromGraph(
@@ -1952,78 +1886,10 @@ function configFromGraph(
 	};
 }
 
-async function ensureRulesDocument(
-	project: FsDir,
-	repo: Repo,
-	graph: ProjectGraph,
-	config: ProjectConfig
-): Promise<{ graph: ProjectGraph; config: ProjectConfig; createdRules?: string }> {
-	if (Object.values(graph.project.members).some((member) => member.kind === 'rules')) {
-		return { graph, config };
-	}
-	const existing = await snapshotFile(project, 'rules.md');
-	const source = await projectFileSource('rules.md', existing?.bytes ?? encodeText(''));
-	const id = projectMemberId();
-	const handle = createProjectMemberHandle(repo, source);
-	await repo.flush([handle.documentId]);
-	graph.projectHandle.change(
-		(document) => {
-			if (Object.values(document.members).some((member) => member.path === source.path)) return;
-			document.members[id] = { kind: 'rules', path: source.path, url: handle.url };
-		},
-		{ message: 'Add rules.md to project' }
-	);
-	await repo.flush([graph.projectHandle.documentId]);
-	const latest = await resolveProjectGraph(
-		repo,
-		graph.projectHandle,
-		new Map([...graph.memberHandles, [id, handle]])
-	);
-	const member = latest.project.members[id];
-	const memberHandle = latest.memberHandles.get(id);
-	if (!member || !memberHandle) throw new Error('The rules document was not added to the project.');
-	const nextConfig: ProjectConfig = {
-		...config,
-		rootHeads: latest.projectHandle.heads(),
-		projections: {
-			...config.projections,
-			[id]: {
-				path: member.path,
-				url: member.url,
-				heads: memberHandle.heads(),
-				hash: existing?.hash ?? null,
-				...(!existing ? { materializeOnly: true } : {})
-			}
-		}
-	};
-	await writeProjectConfig(project, nextConfig);
-	return { graph: latest, config: nextConfig, createdRules: existing ? undefined : id };
-}
-
 function memberHandle(graph: ProjectGraph, memberId: string): DocHandle<ProjectMemberDocument> {
 	const handle = graph.memberHandles.get(memberId);
 	if (!handle) throw new Error(`Automerge project member ${memberId} has no document handle.`);
 	return handle;
-}
-
-async function waitForRootHeads<T>(handle: DocHandle<T>, heads: UrlHeads): Promise<void> {
-	if (sameHeads(handle.heads(), heads)) return;
-	const expected = decodeHeads(heads);
-	await new Promise<void>((resolve, reject) => {
-		const timeout = setTimeout(() => {
-			handle.off('heads-changed', check);
-			reject(new Error('Timed out waiting for the Automerge project root to synchronize.'));
-		}, 10_000);
-		const check = () => {
-			const document = handle.doc();
-			if (!document || !hasHeads(document, expected)) return;
-			clearTimeout(timeout);
-			handle.off('heads-changed', check);
-			resolve();
-		};
-		handle.on('heads-changed', check);
-		check();
-	});
 }
 
 function sameSources(left: Record<string, string>, right: Record<string, string>): boolean {
@@ -2126,12 +1992,7 @@ async function refreshProjectInventory(
 		const id = memberByPath.get(path);
 		if (!id) continue;
 		const member = current.members[id];
-		if (
-			member.kind === 'game-metadata' ||
-			member.kind === 'rules' ||
-			scanned.present.has(member.path)
-		)
-			continue;
+		if (isRequiredProjectMember(member.kind) || scanned.present.has(member.path)) continue;
 		const projection = config.projections[id];
 		if (
 			projection &&

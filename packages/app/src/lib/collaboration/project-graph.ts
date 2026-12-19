@@ -1,4 +1,11 @@
-import { isValidAutomergeUrl, type DocHandle, type Repo } from '@automerge/automerge-repo';
+import {
+	decodeHeads,
+	isValidAutomergeUrl,
+	type DocHandle,
+	type Repo,
+	type UrlHeads
+} from '@automerge/automerge-repo';
+import { hasHeads } from '@automerge/automerge';
 import { projectMemberCodec } from './project-member-codec';
 import {
 	GAME_METADATA_MEMBER_ID,
@@ -104,6 +111,29 @@ export function createProjectMemberHandle(
 	const handle = repo.create<ProjectMemberDocument>(seed.document);
 	if (seed.initialize) handle.change(seed.initialize, { message: `Import ${source.path}` });
 	return handle;
+}
+
+export async function waitForRootHeads(
+	handle: DocHandle<ProjectDocument>,
+	heads: UrlHeads
+): Promise<void> {
+	if (sameHeads(handle.heads(), heads)) return;
+	const expected = decodeHeads(heads);
+	await new Promise<void>((resolve, reject) => {
+		const timeout = setTimeout(() => {
+			handle.off('heads-changed', check);
+			reject(new Error('Timed out waiting for the Automerge project root to synchronize.'));
+		}, 10_000);
+		const check = () => {
+			const document = handle.doc();
+			if (!document || !hasHeads(document, expected)) return;
+			clearTimeout(timeout);
+			handle.off('heads-changed', check);
+			resolve();
+		};
+		handle.on('heads-changed', check);
+		check();
+	});
 }
 
 export async function resolveProjectGraph(

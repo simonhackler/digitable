@@ -59,7 +59,7 @@ export async function resolveBranchGraph(
 	repo: Repo,
 	historyHandle: DocHandle<ProjectHistoryDocument>,
 	branchId = historyHandle.doc()?.checkedOutBranchId,
-	partial = false
+	loaded?: ProjectGraph['memberHandles']
 ): Promise<{ branchId: ProjectBranchId; branch: ProjectBranch; graph: ProjectGraph }> {
 	assert(branchId, 'Project history has no checked-out branch.');
 	const branch = historyHandle.doc()?.branches[branchId];
@@ -70,7 +70,7 @@ export async function resolveBranchGraph(
 	return {
 		branchId,
 		branch,
-		graph: await resolveProjectGraph(repo, root, partial ? new Map() : undefined)
+		graph: await resolveProjectGraph(repo, root, loaded)
 	};
 }
 

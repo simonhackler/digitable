@@ -1,6 +1,10 @@
 import { joinFsPath, parseFsPath, type FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { hashBytes, readFile } from './filesystem';
-import { seedProjectMember, type ProjectMemberSeed } from './project-member-codec';
+import {
+	projectMemberCodec,
+	seedProjectMember,
+	type ProjectMemberSeed
+} from './project-member-codec';
 import type { ProjectMemberKind } from './model';
 
 export type ProjectFileSource = {
@@ -24,10 +28,15 @@ export function projectComponentId(): string {
 	return crypto.randomUUID();
 }
 
+/** Missing working copies of these members are restored, never interpreted as deletions. */
+export function isRequiredProjectMember(kind: ProjectMemberKind) {
+	return kind === 'game-metadata' || kind === 'rules';
+}
+
 export async function scanProjectFiles(
 	project: FsDir,
 	requestedPaths?: readonly string[],
-	knownMutable?: ReadonlySet<string>
+	knownKind?: (path: string) => ProjectMemberKind | undefined
 ): Promise<{
 	files: ProjectFileSource[];
 	present: Set<string>;
@@ -53,12 +62,14 @@ export async function scanProjectFiles(
 			...(
 				await Promise.all(
 					paths.slice(index, index + 4).map(async (path) => {
+						// Required members need no existence check. Reconciliation reads
+						// the working copy under the project lock, including external edits.
+						const kind = knownKind?.(path);
+						if (kind && isRequiredProjectMember(kind)) return [];
 						const file = await readFile(project, path);
 						if (!file) return [];
 						present.add(path);
-						// Only check existence for mutable members. Reconciliation reads
-						// and hashes their contents under the project lock.
-						if (knownMutable?.has(path)) return [];
+						if (kind && projectMemberCodec(kind).mutable) return [];
 						return [await projectFileSource(path, new Uint8Array(await file.arrayBuffer()))];
 					})
 				)
