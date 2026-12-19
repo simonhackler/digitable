@@ -1,5 +1,5 @@
 import type { SchemaCallbackProxy } from '@colyseus/schema';
-import { Container, Sprite, type Texture } from 'pixi.js';
+import { Container, Sprite, Texture } from 'pixi.js';
 import { BoardGameItemNew, CardContainer } from '$lib/pixi/item';
 import { assert } from '$lib/utils/assert';
 import {
@@ -18,8 +18,8 @@ export interface ParsedSvg {
 	id: string;
 	width: number;
 	height: number;
-	front: Container;
-	back: Container;
+	front: () => Promise<Texture>;
+	back: () => Promise<Texture>;
 }
 
 export interface InitComponentDependencies {
@@ -28,57 +28,36 @@ export interface InitComponentDependencies {
 	configureItem?: (item: BoardGameItemNew) => void;
 }
 
-function collectSpriteTextures(container: Container): Texture[] {
-	const textures: Texture[] = [];
-	if (container instanceof Sprite) {
-		textures.push(container.texture);
+class CardFace extends Container {
+	private load?: () => void;
+
+	constructor(card: ParsedSvg, faceUp: boolean) {
+		super();
+		// Sprite's width and height setters preserve the layout when the texture changes.
+		const sprite = new Sprite({ texture: Texture.WHITE, width: card.width, height: card.height });
+		this.addChild(sprite);
+		this.load = () => {
+			void (faceUp ? card.front() : card.back()).then(
+				(texture) => {
+					if (!sprite.destroyed) sprite.texture = texture;
+				},
+				(error) => console.error(`Could not render card ${card.id}`, error)
+			);
+		};
 	}
 
-	for (const child of container.children) {
-		textures.push(...collectSpriteTextures(child as Container));
+	// Pixi collects a face only when its whole subtree is visible. Unlike
+	// onRender, this costs nothing per frame for cards hidden inside stacks.
+	override collectRenderablesSimple(...args: Parameters<Container['collectRenderablesSimple']>) {
+		this.load?.();
+		this.load = undefined;
+		super.collectRenderablesSimple(...args);
 	}
-
-	return textures;
 }
 
-function createStackFace(textures: Texture[], size: { width: number; height: number }) {
-	assert(textures.length > 0, 'Stack card texture not found');
-
-	const face = new Container({
-		layout: {
-			width: size.width,
-			height: size.height,
-			aspectRatio: size.width / size.height
-		}
-	});
-	for (const texture of textures) {
-		const sprite = new Sprite(texture);
-		sprite.width = size.width;
-		sprite.height = size.height;
-		face.addChild(sprite);
-	}
-	return face;
-}
-
-function buildStack(isFaceUp: boolean, topItem: BoardGameItemNew) {
-	const cardContainer = topItem.itemContainer as CardContainer;
-	const face = !isFaceUp ? cardContainer.backSprite : cardContainer.frontSprite;
-	const textures = collectSpriteTextures(face);
-	const cardSize = topItem.contentLocalBounds();
-
-	const topSprite = createStackFace(textures, cardSize);
-
-	const secondSprite = createStackFace(textures, cardSize);
-	secondSprite.position.set(-5, 5);
-
-	const thirdSprite = createStackFace(textures, cardSize);
-	thirdSprite.position.set(-10, 10);
-	return [topSprite, secondSprite, thirdSprite];
-}
-
-export async function initComponent(
+export function initComponent(
 	deps: InitComponentDependencies,
-	hybridResults: ParsedSvg[],
+	cards: ReadonlyMap<string, ParsedSvg>,
 	component: Component,
 	state: BoardGameRoomState,
 	s: SchemaCallbackProxy<BoardGameRoomState>,
@@ -100,7 +79,7 @@ export async function initComponent(
 		const stacks: BoardGameItemNew[] = [];
 		for (const id of stack.componentIds) {
 			if (!boardGameItems.has(id)) {
-				initComponent(deps, hybridResults, state.components.get(id)!, state, s, room);
+				initComponent(deps, cards, state.components.get(id)!, state, s, room);
 			}
 			stacks.push(boardGameItems.get(id)!);
 		}
@@ -126,10 +105,13 @@ export async function initComponent(
 			}
 
 			const isFaceUp = frontendFlip !== null ? frontendFlip.clientFlippableState.isFaceUp : true;
+			if (!stacks.length) return;
 			const index = isFaceUp ? 0 : stacks.length - 1;
-			const item = stacks[index];
-			const stackSprites = buildStack(isFaceUp, item);
-			for (const sprite of stackSprites) {
+			const card = cards.get(stacks[index].id);
+			assert(card, 'Stack card not found');
+			for (let offset = 10; offset >= 0; offset -= 5) {
+				const sprite = new CardFace(card, isFaceUp);
+				sprite.position.set(-offset, offset);
 				stackSpriteLayer.addChild(sprite);
 			}
 		}
@@ -179,15 +161,16 @@ export async function initComponent(
 			clientStack
 		);
 	} else {
-		const card = hybridResults.find((x) => x.id == component.id);
-		assert(card, 'Card not found in hybrid results');
+		const card = cards.get(component.id);
+		assert(card, `Card ${component.id} not found`);
 		if (boardGameItems.has(card.id)) {
 			return;
 		}
-		const cardContainer = new CardContainer(card.front, card.back, {
-			width: card.width,
-			height: card.height
-		});
+		const cardContainer = new CardContainer(
+			new CardFace(card, true),
+			new CardFace(card, false),
+			card
+		);
 
 		let frontendPosition: ClientPosition | null = null;
 		const position = state.positions.get(component.id);

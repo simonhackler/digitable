@@ -10,9 +10,12 @@
 		ErrorEvent,
 		ModeChangeEvent,
 		ReadyEvent,
+		RemoteSvgInteraction,
 		SelectionChangeEvent,
+		SvgClaim,
 		SvgCanvasConfig,
-		SvgEditorApi
+		SvgEditorApi,
+		SvgInteractionEvent
 	} from '../core/types';
 
 	type SvgCanvasHostProps = {
@@ -24,10 +27,14 @@
 		centerOnExternalValueChange?: boolean;
 		syncExternalValueUpdates?: boolean;
 		emitChangeSvg?: ChangeSvgEmission;
+		incremental?: boolean;
+		projectionRevision?: number;
 		initialZoom?: number | 'fit';
 		assetBasePath?: string;
 		class?: string;
 		api?: SvgEditorApi | null;
+		remoteInteractions?: RemoteSvgInteraction[];
+		blockedClaims?: SvgClaim[];
 	};
 
 	let {
@@ -39,10 +46,14 @@
 		centerOnExternalValueChange = centerOnLoad,
 		syncExternalValueUpdates = false,
 		emitChangeSvg = true,
+		incremental = false,
+		projectionRevision,
 		initialZoom,
 		assetBasePath,
 		class: className = '',
-		api = $bindable(null)
+		api = $bindable(null),
+		remoteInteractions = [],
+		blockedClaims = []
 	}: SvgCanvasHostProps = $props();
 
 	const dispatch = createEventDispatcher<{
@@ -50,6 +61,7 @@
 		change: ChangeEvent;
 		selectionchange: SelectionChangeEvent;
 		modechange: ModeChangeEvent;
+		interaction: SvgInteractionEvent;
 		error: ErrorEvent;
 	}>();
 
@@ -64,8 +76,10 @@
 	let resizeObserver: ResizeObserver | null = null;
 	let lastExternalValue: string | null = null;
 	let lastUserValue: string | null = null;
+	let lastProjectionRevision: number | undefined;
 	let suppressChange = false;
 	let initialZoomApplied = false;
+	let destroyed = false;
 
 	const resolvedConfig = $derived.by(() => {
 		const base = config ?? {};
@@ -121,6 +135,7 @@
 
 		try {
 			const { default: ImportedSvgCanvas } = await import('@svgedit/svgcanvas');
+			if (destroyed) return;
 			suppressChange = true;
 			controller = createSvgCanvas({
 				container: workareaEl,
@@ -130,14 +145,21 @@
 				config: resolvedConfig,
 				centerOnLoad,
 				emitChangeSvg,
+				incremental,
+				remoteInteractions,
+				blockedClaims,
 				rulers: {
 					frame: rulerFrame,
 					x: rulerX,
 					y: rulerY,
 					corner: rulerCorner
 				},
-				onChange: (svg) => {
+				onChange: (svg, attributes) => {
 					if (suppressChange) return;
+					if (attributes) {
+						dispatch('change', { attributes, source: 'user' });
+						return;
+					}
 					if (!emitChangeSvg) {
 						dispatch('change', { source: 'user' });
 						return;
@@ -155,6 +177,7 @@
 				onModeChange: (mode) => {
 					dispatch('modechange', { mode });
 				},
+				onInteraction: (interaction) => dispatch('interaction', interaction),
 				onError: (error) => emitError(error),
 				svgCanvasCtor: ImportedSvgCanvas
 			});
@@ -229,6 +252,7 @@
 			});
 			resizeObserver.observe(workareaEl);
 		} catch (cause) {
+			if (destroyed) return;
 			emitError({
 				code: 'INIT_FAILED',
 				message: 'Failed to initialize SvgCanvas.',
@@ -240,6 +264,7 @@
 	});
 
 	onDestroy(() => {
+		destroyed = true;
 		resizeObserver?.disconnect();
 		resizeObserver = null;
 		controller?.destroy();
@@ -248,15 +273,21 @@
 	});
 
 	$effect(() => {
+		controller?.setRemoteInteractions(remoteInteractions, blockedClaims);
+	});
+
+	$effect(() => {
 		if (!syncExternalValueUpdates) return;
 		if (!controller) return;
+		const revised =
+			lastProjectionRevision !== undefined && lastProjectionRevision !== projectionRevision;
+		lastProjectionRevision = projectionRevision;
 
 		const loadWithSuppression = (svg: string) => {
 			suppressChange = true;
 			try {
 				return (
-					controller?.loadSvg(svg, {
-						preventUndo: true,
+					controller?.applySvgProjection(svg, {
 						center: centerOnExternalValueChange
 					}) ?? false
 				);
@@ -265,14 +296,19 @@
 			}
 		};
 
-		const { applied, ok, normalizedValue } = applyExternalValue({
-			value,
-			lastExternalValue,
-			lastUserValue,
-			currentValue: normalizeSvg(controller.getSvg(), resolvedConfig),
-			normalize: (next) => normalizeSvg(next, resolvedConfig),
-			load: loadWithSuppression
-		});
+		const currentValue = normalizeSvg(controller.getSvg(), resolvedConfig);
+		const nextValue = normalizeSvg(value, resolvedConfig);
+		const { applied, ok, normalizedValue } =
+			revised && nextValue !== currentValue
+				? { applied: true, ok: loadWithSuppression(nextValue), normalizedValue: nextValue }
+				: applyExternalValue({
+						value,
+						lastExternalValue,
+						lastUserValue,
+						currentValue,
+						normalize: (next) => normalizeSvg(next, resolvedConfig),
+						load: loadWithSuppression
+					});
 
 		if (!applied) return;
 
@@ -321,8 +357,7 @@
 		cols="35"
 		placeholder="Multiline text"
 		aria-hidden="true"
-		tabindex="-1"
-	></textarea>
+		tabindex="-1"></textarea>
 </div>
 
 <style>

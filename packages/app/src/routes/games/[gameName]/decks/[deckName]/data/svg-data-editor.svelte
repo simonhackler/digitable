@@ -6,10 +6,10 @@
 	import Papa from 'papaparse';
 	import jspreadsheet, { type JspreadsheetInstanceElement } from 'jspreadsheet-ce';
 	import type { Attachment } from 'svelte/attachments';
-	import { ScrollState } from 'runed';
-	import { getFileSystemContext } from '../../../../context';
+	import { getActiveProjectContext } from '../../../../context';
 	import {
 		generateSvg,
+		queuePreviews,
 		updateSvg,
 		createHighlightRect,
 		appendHighlightToSvg
@@ -17,37 +17,38 @@
 	import { defaultContextMenuItems, type SheetContextMenuItem } from './default-contextmenu';
 	import Toolbar from './toolbar.svelte';
 	import { type CellValue } from 'jspreadsheet-ce';
-	import { loadSvgsAndDataForSides, resolveImageReference } from '../../../data-loader';
+	import {
+		loadSvgsAndDataForSidesFromDocument,
+		resolveSessionImageReference
+	} from '../../../data-loader';
 	import { assert, requireParam } from '$lib/utils/assert';
-	import { joinFsPath } from '$lib/components/file-browser/adapters/adapter';
-	import { COMPONENTS_DIR } from '$lib/workspace/project-layout';
 	import PlusIcon from '@lucide/svelte/icons/plus';
 	import { ImageEditor } from './custom-image';
 	import { getDeckSideIndexContext } from '../svg-context.svelte';
+	import { createPresenceRegionAttachment } from '$lib/collaboration/presence-surfaces';
+	import type { RequiredMember } from '$lib/collaboration/required-documents.svelte';
 
 	const {
 		svgTemplateFront,
-		svgTemplateBack
-	}: { svgTemplateFront: SVGSVGElement; svgTemplateBack: SVGSVGElement } = $props();
+		svgTemplateBack,
+		dataMember
+	}: {
+		svgTemplateFront: SVGSVGElement;
+		svgTemplateBack: SVGSVGElement;
+		dataMember: RequiredMember<'component-data', true>;
+	} = $props();
 
 	type SvgSide = {
 		template: SVGSVGElement;
 		columnPrefix: string;
 	};
-	type SvgCard = { sides: SVGSVGElement[] };
+	type SvgCard = { sides: SVGSVGElement[]; images: Map<string, string> };
 
-	let scrollEl = $state<HTMLElement | null>(null);
-	// $inspect(scrollEl);
-	// TODO scroll state error. Ignore for now
-	// When I comment out the next 3 line the inspect triggers correctly, when I leave them it does not. I just keep it for now
-	// Seems to work now=
-	const scroll = new ScrollState({
-		element: () => scrollEl
-	});
+	let scrollEl: HTMLElement;
 
 	const projectName = $derived(requireParam('gameName'));
 	const cardName = $derived(requireParam('deckName'));
-	const fileSystem = getFileSystemContext();
+	const project = getActiveProjectContext();
 	const deckSideIndex = getDeckSideIndexContext();
 	const sides: SvgSide[] = $derived([
 		{ template: svgTemplateFront, columnPrefix: '' },
@@ -55,7 +56,7 @@
 	]);
 
 	const loadedSvgsAndData = $derived(
-		await loadSvgsAndDataForSides(projectName, cardName, fileSystem, sides, false, {
+		loadSvgsAndDataForSidesFromDocument(cardName, sides, dataMember.document ?? undefined, {
 			missingDataCsv: 'generate'
 		})
 	);
@@ -85,6 +86,14 @@
 	const svgsToShow = $derived(cards.map((card) => card.sides[activeSideIndex] ?? card.sides[0]));
 
 	let spreadsheet: jspreadsheet.WorksheetInstance[] = $state([]);
+	const spreadsheetPresence = createPresenceRegionAttachment({
+		id: 'spreadsheet',
+		space: 'scroll'
+	});
+	const cardPreviewPresence = createPresenceRegionAttachment({
+		id: 'card-previews',
+		space: 'visible'
+	});
 	let selectionRects: SVGRectElement[] = [];
 	let saveStatus = $state<'saved' | 'saving' | 'error'>('saved');
 	let activeSavePromises = $state<Promise<void>[]>([]);
@@ -100,9 +109,49 @@
 
 	function generateCard(row: string[]): SvgCard {
 		return {
+			images: new Map(
+				spreadsheetData.cols.flatMap((column, i) =>
+					column.type === ImageEditor ? [[spreadsheetHeaders[i], row[i] ?? ''] as const] : []
+				)
+			),
 			sides: sides.map((side) =>
 				generateSvg(side.template, spreadsheetHeaders, row, imagePaths, sideOptions(side))
 			)
+		};
+	}
+
+	// Preview resources never gate mounting the worksheet. Keep the SVG nodes
+	// stable and discard late results from an earlier edit or asset replacement.
+	function mountPreviews(element: HTMLElement) {
+		scrollEl = element;
+		const previews = cards;
+		const paths = imagePaths;
+		const name = projectName;
+		const side = activeSideIndex;
+		let generation = 0;
+		let cancel: (() => void) | undefined;
+		const unsubscribe = project.session.subscribeInventory(() => {
+			cancel?.();
+			const current = ++generation;
+			cancel = queuePreviews(
+				element,
+				previews,
+				(card) => card.sides[side],
+				(card) => {
+					for (const [column, value] of card.images) {
+						void resolveSessionImageReference(project.session, name, value).then((url) => {
+							if (generation !== current || card.images.get(column) !== value) return;
+							paths.set(value, url);
+							updateCardSvgColumn(card, column, value);
+						});
+					}
+				}
+			);
+		});
+		return () => {
+			generation++;
+			cancel?.();
+			unsubscribe();
 		};
 	}
 
@@ -140,14 +189,11 @@
 		if (!rows.length) return;
 		const header = spreadsheet[0].getHeaders(true) as string[];
 
-		const csvText = Papa.unparse([header, ...rows]);
-		const csvFile = new File([csvText], 'data.csv', {
-			type: 'text/csv',
-			lastModified: Date.now()
+		const csvText = Papa.unparse([header, ...rows], { newline: '\n' });
+		const res = await project.session.put({
+			path: `components/${cardName}/data.csv`,
+			data: csvText
 		});
-		const deckDir = await fileSystem.ensureDir(joinFsPath(projectName, COMPONENTS_DIR, cardName));
-		if (deckDir.error) throw new Error(`Upload failed for data.csv: ${deckDir.error.message}`);
-		const res = await deckDir.data.write(csvFile.name, csvFile);
 		if (res.error) throw new Error(`Upload failed for data.csv: ${res.error.message}`);
 	}
 
@@ -219,7 +265,13 @@
 			return;
 		}
 
-		const instance = jspreadsheet(el, {
+		const host = document.createElement('div');
+		el.replaceChildren(host);
+		let disposed = false;
+		const instance = jspreadsheet(host, {
+			onload() {
+				if (disposed) jspreadsheet.destroy(host as JspreadsheetInstanceElement);
+			},
 			worksheets: [
 				{
 					data,
@@ -264,7 +316,7 @@
 				} else if (borderTopIndex > 1) {
 					scrollTo = width * (borderTopIndex - 1) + width / 2;
 				}
-				scroll.scrollTo(scrollTo, 0);
+				scrollEl.scrollTo(scrollTo, 0);
 				clearSelectionRects();
 				const headers = spreadsheet[0].getHeaders(true) as string[];
 				for (let x = borderLeftIndex; x <= borderRightIndex; x++) {
@@ -289,7 +341,10 @@
 						const svgCol = svgData.get(col);
 						if (svgCol) {
 							deletedSvgColumns.push(svgCol.title);
-							for (const card of cards) updateCardSvgColumn(card, col, svgCol.data[0]);
+							for (const card of cards) {
+								card.images.delete(col);
+								updateCardSvgColumn(card, col, svgCol.data[0]);
+							}
 						}
 					}
 				}
@@ -353,20 +408,27 @@
 		}
 
 		return () => {
-			if (instance) {
-				jspreadsheet.destroy(el as JspreadsheetInstanceElement);
-			}
+			disposed = true;
+			jspreadsheet.destroy(host as JspreadsheetInstanceElement);
+			host.remove();
 		};
 	}
 
-	async function addImageAndUpdateSvg(x: number, y: number, value: string) {
+	function addImageAndUpdateSvg(x: number, y: number, value: string) {
 		const headers = spreadsheet[0].getHeaders(true) as string[];
-		const columns = spreadsheet[0].getConfig()?.columns ?? [];
-		if (columns[x]?.type === ImageEditor && !imagePaths.has(value)) {
-			imagePaths.set(value, await resolveImageReference(fileSystem, projectName, value));
+		if (isImageColumn(x)) {
+			const card = cards[y];
+			const column = headers[x];
+			const paths = imagePaths;
+			card.images.set(column, value);
+			void resolveSessionImageReference(project.session, projectName, value).then((url) => {
+				if (card.images.get(column) !== value || imagePaths !== paths) return;
+				paths.set(value, url);
+				updateCardSvgColumn(card, column, value);
+			});
+			return;
 		}
 		updateCardSvgColumn(cards[y], headers[x], value);
-		cards = [...cards]; //TODO FORCE update for imageSelectionModal, very hacky.
 	}
 
 	function isImageColumn(x: number) {
@@ -491,8 +553,10 @@
 	<div class="flex flex-col gap-4 p-4">
 		<div class="min-w-0">
 			<div
-				bind:this={scrollEl}
+				{@attach mountPreviews}
 				class="flex w-full max-w-full flex-nowrap gap-2 overflow-x-auto overflow-y-hidden scroll-smooth rounded-md border whitespace-nowrap"
+				data-card-previews
+				{@attach cardPreviewPresence}
 			>
 				{#each svgsToShow as svg, i (svg.id)}
 					<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -536,7 +600,7 @@
 			<div class="grid w-fit grid-cols-[auto_auto] grid-rows-[auto_auto] gap-1">
 				<ContextMenu.Root>
 					<ContextMenu.Trigger>
-						<div id="spreadsheet" {@attach mountSpreadsheet}></div>
+						<div id="spreadsheet" {@attach spreadsheetPresence} {@attach mountSpreadsheet}></div>
 					</ContextMenu.Trigger>
 					<ContextMenu.Content>
 						{#each contextItems as item (item)}

@@ -21,6 +21,77 @@ type SvgEditorWindow = Window & {
 	__setupEditorControllerBefore?: unknown;
 };
 
+test('table setup imports external edits to dashed strokes across reloads', async ({ page }) => {
+	await seedProjects(page);
+	await page.goto('/app/games/western-cards');
+	await expect(page.getByText('Edit Board Game')).toBeVisible();
+	const path = '/western-cards/setup/table.svg';
+	const svg = await readOpfsText(page, path);
+	await writeOpfsText(page, path, svg.replace('stroke-dasharray="12 8"', 'stroke-dasharray="9 4"'));
+
+	await page.goto('/app/games/western-cards/setup?e2e');
+	const stroke = page.locator('rect[stroke-dasharray="9 4"]');
+	await expect(stroke).toBeVisible();
+	await page.reload();
+	await expect(stroke).toBeVisible();
+});
+
+test('map table setup remains usable after moving a card', async ({ page }) => {
+	test.setTimeout(90_000);
+	const started = performance.now();
+	await seedProjects(page, { projectNames: ['map'] });
+	await page.goto('/app/games/map/setup?e2e');
+	await expect(page.getByRole('heading', { name: 'Table' })).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByRole('status')).toContainText('Loaded', { timeout: 30_000 });
+	const card = page.locator('[data-digitable-kind="placement"]').first();
+	await expect(card).toBeVisible();
+	const id = await card.getAttribute('id');
+	const before = await card.getAttribute('transform');
+	const original = await readOpfsText(page, '/map/setup/table.svg');
+	await page.evaluate((id) => {
+		const controller = (window as SvgEditorWindow).__svgEditorController!;
+		controller.selectTreeElement(id!);
+		controller.api!._unsafe!.rawCanvas()!.moveSelectedElements!(60, 60, true);
+	}, id);
+	await expect(page.getByRole('status')).toContainText('Autosaved', { timeout: 30_000 });
+	const moved = await card.getAttribute('transform');
+	expect(moved).not.toBe(before);
+	const saved = await readOpfsText(page, '/map/setup/table.svg');
+	// Structured SVG adds per-path-command CRDT identities; compare the artwork itself.
+	const sizes = await page.evaluate(
+		(sources) =>
+			sources.map((source) => {
+				const doc = new DOMParser().parseFromString(source, 'image/svg+xml');
+				for (const element of doc.querySelectorAll('*')) {
+					for (const attribute of Array.from(element.attributes)) {
+						if (attribute.name.startsWith('data-svg-table-'))
+							element.removeAttribute(attribute.name);
+					}
+				}
+				return new XMLSerializer().serializeToString(doc).replace(/>\s+</g, '><').length;
+			}),
+		[original, saved]
+	);
+	expect(sizes[1]).toBeLessThan(sizes[0] * 2);
+	expect(
+		await page.evaluate((svg) => {
+			const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
+			return doc.querySelector('[data-digitable-kind="placement"]')?.getAttribute('transform');
+		}, saved)
+	).toBe(moved);
+	await page.getByRole('button', { name: 'Add slot' }).click();
+	await expect(page.getByLabel('Slot layout')).toBeVisible();
+	await expect(page.getByRole('status')).toContainText('Autosaved', { timeout: 30_000 });
+	await page.reload();
+	await expect(page.getByRole('status')).toContainText('Loaded', { timeout: 30_000 });
+	await expect(page.locator(`[id="${id}"]`)).toHaveAttribute('transform', moved!);
+	const duration = Math.round(performance.now() - started);
+	test.info().annotations.push({
+		type: 'benchmark',
+		description: `map setup load, edit, save and reopen ${duration}ms`
+	});
+});
+
 async function expectSelectedOverlayAligned(
 	page: Page,
 	expectedKind: 'placement' | 'slot',

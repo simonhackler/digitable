@@ -12,10 +12,10 @@
 	} from 'pixi.js';
 	import { MarqueeSelection } from '@pixi/marquee-selection';
 	import '@pixi/layout';
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, untrack } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { env } from '$env/dynamic/public';
-	import { loadAndProcessCards } from './pixi-card-loader';
+	import { createCardLoader } from './pixi-card-loader';
 	import { type BoardGameRoomState } from 'boardgame-server/src/rooms/schema/MyRoomState';
 	import { BoardGameItemNew } from '$lib/pixi/item';
 	import * as ContextMenu from '$lib/components/ui/context-menu/index.js';
@@ -33,6 +33,7 @@
 	import { initComponent } from './initComponent';
 	import { installPlayE2EBridge } from './e2e-bridge';
 	import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
+	import type { ProjectSnapshot } from '$lib/collaboration';
 	import { StrokeLayer, currentStrokeStyle, type PlayTool } from './strokes';
 	import type { Table, TableSlot } from '../../routes/games/[gameName]/setup/table';
 	import {
@@ -64,6 +65,7 @@
 		configureTableViewport,
 		drawPreviewRect,
 		loadRequiredTable,
+		loadRequiredTableSnapshot,
 		normalizeRotation,
 		setTableItemPose,
 		setTableItemRotation,
@@ -75,7 +77,6 @@
 		visualPointerRatio,
 		type LocalTable
 	} from './table-surface';
-	import PlaytestNotes from './PlaytestNotes.svelte';
 	import type { ClientPlacement } from './frontend-components/position';
 	import FileTextIcon from '@lucide/svelte/icons/file-text';
 	import MousePointer2Icon from '@lucide/svelte/icons/mouse-pointer-2';
@@ -104,17 +105,24 @@
 
 	let {
 		projectName,
-		fileSystem,
+		fileSystem = undefined,
+		snapshot = undefined,
 		roomConnection = defaultRoomConnection,
 		playtestFeedback = null,
 		e2e = false
 	}: {
 		projectName: string;
-		fileSystem: FsDir;
+		fileSystem?: FsDir;
+		snapshot?: ProjectSnapshot;
 		roomConnection?: PlayRoomConnection;
 		playtestFeedback?: { playtestId: string } | null;
 		e2e?: boolean;
 	} = $props();
+	function projectSource(): FsDir | ProjectSnapshot {
+		const source = snapshot ?? fileSystem;
+		if (!source) throw new Error('PlaySurface requires a project snapshot or filesystem.');
+		return source;
+	}
 
 	const gameServerUrl = env.PUBLIC_GAME_SERVER_URL;
 	if (!gameServerUrl) {
@@ -1128,28 +1136,18 @@
 	}
 
 	async function createRoom() {
-		if (isE2EMode() && !playE2EBridge) {
-			playE2EBridge = installPlayE2EBridge(
-				app,
-				boardGameItems,
-				handContainer,
-				strokeLayer,
-				viewport,
-				localTable.table,
-				(point) => boardContainer?.toGlobal(new Point(point.x, point.y)) ?? null,
-				() => cameraRotationValue
-			);
-		}
 		const tableDeckNames = tableReferencedDeckNames(localTable.table);
 		const loadedDecks: LoadedDeck[] = await Promise.all(
 			Array.from(tableDeckNames)
 				.sort((a, b) => a.localeCompare(b))
 				.map(async (deckName) => ({
 					deckName,
-					cards: await loadAndProcessCards(projectName, deckName, fileSystem)
+					cards: await cardLoader.load(deckName)
 				}))
 		);
-		const allComponentsParsed = loadedDecks.flatMap((deck) => deck.cards);
+		const cards = new Map(
+			loadedDecks.flatMap((deck) => deck.cards.map((card) => [card.id, card] as const))
+		);
 		const tablePlayPlan = buildTablePlayPlan(localTable.table, loadedDecks);
 		tableItemMetadata = new SvelteMap(tableItemMetadataById(tablePlayPlan));
 		const privatePlaytest = roomConnection.kind === 'privatePlaytest' ? roomConnection : null;
@@ -1209,7 +1207,7 @@
 					boardGameItems,
 					configureItem: configureTableItem
 				},
-				allComponentsParsed,
+				cards,
 				component,
 				room.state,
 				s,
@@ -1239,11 +1237,18 @@
 	let localTable: LocalTable;
 	let room: PlayRoom;
 
-	const loadedTable = await loadRequiredTable({ fileSystem, projectName });
+	async function loadTable() {
+		const source = projectSource();
+		return 'rootUrl' in source
+			? loadRequiredTableSnapshot(source)
+			: loadRequiredTable({ fileSystem: source, projectName });
+	}
+	const cardLoader = untrack(() => createCardLoader(projectName, projectSource()));
+	const [loadedTable, application] = await Promise.all([loadTable(), initApp()]);
 	const tableData = loadedTable.data;
 	const tableBlockMessage = loadedTable.error?.message;
-	const app = $state(await initApp());
-	const previewer = $derived(new PreviewHelper(app));
+	const app = $state(application);
+	const previewer = new PreviewHelper(app);
 	const viewport = $derived(
 		createViewport(app, {
 			worldWidth: tableData?.table.table.width ?? 1,
@@ -1267,6 +1272,18 @@
 			app.canvas.style.height = '100%';
 			app.resizeTo = resizeTarget;
 			app.resize();
+			if (isE2EMode() && !playE2EBridge) {
+				playE2EBridge = installPlayE2EBridge(
+					app,
+					boardGameItems,
+					handContainer,
+					strokeLayer,
+					viewport,
+					localTable.table,
+					(point) => boardContainer?.toGlobal(new Point(point.x, point.y)) ?? null,
+					() => cameraRotationValue
+				);
+			}
 			const resizeObserver = new ResizeObserver(() => {
 				app.queueResize();
 			});
@@ -1278,7 +1295,7 @@
 				fixedSlotLayout?.destroy();
 				fixedSlotLayout = null;
 				resizeTarget.removeChild(app.canvas);
-				app.destroy(true, { children: true, texture: true });
+				app.destroy(true, { children: true });
 			};
 		};
 	}
@@ -1317,7 +1334,8 @@
 	onDestroy(() => {
 		document.removeEventListener('contextmenu', blockNativeContextMenu);
 		window.removeEventListener('keydown', handleCameraShortcut);
-		room.leave();
+		cardLoader.destroy();
+		room?.leave();
 	});
 
 	function selectionAfterStackDraw(item: BoardGameItemNew): BoardGameItemNew | null {
@@ -1521,11 +1539,13 @@
 		</div>
 
 		{#if playtestFeedback}
-			<PlaytestNotes
-				bind:open={notesOpen}
-				bind:hasDraft={notesHaveDraft}
-				playtestId={playtestFeedback.playtestId}
-			/>
+			{#await import('./PlaytestNotes.svelte') then { default: PlaytestNotes }}
+				<PlaytestNotes
+					bind:open={notesOpen}
+					bind:hasDraft={notesHaveDraft}
+					playtestId={playtestFeedback.playtestId}
+				/>
+			{/await}
 		{/if}
 
 		<ContextMenu.Root bind:open={showContextMenu}>

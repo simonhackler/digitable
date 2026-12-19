@@ -5,12 +5,15 @@
 	"type": "module",
 	"svelte": "./src/lib/index.ts",
 	"exports": {
+		"./document": "./src/lib/document.ts",
 		".": {
 			"svelte": "./src/lib/index.ts",
 			"default": "./src/lib/index.ts"
 		}
 	},
 	"dependencies": {
+		"@automerge/automerge": "^3.4.1",
+		"@automerge/automerge-repo": "^2.6.0-alpha.3",
 		"@lucide/svelte": "^0.561.0",
 		"@svgedit/svgcanvas": "workspace:*",
 		"bits-ui": "^2.14.4",

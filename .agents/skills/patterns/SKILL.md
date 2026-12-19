@@ -92,9 +92,7 @@ Every factory function follows this shape:
 
 ```typescript
 function createSomething(dependencies, options?) {
-	return {
-		/* methods */
-	};
+	return {/* methods */};
 }
 ```
 

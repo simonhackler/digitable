@@ -1,9 +1,7 @@
 import {
 	BoardGameRoomState,
 	Component,
-	Deck,
 	Flippable,
-	Item,
 	Layout,
 	LayoutNode,
 	Stack,
@@ -26,7 +24,7 @@ const layoutNodeKinds = new Set<LayoutNodeKind>([
 const layoutModes = new Set<LayoutMode>(['free', 'horizontal-flex', 'grid', 'stack', 'hand']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null;
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -163,17 +161,8 @@ function createCardState(
 	parentId = ''
 ) {
 	const cardComponent = new Component(cardId, '', 'card', componentName);
-	const cardPosition = getOrCreateComponentPosition(
-		state,
-		cardId,
-		'component',
-		x,
-		y,
-		visible,
-		parentId
-	);
+	getOrCreateComponentPosition(state, cardId, 'component', x, y, visible, parentId);
 	const cardFlip = new Flippable(isFaceUp);
-	const _card = new Item(cardComponent, cardPosition, cardFlip);
 
 	state.flippable.set(cardId, cardFlip);
 	state.components.set(cardId, cardComponent);
@@ -189,10 +178,9 @@ function createStackState(
 	parentId = ''
 ) {
 	const deckComponent = new Component(stackId, '', 'stack', componentName);
-	const deckPosition = getOrCreateComponentPosition(state, stackId, 'stack', x, y, true, parentId);
+	getOrCreateComponentPosition(state, stackId, 'stack', x, y, true, parentId);
 	const deckFlip = new Flippable(false);
 	const deckStack = new Stack(componentIds);
-	const _deck = new Deck(deckComponent, deckPosition, deckFlip, deckStack);
 
 	state.flippable.set(stackId, deckFlip);
 	state.components.set(stackId, deckComponent);
@@ -364,24 +352,40 @@ function validateInitLayoutNodes(
 		if (node.layout !== undefined) {
 			if (!isRecord(node.layout)) return false;
 			if (node.layout.mode !== undefined && !isLayoutMode(node.layout.mode)) return false;
-			if (node.layout.maxChildren !== undefined && !isFiniteCoordinate(node.layout.maxChildren))
+			if (
+				node.layout.maxChildren !== undefined &&
+				(!Number.isInteger(node.layout.maxChildren) || (node.layout.maxChildren as number) < 0)
+			)
 				return false;
 			if (
 				node.layout.acceptedDeckNames !== undefined &&
-				!Array.isArray(node.layout.acceptedDeckNames)
+				(!Array.isArray(node.layout.acceptedDeckNames) ||
+					!node.layout.acceptedDeckNames.every(isNonEmptyString))
 			)
 				return false;
-			if (node.layout.acceptedCardIds !== undefined && !Array.isArray(node.layout.acceptedCardIds))
+			if (
+				node.layout.acceptedCardIds !== undefined &&
+				(!Array.isArray(node.layout.acceptedCardIds) ||
+					!node.layout.acceptedCardIds.every(isNonEmptyString))
+			)
 				return false;
 		}
 		layoutNodeIds.add(node.id);
 	}
 
+	const parents = new Map(layoutNodes.map((node) => [node.id, node.parentId]));
 	for (const node of layoutNodes) {
 		if (!isRecord(node)) return false;
 		const parentId = node.parentId;
 		if (typeof parentId === 'string' && parentId !== '' && !layoutNodeIds.has(parentId))
 			return false;
+		const visited = new Set<string>([node.id as string]);
+		let ancestor = parentId;
+		while (typeof ancestor === 'string' && ancestor !== '') {
+			if (visited.has(ancestor)) return false;
+			visited.add(ancestor);
+			ancestor = parents.get(ancestor);
+		}
 	}
 
 	return true;
@@ -397,6 +401,7 @@ function validateInitTableItems(
 	const componentIds = new Set<string>();
 	const stackIds = new Set<string>();
 	const layoutNodeIds = new Set((layoutNodes ?? []).map((node) => node.id));
+	const positions = new Map((layoutNodes ?? []).map((node) => [node.id, node]));
 	for (const item of tableItems) {
 		if (!isRecord(item)) return false;
 		if (item.type !== 'card' && item.type !== 'stack') return false;
@@ -413,11 +418,29 @@ function validateInitTableItems(
 		if (item.componentName !== undefined && typeof item.componentName !== 'string') return false;
 		if (!Array.isArray(item.componentIds) || item.componentIds.length === 0) return false;
 		if (item.type === 'card' && item.componentIds.length !== 1) return false;
+		if (item.type === 'card' && item.id !== item.componentIds[0]) return false;
+		const position = positions.get(item.id);
+		if (
+			position &&
+			(position.kind !== (item.type === 'card' ? 'component' : 'stack') ||
+				(position.componentId && position.componentId !== item.id))
+		)
+			return false;
 		for (const componentId of item.componentIds) {
 			if (typeof componentId !== 'string' || componentId.trim() === '') return false;
 			if (componentIds.has(componentId)) return false;
+			const position = positions.get(componentId);
+			if (
+				position &&
+				(position.kind !== 'component' ||
+					(position.componentId && position.componentId !== componentId))
+			)
+				return false;
 			componentIds.add(componentId);
 		}
+	}
+	for (const item of tableItems) {
+		if (item.type === 'stack' && componentIds.has(item.id)) return false;
 	}
 
 	return true;
@@ -428,6 +451,22 @@ export function validateGameInitializationPayload(payload: unknown): payload is 
 	const layoutNodes = payload.layoutNodes;
 	if (!validateInitLayoutNodes(layoutNodes)) return false;
 	if (!validateInitTableItems(payload.tableItems, layoutNodes)) return false;
-	if (payload.stacks !== undefined && !Array.isArray(payload.stacks)) return false;
+	if (payload.stacks !== undefined) {
+		if (payload.tableItems !== undefined || !Array.isArray(payload.stacks)) return false;
+		const ids = new Set<string>();
+		for (const stack of payload.stacks) {
+			if (!isRecord(stack) || !Array.isArray(stack.componentIds) || !stack.componentIds.length)
+				return false;
+			for (const id of stack.componentIds) {
+				if (
+					!isNonEmptyString(id) ||
+					ids.has(id) ||
+					layoutNodes?.some((node) => node.id === id && node.kind !== 'component')
+				)
+					return false;
+				ids.add(id);
+			}
+		}
+	}
 	return true;
 }

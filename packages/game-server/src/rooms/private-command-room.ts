@@ -139,6 +139,7 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 	}
 
 	onLeave(client: PrivateCommandRoomClient) {
+		this.releaseDragLocks(client.sessionId);
 		if (this.state.phase === 'playing') {
 			void this.onLobbyChanged();
 			return;
@@ -148,6 +149,7 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 	}
 
 	async onDrop(client: PrivateCommandRoomClient) {
+		this.releaseDragLocks(client.sessionId);
 		try {
 			await this.allowReconnection(client, PRIVATE_ROOM_RECONNECTION_SECONDS);
 		} catch {

@@ -1,55 +1,65 @@
 <script lang="ts">
+	/* eslint-disable svelte/no-navigation-without-resolve -- projectViewHref preserves query parameters on resolved paths. */
 	import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
 	import { resolve } from '$app/paths';
 	import * as Collapsible from '$lib/components/ui/collapsible/index.js';
 	import * as Sidebar from '$lib/components/ui/sidebar/index.js';
-	import {
-		Ellipsis,
-		Layers,
-		LayoutTemplate,
-		Table2,
-		TextCursorInput,
-		Trash2
-	} from '@lucide/svelte';
+	import Ellipsis from '@lucide/svelte/icons/ellipsis';
+	import Layers from '@lucide/svelte/icons/layers';
+	import LayoutTemplate from '@lucide/svelte/icons/layout-template';
+	import Table2 from '@lucide/svelte/icons/table-2';
+	import TextCursorInput from '@lucide/svelte/icons/text-cursor-input';
+	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 	import type { ComponentFileStructure, Game } from './types.js';
 	import RenameDeckDialog from './rename-deck-dialog.svelte';
-	import NewDeckDialog from './new-deck-dialog.svelte';
 	import { goto } from '$app/navigation';
-	import { joinFsPath, type FsDir } from '$lib/components/file-browser/adapters/adapter.js';
-	import { BookOpenText } from '@lucide/svelte';
-	import { COMPONENTS_DIR } from '$lib/workspace/project-layout';
+	import BookOpenText from '@lucide/svelte/icons/book-open-text';
+	import {
+		peersOnProjectPages,
+		type ProjectSession,
+		type RemotePresenceState
+	} from '$lib/collaboration';
+	import SidebarPresenceAvatars from './sidebar-presence-avatars.svelte';
+	import { page } from '$app/state';
+	import { projectViewHref } from './project-view-url';
+	import { untrack } from 'svelte';
+	import { assert } from '$lib/utils/assert';
 
-	let { activeGame, fileSystem }: { activeGame: Game | null; fileSystem: FsDir } = $props();
+	let {
+		activeGame,
+		projectSession: session,
+		peers
+	}: {
+		activeGame: Game | null;
+		projectSession: ProjectSession;
+		peers: RemotePresenceState[];
+	} = $props();
+	// The parent keys this component by session. Portalled content must retain
+	// that session rather than reading the parent's nullable loading state.
+	const projectSession = untrack(() => session);
+	let decksOpen = $state(false);
+	let deleting = $state(false);
+	assert(projectSession, 'Deck menus require an open project session.');
 
-	function onDeckRenamed(oldName: string, newName: string) {
-		if (!activeGame) return;
-
-		activeGame.decks = activeGame.decks.map((deck) =>
-			deck.name === oldName ? { name: newName } : deck
-		);
+	function pagePeers(routeIds: string | string[], deckName?: string): RemotePresenceState[] {
+		return peersOnProjectPages(peers, routeIds, {
+			gameName: activeGame?.name,
+			deckName
+		});
 	}
 
-	function onDeckCreated(deckName: string) {
-		if (!activeGame) return;
-
-		activeGame.decks = [...activeGame.decks, { name: deckName }];
-	}
-
-	async function deleteDeck(
-		fileSystem: FsDir,
-		projectName: string,
-		component: ComponentFileStructure
-	) {
-		const fullFolderPath = joinFsPath(COMPONENTS_DIR, component.name);
-		console.log('deleting for', fullFolderPath);
-		const removed = await fileSystem.remove(fullFolderPath, { recursive: true });
+	async function deleteDeck(projectName: string, component: ComponentFileStructure) {
+		if (deleting) return;
+		deleting = true;
+		const removed = await projectSession.deleteComponent(component.name);
+		deleting = false;
 		if (removed.error) {
 			console.error(removed.error);
-		} else {
-			activeGame!.decks = activeGame!.decks.filter((x) => x.name !== component.name);
-			await goto(resolve(`/games/${projectName}`));
+			return;
 		}
+		const target = resolve(`/games/${projectName}`);
+		if (page.url.pathname !== target) await goto(target);
 	}
 </script>
 
@@ -59,14 +69,22 @@
 		<Sidebar.MenuItem>
 			<Sidebar.MenuButton tooltipContent="Rules">
 				{#snippet child({ props })}
-					<a href={resolve(`/games/${activeGame?.name}/rules`)} {...props}>
+					<a
+						href={projectViewHref(resolve(`/games/${activeGame?.name}/rules`), page.url)}
+						{...props}
+					>
 						<BookOpenText />
 						<span>Rules</span>
+						<SidebarPresenceAvatars
+							peers={pagePeers('/games/[gameName]/rules')}
+							pageLabel="Rules"
+							class="ml-auto"
+						/>
 					</a>
 				{/snippet}
 			</Sidebar.MenuButton>
 		</Sidebar.MenuItem>
-		<Collapsible.Root class="group/collapsible">
+		<Collapsible.Root class="group/collapsible" bind:open={decksOpen}>
 			<Sidebar.MenuItem>
 				<Collapsible.Trigger>
 					{#snippet child({ props })}
@@ -81,23 +99,41 @@
 				</Collapsible.Trigger>
 				<Collapsible.Content>
 					<Sidebar.MenuSub>
-						<Sidebar.MenuSubItem>
-							<NewDeckDialog {activeGame} {fileSystem} {onDeckCreated} />
-						</Sidebar.MenuSubItem>
+						{#if decksOpen && projectSession.canEditStructure}
+							<Sidebar.MenuSubItem>
+								{#await import('./new-deck-dialog.svelte') then { default: NewDeckDialog }}
+									<NewDeckDialog {activeGame} {projectSession} />
+								{/await}
+							</Sidebar.MenuSubItem>
+						{/if}
 						{#each activeGame?.decks ?? [] as deck (deck.name)}
 							<Sidebar.MenuSubItem>
 								<Sidebar.MenuSubButton>
 									{#snippet child({ props })}
 										<a
-											href={resolve(`/games/${activeGame?.name}/decks/${deck.name}/editor`)}
+											href={projectViewHref(
+												resolve(`/games/${activeGame?.name}/decks/${deck.name}/editor`),
+												page.url
+											)}
 											{...props}
 										>
-											<span class="text-muted-foreground">{deck.name}</span>
+											<span class="text-muted-foreground min-w-0 flex-1 truncate">{deck.name}</span>
+											<SidebarPresenceAvatars
+												peers={pagePeers(
+													[
+														'/games/[gameName]/decks/[deckName]/editor',
+														'/games/[gameName]/decks/[deckName]/data'
+													],
+													deck.name
+												)}
+												pageLabel={deck.name}
+												class="mr-5"
+											/>
 										</a>
 									{/snippet}
 								</Sidebar.MenuSubButton>
 								<DropdownMenu.Root>
-									<DropdownMenu.Trigger>
+									<DropdownMenu.Trigger disabled={deleting}>
 										{#snippet child({ props })}
 											<Sidebar.MenuAction
 												{...props}
@@ -109,10 +145,10 @@
 										{/snippet}
 									</DropdownMenu.Trigger>
 									<DropdownMenu.Content class="w-24 rounded-lg">
-										{@const path = `/games/${activeGame!.name}/decks/${deck.name}`}
+										{@const path = `/games/${projectSession.name}/decks/${deck.name}`}
 										{/* @ts-expect-error paths*/ null}
 										<DropdownMenu.Item
-											onSelect={() => goto(resolve(`${path}/editor`))}
+											onSelect={() => goto(projectViewHref(resolve(`${path}/editor`), page.url))}
 											class="flex w-full justify-start gap-2"
 										>
 											<LayoutTemplate />
@@ -120,33 +156,35 @@
 										</DropdownMenu.Item>
 										{/* @ts-expect-error paths*/ null}
 										<DropdownMenu.Item
-											onSelect={() => goto(resolve(`${path}/data`))}
+											onSelect={() => goto(projectViewHref(resolve(`${path}/data`), page.url))}
 											class="flex w-full justify-start gap-2"
 										>
 											<Table2 />
 											<span>Spreadsheet</span>
 										</DropdownMenu.Item>
-										<RenameDeckDialog projectFolder={fileSystem} {deck} onRenamed={onDeckRenamed}>
-											{#snippet trigger({ props })}
-												<DropdownMenu.Item
-													{...props}
-													onSelect={(event) => event.preventDefault()}
-													class="flex w-full justify-start gap-2"
-												>
-													<TextCursorInput />
-													<span>Rename</span>
-												</DropdownMenu.Item>
-											{/snippet}
-										</RenameDeckDialog>
-										<DropdownMenu.Separator />
-										<DropdownMenu.Item
-											variant="destructive"
-											onSelect={() => deleteDeck(fileSystem, activeGame!.name, deck)}
-											class="flex w-full justify-start gap-2"
-										>
-											<Trash2 />
-											<span>Delete</span>
-										</DropdownMenu.Item>
+										{#if projectSession.canEditStructure}
+											<RenameDeckDialog {projectSession} {deck}>
+												{#snippet trigger({ props })}
+													<DropdownMenu.Item
+														{...props}
+														onSelect={(event) => event.preventDefault()}
+														class="flex w-full justify-start gap-2"
+													>
+														<TextCursorInput />
+														<span>Rename</span>
+													</DropdownMenu.Item>
+												{/snippet}
+											</RenameDeckDialog>
+											<DropdownMenu.Separator />
+											<DropdownMenu.Item
+												variant="destructive"
+												onSelect={() => deleteDeck(projectSession.name, deck)}
+												class="flex w-full justify-start gap-2"
+											>
+												<Trash2 />
+												<span>Delete</span>
+											</DropdownMenu.Item>
+										{/if}
 									</DropdownMenu.Content>
 								</DropdownMenu.Root>
 							</Sidebar.MenuSubItem>

@@ -2,6 +2,7 @@ import { expect, type Page } from '@playwright/test';
 
 export interface PixiPlayState {
 	visibleStackIds: string[];
+	texturedIds: string[];
 	stackComponentIds: Record<string, string[]>;
 	visibleBoardCardIds: string[];
 	handCardIds: string[];

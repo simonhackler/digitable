@@ -238,6 +238,7 @@ export class CardContainer extends Container {
 		face.position.set(0, 0);
 		face.layout = {
 			...(face.layout?.style ?? {}),
+			isLeaf: true,
 			position: 'absolute',
 			left: 0,
 			top: 0,

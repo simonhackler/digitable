@@ -2,7 +2,7 @@ import type { Room } from 'colyseus';
 import debug from 'debug';
 const debugCommand = debug('colyseus:command');
 
-export abstract class Command<R extends Room<any> = Room<any>, Payload = unknown> {
+export abstract class Command<R extends Room = Room, Payload = unknown> {
 	payload: Payload;
 
 	room: R;
@@ -35,7 +35,7 @@ export abstract class Command<R extends Room<any> = Room<any>, Payload = unknown
 	}
 }
 
-export class Dispatcher<R extends Room<any>> {
+export class Dispatcher<R extends Room> {
 	room: R;
 	stopped: boolean = false;
 
