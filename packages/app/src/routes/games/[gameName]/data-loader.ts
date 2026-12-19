@@ -461,24 +461,3 @@ export function loadSvgsAndDataForSidesFromDocument(
 	if (spreadsheetData.error) return Err(spreadsheetData.error);
 	return Ok({ svgData, spreadsheetData: spreadsheetData.data, imagePaths: new Map() });
 }
-
-export async function loadSvgsAndDataForSidesFromSnapshot(
-	projectName: string,
-	cardName: string,
-	snapshot: ProjectSnapshot,
-	sides: SvgDataSide[],
-	document: ComponentDataDocument | undefined,
-	useDataUrls = true,
-	options: LoadSpreadsheetDataOptions = {}
-): Promise<DataLoaderResult<LoadedSvgsAndData>> {
-	const svgData = getSvgDataMapForSides(sides);
-	const spreadsheetData = loadSpreadsheetDataFromDocument(svgData, cardName, document, options);
-	if (spreadsheetData.error) return Err(spreadsheetData.error);
-	const imagePaths = await loadSnapshotImagePaths(
-		spreadsheetData.data,
-		snapshot,
-		projectName,
-		useDataUrls
-	);
-	return Ok({ svgData, spreadsheetData: spreadsheetData.data, imagePaths });
-}
