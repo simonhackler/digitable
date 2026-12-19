@@ -30,6 +30,9 @@ vite.config.ts.timestamp-*
 *storybook.log
 storybook-static
 
+# Local Automerge data
+.automerge/
+
 # Colyseus
 .colyseus-cloud.json
 .devmode.json
