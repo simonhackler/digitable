@@ -23,9 +23,9 @@ export function coalesceProjectSaves(repo: Repo) {
 }
 
 export class FsDirStorageAdapter implements StorageAdapterInterface {
-	// Prefix operations always include the document ID. Keep every operation
-	// for a document ordered across tabs without serializing unrelated documents.
-	private readonly lanes = Array.from({ length: 6 }, () => Promise.resolve());
+	private readonly documents = storageLanes('storage', 6);
+	private readonly sync = storageLanes('sync', 2);
+	private readonly directories = new Map<string, FsDir>();
 
 	constructor(
 		private readonly root: FsDir,
@@ -50,15 +50,22 @@ export class FsDirStorageAdapter implements StorageAdapterInterface {
 
 	async loadRange(keyPrefix: StorageKey): Promise<Chunk[]> {
 		return this.enqueue(keyPrefix, async () => {
-			const prefix = physicalPrefix(keyPrefix);
-			const directory = await this.root.openDir(joinFsPath(...prefix));
-			if (directory.error?.name === 'NotFoundError') return [];
-			if (directory.error) throw new Error(directory.error.message, { cause: directory.error });
-
-			const files = await walkFiles(directory.data, prefix);
+			const [id, kind] = keyPrefix;
+			// Repo reads snapshot then incremental. Pass the common parent between
+			// those reads, never a listing or bytes that another tab could change.
+			const cached = kind === 'incremental' && this.directories.get(id);
+			if (cached) this.directories.delete(id);
+			const parent = cached || (await openDirectory(this.root, physicalPrefix([id])));
+			if (!parent) return [];
+			if (kind === 'snapshot') this.directories.set(id, parent);
+			const directory = kind
+				? await openDirectory(parent, keyPrefix.slice(1).map(encodeKeyPart))
+				: parent;
+			if (!directory) return [];
+			const files = await walkFiles(directory, keyPrefix);
 			return Promise.all(
-				files.map(async ({ file, path }) => ({
-					key: logicalKey(path),
+				files.map(async ({ file, key }) => ({
+					key,
 					data: new Uint8Array(await file.arrayBuffer())
 				}))
 			);
@@ -66,33 +73,47 @@ export class FsDirStorageAdapter implements StorageAdapterInterface {
 	}
 
 	removeRange(keyPrefix: StorageKey): Promise<void> {
-		return this.enqueue(keyPrefix, () =>
-			removeFile(this.root, joinFsPath(...physicalPrefix(keyPrefix)), { recursive: true })
-		);
+		return this.enqueue(keyPrefix, () => {
+			this.directories.delete(keyPrefix[0]);
+			return removeFile(this.root, joinFsPath(...physicalPrefix(keyPrefix)), { recursive: true });
+		});
 	}
 
 	async close(): Promise<void> {
-		await Promise.all(this.lanes);
+		await Promise.all([...this.documents, ...this.sync].map((lane) => lane.ready));
+		this.directories.clear();
 	}
 
 	private enqueue<T>(key: StorageKey, operation: () => Promise<T>): Promise<T> {
 		validateKey(key);
-		const lane = key[0].charCodeAt(0) % this.lanes.length;
-		const current = this.lanes[lane].then(() =>
-			withProjectLock(`storage:${this.lockId}:${key[0]}`, operation)
+		const [id, kind] = key;
+		// Snapshots and increments stay ordered together. Only a bare document
+		// prefix spans both queues and needs both cross-tab locks.
+		const hash = id.charCodeAt(id.length - 1);
+		const document = this.documents[hash % this.documents.length];
+		const sync = this.sync[hash % this.sync.length];
+		const lanes = kind ? [kind === 'sync-state' ? sync : document] : [document, sync];
+		const run = lanes.reduceRight(
+			(next, lane) => () => withProjectLock(`${lane.name}:${this.lockId}:${id}`, next),
+			operation
 		);
-		this.lanes[lane] = current.then(
+		const current = Promise.all(lanes.map((lane) => lane.ready)).then(run);
+		const done = current.then(
 			() => undefined,
 			() => undefined
 		);
+		for (const lane of lanes) lane.ready = done;
 		return current;
 	}
+}
+
+function storageLanes(name: string, count: number) {
+	return Array.from({ length: count }, () => ({ name, ready: Promise.resolve() }));
 }
 
 const VALUE_FILE = 'value';
 
 function physicalPrefix(key: StorageKey): string[] {
-	validateKey(key);
 	const encoded = key.map(encodeKeyPart);
 	return [encoded[0].slice(0, 2), ...encoded];
 }
@@ -101,11 +122,11 @@ function valuePath(key: StorageKey): string[] {
 	return [...physicalPrefix(key), VALUE_FILE];
 }
 
-function logicalKey(path: string[]): StorageKey {
-	if (path.length < 3 || path.at(-1) !== VALUE_FILE) {
-		throw new Error('Invalid Automerge storage path.');
-	}
-	return path.slice(1, -1).map(decodeKeyPart);
+async function openDirectory(root: FsDir, path: string[]) {
+	const directory = await root.openDir(joinFsPath(...path));
+	if (directory.error?.name === 'NotFoundError') return undefined;
+	if (directory.error) throw new Error(directory.error.message, { cause: directory.error });
+	return directory.data;
 }
 
 function validateKey(key: StorageKey): void {
@@ -119,25 +140,24 @@ function validateKey(key: StorageKey): void {
 
 async function walkFiles(
 	directory: FsDir,
-	path: string[]
-): Promise<Array<{ file: File; path: string[] }>> {
+	key: StorageKey
+): Promise<Array<{ file: File; key: StorageKey }>> {
 	const listed = await directory.list();
 	if (listed.error) throw new Error(listed.error.message, { cause: listed.error });
 
-	const files: Array<{ file: File; path: string[] }> = [];
+	const files: Array<{ file: File; key: StorageKey }> = [];
 	for (const entry of listed.data) {
-		const childPath = [...path, entry.name];
 		if (entry.kind === 'directory') {
 			const child = await directory.openDir(entry.name);
 			if (child.error) throw new Error(child.error.message, { cause: child.error });
-			files.push(...(await walkFiles(child.data, childPath)));
+			files.push(...(await walkFiles(child.data, [...key, decodeKeyPart(entry.name)])));
 			continue;
 		}
 
 		if (entry.name !== VALUE_FILE) continue;
 		const file = await directory.read(entry.name);
 		if (file.error) throw new Error(file.error.message, { cause: file.error });
-		files.push({ file: file.data, path: childPath });
+		files.push({ file: file.data, key });
 	}
 	return files;
 }

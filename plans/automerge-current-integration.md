@@ -170,7 +170,9 @@ Multi-file commands check destinations together, reconcile occupied paths, flush
 
 ## Bootstrap And Migration
 
-Initial imports bootstrap the recognized files, root and initial history before rendering. Reopening an existing project requires the active root and metadata; unrelated members can load in the background.
+Initial imports bootstrap the recognized files, root and initial history before rendering. On reopen, `project-opening.ts` starts history, root and metadata queries together. The config gives prefetch hints; history selects the branch and its root selects the metadata. Checkpoint views resolve their pinned versions separately. Unrelated members can load in the background.
+
+Inventory discovery skips existence checks for known `game.json` and `rules.md` members. They cannot be deleted through the working copy. Reconciliation reads their contents under the project lock to import external edits or restore missing files.
 
 Creation and invitation joins hand their open session to the games layout after metadata is ready. A cancelled navigation closes the unclaimed session. Concurrent Repo autosaves and explicit flushes of the same immutable document share one pending save, including its compression and durability result. Large files use a worker-local WASM BLAKE3 hasher with the same digest format as small files.
 
@@ -193,7 +195,7 @@ Each tab owns a project-scoped Automerge Repo backed by `.automerge/storage`.
 Coordination uses:
 
 - BroadcastChannel for document synchronization.
-- Web Locks for bootstrap, root/config changes and reconciliation. Repo storage uses bounded parallel lanes and locks the first storage-key segment so reads, writes and range operations for a document remain ordered across tabs.
+- Web Locks for bootstrap, root/config changes and reconciliation. Repo storage orders snapshots and increments together per document. Sync state uses separate bounded lanes and locks; a whole-document range acquires both in a fixed order. Only the parent directory handle is reused between snapshot and incremental reads.
 - Latest-config rereads while holding the project lock.
 - Opaque creation IDs and commit-time path revalidation.
 - Projected heads to prevent stale filesystem imports.

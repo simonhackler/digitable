@@ -13,6 +13,7 @@ import {
 	type ProjectConfig
 } from './project-config';
 import { projectIndex, sameHeads, type ProjectGraph } from './project-graph';
+import { isRequiredProjectMember } from './project-files';
 import { projectMemberCodec } from './project-member-codec';
 import { preserveFile } from './project-projection';
 
@@ -98,10 +99,7 @@ export async function reconcileProjectFiles(
 		if (!projection.materializeOnly && hash !== projection.hash) {
 			// Inventory owns deletions and immutable replacements. Never recreate
 			// a removed file just because a document edit was queued first.
-			if (
-				!codec.mutable ||
-				(!actual && member.kind !== 'game-metadata' && member.kind !== 'rules')
-			) {
+			if (!codec.mutable || (!actual && !isRequiredProjectMember(member.kind))) {
 				changed([path]);
 				return;
 			}
