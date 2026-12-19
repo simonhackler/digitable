@@ -35,7 +35,12 @@ async function pathInProjects(root: string, path: string, createParents = false)
 		});
 		if (existing?.isSymbolicLink()) error(400, 'Symlinks are not allowed in local projects.');
 		if (!existing && !createParents) error(404, 'Local projects path not found.');
-		if (!existing && createParents && index < parts.data.length - 1) await mkdir(current);
+		if (!existing && createParents && index < parts.data.length - 1) {
+			// Concurrent document saves can create the same parent after our lstat.
+			await mkdir(current).catch(async (cause: NodeJS.ErrnoException) => {
+				if (cause.code !== 'EEXIST' || !(await lstat(current)).isDirectory()) throw cause;
+			});
+		}
 	}
 
 	// Never allow an absolute path, traversal, or a symlink to escape the selected root.

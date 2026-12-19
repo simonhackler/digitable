@@ -11,13 +11,13 @@ const isRecord = (value: unknown): value is MutableRecord =>
 // Automerge enumerates map keys in a different order than the SVG parser.
 const sameValue = (left: unknown, right: unknown): boolean => {
 	if (left === right) return true;
-	if (isImmutableString(left)) return left.toString() === right;
 	if (Array.isArray(left))
 		return (
 			Array.isArray(right) &&
 			left.length === right.length &&
 			left.every((item, index) => sameValue(item, right[index]))
 		);
+	if (isImmutableString(left)) return left.toString() === right;
 	if (!isRecord(left) || !isRecord(right)) return false;
 	const keys = Object.keys(left);
 	return (

@@ -1432,7 +1432,7 @@ test('a played card stays visible after being clicked again', async ({ page }) =
 		});
 });
 
-test('playtest invite imports the project and opens playable cards', async ({ page }) => {
+test('playtest invite imports the project and opens playable cards', async ({ page, browser }) => {
 	test.setTimeout(90_000);
 
 	await signUp(page);
@@ -1445,12 +1445,17 @@ test('playtest invite imports the project and opens playable cards', async ({ pa
 	await unlockPlaytestInvite(page, inviteUrl, playtestPassword);
 	const roomPassword = 'correct-horse-battery-staple';
 	const roomUrl = await createPlaytestRoom(page, inviteUrl, 'Smoke room', roomPassword);
-	const secondPage = await page.context().newPage();
-	await unlockPlaytestInvite(secondPage, inviteUrl, playtestPassword);
-	await joinPlaytestRoom(secondPage, inviteUrl, 'Smoke room', roomPassword);
-	await secondPage.getByRole('button', { name: 'Ready' }).click();
-	await readyAndWaitForPixi(page);
-	await secondPage.close();
+	// A second tab with the host's user ID takes over the host's seat.
+	const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
+	try {
+		await signUp(guest);
+		await unlockPlaytestInvite(guest, inviteUrl, playtestPassword);
+		await joinPlaytestRoom(guest, inviteUrl, 'Smoke room', roomPassword);
+		await guest.getByRole('button', { name: 'Ready' }).click();
+		await readyAndWaitForPixi(page);
+	} finally {
+		await guest.close();
+	}
 	await page.goto(roomUrl);
 	await waitForPixi(page);
 	await expect(page.locator('[data-sidebar="sidebar"]')).toHaveCount(0);
@@ -1481,6 +1486,7 @@ test('playtest invite imports the project and opens playable cards', async ({ pa
 				const state = await pixiState(page);
 				handCardId = state.handCardIds[0] ?? null;
 				return {
+					visibleStacks: state.visibleStackIds.length,
 					visibleBoardCards: state.visibleBoardCardIds.length,
 					handCards: state.handCardIds.length
 				};
@@ -1488,7 +1494,8 @@ test('playtest invite imports the project and opens playable cards', async ({ pa
 			{ timeout: 20_000 }
 		)
 		.toEqual({
-			visibleBoardCards: 0,
+			visibleStacks: 0,
+			visibleBoardCards: 1,
 			handCards: 1
 		});
 

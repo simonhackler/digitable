@@ -21,6 +21,21 @@ type SvgEditorWindow = Window & {
 	__setupEditorControllerBefore?: unknown;
 };
 
+test('table setup imports external edits to dashed strokes across reloads', async ({ page }) => {
+	await seedProjects(page);
+	await page.goto('/app/games/western-cards');
+	await expect(page.getByText('Edit Board Game')).toBeVisible();
+	const path = '/western-cards/setup/table.svg';
+	const svg = await readOpfsText(page, path);
+	await writeOpfsText(page, path, svg.replace('stroke-dasharray="12 8"', 'stroke-dasharray="9 4"'));
+
+	await page.goto('/app/games/western-cards/setup?e2e');
+	const stroke = page.locator('rect[stroke-dasharray="9 4"]');
+	await expect(stroke).toBeVisible();
+	await page.reload();
+	await expect(stroke).toBeVisible();
+});
+
 test('map table setup remains usable after moving a card', async ({ page }) => {
 	test.setTimeout(90_000);
 	const started = performance.now();

@@ -53,7 +53,7 @@ import {
 } from './project-config';
 import { reconcileProjectFiles, type ReconciliationStatus } from './reconciler';
 import { encodeText, hashBytes, readFile, snapshotFile } from './filesystem';
-import { coalesceProjectSaves, FsDirStorageAdapter } from './storage-adapter';
+import { coalesceProjectSaves, FsDirStorageAdapter, hasStoredProjectData } from './storage-adapter';
 import { withProjectLock } from './project-lock';
 import {
 	GAME_METADATA_MEMBER_ID,
@@ -361,11 +361,7 @@ export async function openProjectSession(
 		try: async () => {
 			const storage = await project.ensureDir(AUTOMERGE_STORAGE_DIR);
 			if (storage.error) throw new Error(storage.error.message, { cause: storage.error });
-			const storageEntries = await storage.data.list();
-			if (storageEntries.error) {
-				throw new Error(storageEntries.error.message, { cause: storageEntries.error });
-			}
-			const hadStoredData = storageEntries.data.length > 0;
+			const hadStoredData = await hasStoredProjectData(storage.data);
 			const pendingPaths = new Set<string>();
 			// A watch event invalidates the disk baseline, not the live document.
 			const ready = new Map<string, { url: string; revision: number }>();

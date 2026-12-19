@@ -23,12 +23,17 @@ test('reopens a worktree project after consecutive deck deletions and reuses an 
 			for (const deck of ['notes', 'first', 'second', 'remaining']) {
 				for (const side of ['front', 'back']) files[`components/${deck}/${side}.svg`] = svg;
 			}
-			for (const [path, body] of Object.entries(files)) {
-				const response = await fetch(
-					`/app/api/dev-projects?operation=write&path=${project}/${path}`,
-					{ method: 'POST', body }
-				);
-				if (!response.ok) throw new Error(await response.text());
+			// Like Automerge's initial flush, these writes share newly created directories.
+			const responses = await Promise.all(
+				Object.entries(files).map(([path, body]) =>
+					fetch(`/app/api/dev-projects?operation=write&path=${project}/${path}`, {
+						method: 'POST',
+						body
+					})
+				)
+			);
+			for (const response of responses) {
+				if (!response.ok) throw new Error(`${response.url}: ${await response.text()}`);
 			}
 		}, project);
 		await page.goto(`/app/games/${project}`);

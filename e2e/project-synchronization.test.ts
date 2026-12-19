@@ -7,6 +7,7 @@ import {
 	readOpfsText,
 	opfsEntryExists,
 	saveOpfsStoragePreference,
+	seedProjects,
 	migrateProjectsIfPrompted,
 	useBrowserStorage,
 	writeBufferToOPFS,
@@ -246,6 +247,31 @@ test('rejects an unauthenticated sync WebSocket upgrade', async ({ browser }, te
 	} finally {
 		await context.close();
 	}
+});
+
+test('resumes an interrupted first open with only the storage adapter ID', async ({ page }) => {
+	await seedProjects(page);
+	const key = Buffer.from('storage-adapter-id').toString('hex');
+	await writeOpfsText(
+		page,
+		`/western-cards/.automerge/storage/73/${key}/value`,
+		crypto.randomUUID()
+	);
+
+	await page.goto('/app/games/western-cards');
+	await expect(page.getByRole('textbox', { name: 'Game Name' })).toHaveValue('Western Cards');
+	expect(await opfsEntryExists(page, '/western-cards/.automerge/config.json')).toBe(true);
+});
+
+test('protects other Automerge data in the adapter ID shard when config is missing', async ({
+	page
+}) => {
+	await seedProjects(page);
+	const key = Buffer.from('saved-document').toString('hex');
+	await writeOpfsText(page, `/western-cards/.automerge/storage/73/${key}/value`, 'existing data');
+
+	await page.goto('/app/games/western-cards');
+	await expect(page.getByText(/refusing to create a new project identity/)).toBeVisible();
 });
 
 test('bootstraps every recognized project file into Automerge', async ({ page }) => {

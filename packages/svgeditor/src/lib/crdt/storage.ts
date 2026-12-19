@@ -34,8 +34,9 @@ const isSnapshot = (value: object): boolean =>
 	isAutomerge(value) && !Reflect.get(value, Symbol.for('_am_isProxy'));
 
 const decode = (value: unknown, immutable = false): unknown => {
-	if (isImmutableString(value)) return value.toString();
 	if (typeof value !== 'object' || value === null) return value;
+	// Automerge list proxies also pass isImmutableString during a change.
+	if (!Array.isArray(value) && isImmutableString(value)) return value.toString();
 	if (immutable && values.has(value)) return values.get(value);
 	const result = Array.isArray(value)
 		? value.map((entry) => decode(entry, immutable))
@@ -48,9 +49,9 @@ const decode = (value: unknown, immutable = false): unknown => {
 
 /** Clone a value for opaque storage, including strings nested in arrays. */
 export const storeSvgValue = (value: unknown): unknown => {
+	if (Array.isArray(value)) return value.map(storeSvgValue);
 	if (isImmutableString(value)) return new ImmutableString(value.toString());
 	if (typeof value === 'string') return new ImmutableString(value);
-	if (Array.isArray(value)) return value.map(storeSvgValue);
 	if (typeof value !== 'object' || value === null) return value;
 	return Object.fromEntries(
 		Object.entries(value).map(([key, entry]) => [key, storeSvgValue(entry)])

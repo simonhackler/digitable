@@ -9,6 +9,9 @@ export default defineConfig({
 	build: {
 		sourcemap: true
 	},
+	optimizeDeps: {
+		include: ['hash-wasm']
+	},
 	server: {
 		port,
 		strictPort: true

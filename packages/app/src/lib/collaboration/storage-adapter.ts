@@ -122,6 +122,21 @@ function valuePath(key: StorageKey): string[] {
 	return [...physicalPrefix(key), VALUE_FILE];
 }
 
+// Repo writes its adapter ID before the first project scan finishes. After an
+// interrupted scan, only this path (or an empty prefix of it) is safe to ignore.
+export async function hasStoredProjectData(root: FsDir): Promise<boolean> {
+	const path: string[] = [];
+	for (const part of valuePath(['storage-adapter-id'])) {
+		const entries = await root.list(path.length ? joinFsPath(...path) : undefined);
+		if (entries.error) throw new Error(entries.error.message, { cause: entries.error });
+		if (!entries.data.length) return false;
+		const kind = part === VALUE_FILE ? 'file' : 'directory';
+		if (entries.data.some((entry) => entry.name !== part || entry.kind !== kind)) return true;
+		path.push(part);
+	}
+	return false;
+}
+
 async function openDirectory(root: FsDir, path: string[]) {
 	const directory = await root.openDir(joinFsPath(...path));
 	if (directory.error?.name === 'NotFoundError') return undefined;
