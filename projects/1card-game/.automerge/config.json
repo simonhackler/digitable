@@ -1,0 +1,70 @@
+{
+  "version": 3,
+  "rootUrl": "automerge:3M3jEgxo9R3oZCnrNTdWWZ7uPjW8",
+  "historyUrl": "automerge:3sBVEJ4RLTNeya3Xj3enbNfEvM79",
+  "branchId": "main",
+  "rootHeads": [
+    "2TrEMdZYUyN3xHvQM9tDDXcZG23WQeKUGTRzXuN1eB1gBMU9aL"
+  ],
+  "projections": {
+    "2274363c-4a92-4f9b-bc94-4cc46bb63ad5": {
+      "path": "setup/table.svg",
+      "url": "automerge:2b9Xj1V7p8eUji6JbY9jvDhJZFvR",
+      "heads": [
+        "miyro1zeezc5XDKMSFKfJWT58K6p1RG1xTQoSBtmg53Ur74Ew"
+      ],
+      "hash": "3c9fdb1eafb6228852d96e0e10a5c0fb62d6589cb7f37427311faa709f34ded0"
+    },
+    "4383ba27-c1c8-48ea-87f3-1bf0d8d6ded5": {
+      "path": "rules.md",
+      "url": "automerge:dD8KkH4uMXQbqqwbHNntdzJVnDF",
+      "heads": [
+        "29YPukvoqGk6Gb4hMTsjaVEu2HkriQsjGixrXH6tW72tJKeCf6"
+      ],
+      "hash": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+    },
+    "4b89fa01-eb11-42a3-b74c-412d3cb546cf": {
+      "path": "assets/placeholder.svg",
+      "url": "automerge:4HgFC9JFScm2BJxWrgZSY5nsp26k",
+      "heads": [
+        "2SifWA1pkoVoW2F6fkr87SZBwd1DuBYgraYm1gU8XWbZq8aY4V"
+      ],
+      "hash": "85e4290403124884fd8ca5bfee39f4dad31ce92a97cee825f0cf54e686fd5ad1"
+    },
+    "61d5cd02-a0d8-4a44-be31-17c5f0563872": {
+      "path": "components/the_card/front.svg",
+      "url": "automerge:22SHwNwoEVBUKJZynqa14H8TG4fi",
+      "componentId": "e4d355bc-5e70-46ea-bb7f-5ef9ddad7184",
+      "heads": [
+        "5zGkQs8DLi382CHBXsz3hrtTT7QWMNpEJQ54fpkX96Tj1buAV"
+      ],
+      "hash": "ea4ef918f73f61596f3df25f6061d2804f5d1cf63a08e4c409a8688599a73870"
+    },
+    "b6c7231a-7c1f-4a39-b22e-284b82c90a3a": {
+      "path": "components/the_card/data.csv",
+      "url": "automerge:2vVg77V9m8UZQ5uXK5LJiSMnhEUC",
+      "componentId": "e4d355bc-5e70-46ea-bb7f-5ef9ddad7184",
+      "heads": [
+        "VLieCY1bKw9XKc8BeVer6kMuPADEtZR5mSNsrQB59qKn6R2FC"
+      ],
+      "hash": "4cfe5d60a223973d47b33d4005fc96dcc1462606da87f03677e0bd2e182bd3bc"
+    },
+    "d97dd230-5293-4d07-af1e-e93b7e6876ce": {
+      "path": "components/the_card/back.svg",
+      "url": "automerge:3JuefpdmmFw32HhbtexwX6qk4JDF",
+      "componentId": "e4d355bc-5e70-46ea-bb7f-5ef9ddad7184",
+      "heads": [
+        "HRhU5FWfdB64Q1SkDrJMxWLNVTcqXnJCieEJPd8eJrzNQ7i4g"
+      ],
+      "hash": "b0750b22223fe0b7210edcb89c1b7c82ed3a5df607a2286cbae2f182820cd1dc"
+    },
+    "$metadata": {
+      "path": "game.json",
+      "url": "automerge:49qfU9bmf5TbEfCQ5yjMSAa4nLmc",
+      "heads": [
+        "vwWHuTaG6ecCMmfNnYuM7WjV71NkE2oZxAW475X9Kxc11bFFB"
+      ],
+      "hash": "7cbd399c5653aa3ad4a0d0f219818f442b5e81a818fd672ad50f8b5da586e9fd"
+    }
+  }
+}
