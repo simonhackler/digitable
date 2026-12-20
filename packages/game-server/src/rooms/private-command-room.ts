@@ -2,7 +2,8 @@ import { type AuthContext, type Client, ServerError } from 'colyseus';
 import { verifyAndConsumeGameTicket } from '@svg-table/db/tickets';
 
 import { CommandRoom } from './command-room';
-import type { RoomPhase } from './schema/MyRoomState';
+import { isFiniteCoordinate } from './layout-state';
+import type { CursorMessage, RoomPhase } from './schema/MyRoomState';
 
 const PRIVATE_ROOM_RECONNECTION_SECONDS = 60;
 const MAX_PLAYERS = 20;
@@ -110,8 +111,29 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 		this.state.roomName = roomName;
 		this.state.minPlayers = minPlayers;
 		this.state.maxPlayers = maxPlayers;
+		this.onMessage('cursor', (client, point: unknown) => {
+			if (this.state.phase !== 'playing' || !this.state.players.has(client.sessionId)) return;
+			if (point === null) {
+				this.broadcastCursor(client, null);
+				return;
+			}
+			if (
+				typeof point !== 'object' ||
+				!('x' in point) ||
+				!('y' in point) ||
+				!isFiniteCoordinate(point.x) ||
+				!isFiniteCoordinate(point.y)
+			)
+				return;
+			this.broadcastCursor(client, { x: point.x, y: point.y });
+		});
 
 		await this.updateListingMetadata();
+	}
+
+	private broadcastCursor(client: PrivateCommandRoomClient, point: CursorMessage['point']) {
+		const message: CursorMessage = { sessionId: client.sessionId, point };
+		this.broadcast('cursor', message, { except: client });
 	}
 
 	onJoin(client: PrivateCommandRoomClient, options: JoinOptions, auth?: PrivateRoomAuth) {
@@ -141,6 +163,7 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 	onLeave(client: PrivateCommandRoomClient) {
 		this.releaseDragLocks(client.sessionId);
 		if (this.state.phase === 'playing') {
+			this.broadcastCursor(client, null);
 			void this.onLobbyChanged();
 			return;
 		}
@@ -150,6 +173,7 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 
 	async onDrop(client: PrivateCommandRoomClient) {
 		this.releaseDragLocks(client.sessionId);
+		if (this.state.phase === 'playing') this.broadcastCursor(client, null);
 		try {
 			await this.allowReconnection(client, PRIVATE_ROOM_RECONNECTION_SECONDS);
 		} catch {

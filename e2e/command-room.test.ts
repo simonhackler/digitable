@@ -74,7 +74,7 @@ for (const [name, invalid] of Object.entries({
 			expect(room.state.positions.size).toBe(1);
 			room.send('cmd', { commandType: 'draw', payload: { cardId: 'card' } });
 			await expect
-				.poll(() => Array.from(room.state.players.get(room.sessionId)!.hand))
+				.poll(() => Array.from(room.state.players.get(room.sessionId)!.hand.keys()))
 				.toEqual(['card']);
 		} finally {
 			await room.leave();
@@ -95,13 +95,13 @@ test('draws only through the containing stack, keeping every card in one locatio
 		room.send('cmd', { commandType: 'draw', payload: { cardId: 'a' } });
 		room.send('cmd', { commandType: 'draw', payload: { cardId: 'stack' } });
 		await expect
-			.poll(() => Array.from(room.state.players.get(room.sessionId)!.hand))
+			.poll(() => Array.from(room.state.players.get(room.sessionId)!.hand.keys()))
 			.toEqual(['c']);
 		expect(Array.from(room.state.stacks.get('stack')!.componentIds)).toEqual(['a', 'b']);
 		room.send('cmd', { commandType: 'draw', payload: { cardId: 'stack' } });
 		await expect.poll(() => room.state.stacks.size).toBe(0);
 		expect(room.state.positions.get('a')!.visible).toBe(true);
-		expect(Array.from(room.state.players.get(room.sessionId)!.hand)).toEqual(['c', 'b']);
+		expect(Array.from(room.state.players.get(room.sessionId)!.hand.keys())).toEqual(['c', 'b']);
 	} finally {
 		await room.leave();
 	}

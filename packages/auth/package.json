@@ -5,6 +5,7 @@
 	"type": "module",
 	"exports": {
 		".": "./src/index.ts",
+		"./demo-users": "./src/demo-users.ts",
 		"./server": "./src/server.ts",
 		"./svelte-kit": "./src/svelte-kit.ts",
 		"./cli": "./src/cli.ts"

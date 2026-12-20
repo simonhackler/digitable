@@ -209,43 +209,6 @@ export function clampTableItemPose(
 	return clampTableItemPoseBySize(table, pose, tableItemSize(item));
 }
 
-export function tableItemVisualBoundsGlobal(app: Application<Renderer>, item: BoardGameItemNew) {
-	app.render();
-	const rect = item.contentWorldBounds();
-	if (rect.width <= 0 || rect.height <= 0) return null;
-	return rect;
-}
-
-function clampRatio(value: number) {
-	return Math.max(0, Math.min(1, value));
-}
-
-function tableItemAabbSize(item: BoardGameItemNew, rotation: number) {
-	const rect = item.contentLocalBounds();
-	const radians = normalizeRotation(rotation) * (Math.PI / 180);
-	const cos = Math.abs(Math.cos(radians));
-	const sin = Math.abs(Math.sin(radians));
-	const width = rect.width * item.scale.x;
-	const height = rect.height * item.scale.y;
-	return {
-		width: width * cos + height * sin,
-		height: width * sin + height * cos
-	};
-}
-
-export function visualPointerRatio(
-	app: Application<Renderer>,
-	item: BoardGameItemNew,
-	pointer: Point
-) {
-	const bounds = tableItemVisualBoundsGlobal(app, item);
-	if (!bounds) return { x: 0.5, y: 0.5 };
-	return {
-		x: clampRatio((pointer.x - bounds.x) / bounds.width),
-		y: clampRatio((pointer.y - bounds.y) / bounds.height)
-	};
-}
-
 export function setTableItemPose(item: BoardGameItemNew, pose: TableItemPose) {
 	setTableItemRotation(item, pose.rotation);
 	if (item.parent) {
@@ -274,10 +237,13 @@ export function setTableItemVisualPointUnderPointer({
 }) {
 	const pointerTable = boardContainer.toLocal(pointer);
 	const rotation = tableItemRotation(item);
-	const visualSize = tableItemAabbSize(item, rotation);
+	const size = tableItemSize(item);
+	const dx = size.width * (ratio.x - 0.5);
+	const dy = size.height * (ratio.y - 0.5);
+	const angle = (rotation * Math.PI) / 180;
 	const pose = clampTableItemPose(table, item, {
-		centerX: pointerTable.x - visualSize.width * (ratio.x - 0.5),
-		centerY: pointerTable.y - visualSize.height * (ratio.y - 0.5),
+		centerX: pointerTable.x - dx * Math.cos(angle) + dy * Math.sin(angle),
+		centerY: pointerTable.y - dx * Math.sin(angle) - dy * Math.cos(angle),
 		rotation
 	});
 	setTableItemPose(item, pose);

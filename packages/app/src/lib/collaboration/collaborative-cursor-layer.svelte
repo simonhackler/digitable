@@ -5,6 +5,7 @@
 		type RemotePresenceState
 	} from './project-presence';
 	import type { PresenceSurfaceRegistry } from './presence-surfaces';
+	import CursorMarker from './cursor-marker.svelte';
 	import { onMount } from 'svelte';
 
 	let {
@@ -115,21 +116,7 @@
 			aria-label={`${entry.peer.participant.displayName} cursor`}
 			data-presence-region={entry.resolved.regionId ?? undefined}
 		>
-			<svg viewBox="0 0 24 24" class="h-5 w-5 drop-shadow-sm" aria-hidden="true">
-				<path
-					d="M4 2.8v16.4l4.4-4.4 3.1 6.2 3-1.5-3.1-6.1h6.2L4 2.8Z"
-					fill={peerColor}
-					stroke="white"
-					stroke-width="1.5"
-					stroke-linejoin="round"
-				/>
-			</svg>
-			<span
-				class="ml-3 block max-w-40 truncate rounded-r-md rounded-bl-md px-2 py-1 text-xs font-medium whitespace-nowrap text-white shadow-sm"
-				style:background-color={peerColor}
-			>
-				{entry.peer.participant.displayName}
-			</span>
+			<CursorMarker name={entry.peer.participant.displayName} color={peerColor} />
 		</div>
 	{/each}
 </div>

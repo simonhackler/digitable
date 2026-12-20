@@ -151,6 +151,26 @@ in {
     playwright-driver.browsers
   ];
 
+  scripts.multiplayer = {
+    description = "Open two Chromium players, optionally at a local playtest invite";
+    exec = ''
+      invite=""
+      if [[ $# -eq 1 && $1 =~ ^"$WEB_ORIGIN/app/playtests/"([a-f0-9-]+)/?([?#].*)?$ ]]; then
+        invite="&playtest=''${BASH_REMATCH[1]}"
+      elif [[ $# -ne 0 ]]; then
+        echo "Usage: multiplayer [$WEB_ORIGIN/app/playtests/<id>]" >&2
+        exit 1
+      fi
+
+      for player in 1 2; do
+        ${playwrightChromium} --user-data-dir="$DEVENV_STATE/multiplayer/player-$player" \
+          --no-first-run --no-default-browser-check --new-window \
+          "$WEB_ORIGIN/app?player=$player$invite" &
+      done
+      wait
+    '';
+  };
+
   env = {
     PORT = toString sitePort;
     DATABASE_URL = databaseUrl;

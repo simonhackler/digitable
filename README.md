@@ -36,10 +36,26 @@ Choose a stack with `devenv up`:
 | `devenv up app game-server` | App, sync server and game server                           |
 
 All four start PostgreSQL and the branch proxy. App modes also start Garage and build
-svgcanvas. Use the printed Studio URL for `/` or the Frontend URL for `/app`. Sign-in and
-sign-up pages are served by Studio, so use the full stack for login flows that enter the app.
+svgcanvas. Use the printed Studio URL for `/` or the Frontend URL for `/app`.
+
+In devenv, opening `/app` signs you in as Demo User 1 if you're signed out. Use `/app?player=2`
+in a separate browser profile for Demo User 2. Direct links such as `/app/games` skip auto-login.
+To test manual sign-in and sign-up, start the full stack with `DEV_AUTO_LOGIN=false devenv up`
+so Studio serves those pages.
 
 Add `-d` to run in the background. Run `devenv down` before switching stacks.
+
+### Local multiplayer
+
+With `devenv up app game-server` running, use a second terminal:
+
+```sh
+devenv shell -- multiplayer
+```
+
+This opens two Chromium windows with separate demo accounts. Each player's browser profile
+persists under `.devenv/state/multiplayer/`. To open the same playtest in both windows, pass
+its local invite URL: `devenv shell -- multiplayer '<invite-url>'`.
 
 ## Code quality
 

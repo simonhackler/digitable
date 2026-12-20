@@ -1,4 +1,4 @@
-import { ArraySchema, MapSchema, Schema, SetSchema, type } from '@colyseus/schema';
+import { ArraySchema, MapSchema, Schema, type } from '@colyseus/schema';
 import { Stroke } from './stroke-schema';
 
 export type LayoutNodeKind = 'table' | 'slot' | 'hand' | 'component' | 'stack' | 'group';
@@ -47,6 +47,11 @@ export interface InitGamePayload {
 }
 
 export type RoomPhase = 'lobby' | 'playing';
+
+export type CursorMessage = {
+	sessionId: string;
+	point: { x: number; y: number } | null;
+};
 
 // Should support different types of positions. For example a position might have differen
 // so for example there might be a board that is a grid (Summonners War), a board that is a freeform x, y (Warhammer) board or
@@ -196,7 +201,9 @@ export class Player extends Schema {
 	@type('string') userId: string;
 	@type('string') name: string;
 	@type('boolean') ready: boolean;
-	@type({ set: 'string' }) hand: SetSchema<string>;
+	// A rejoining client must retain the server's keys for later removals.
+	// SetSchema rebuilds sparse indices sequentially when decoding a full state.
+	@type({ map: 'boolean' }) hand: MapSchema<boolean>;
 
 	constructor(id: string, name = 'Player', userId = '') {
 		super();
@@ -204,7 +211,7 @@ export class Player extends Schema {
 		this.userId = userId;
 		this.name = name;
 		this.ready = false;
-		this.hand = new SetSchema<string>();
+		this.hand = new MapSchema<boolean>();
 	}
 }
 

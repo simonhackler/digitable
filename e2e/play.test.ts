@@ -701,6 +701,33 @@ test.describe('setup-play-smoke local setup play project', () => {
 		});
 	});
 
+	test('local play draws the dropped card first from a new face-up stack', async ({ page }) => {
+		const sourceCardId = setupPlayCards.rotationTable;
+		const targetCardId = setupPlayCards.flipTable;
+		await openSetupPlayProject(page);
+		await expect
+			.poll(async () => (await pixiState(page)).visibleBoardCardIds, { timeout: 20_000 })
+			.toEqual(expect.arrayContaining([sourceCardId, targetCardId]));
+
+		await pixiDragTo(page, sourceCardId, await pixiPoint(page, targetCardId), { key: 'Shift' });
+		let stackId: string | undefined;
+		await expect
+			.poll(async () => {
+				stackId = Object.entries((await pixiState(page)).stackComponentIds).find(
+					([, cards]) => cards.includes(sourceCardId) && cards.includes(targetCardId)
+				)?.[0];
+				return stackId;
+			})
+			.toBeDefined();
+
+		await pixiClick(page, stackId!);
+		await page.keyboard.press('d');
+		await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([sourceCardId]);
+		await expect
+			.poll(async () => (await pixiState(page)).visibleBoardCardIds)
+			.toContain(targetCardId);
+	});
+
 	test('local play hand journey accepts, returns, drags and rejects cards', async ({ page }) => {
 		test.setTimeout(60_000);
 		await openSetupPlayProject(page);
@@ -721,32 +748,44 @@ test.describe('setup-play-smoke local setup play project', () => {
 				.toContain(drawCardId);
 		});
 
-		await test.step('local setup can stack a hand card back onto its deck', async () => {
-			const drawCardId = setupPlayCards.stackDraw;
+		await test.step('local setup returns cards to the top of face-down and face-up decks', async () => {
+			const deckId = 'stack-back-deck';
+			const { stackDraw: drawCardId, stackFillerOne, stackFillerTwo } = setupPlayCards;
 			await expect
 				.poll(async () => (await pixiState(page)).visibleStackIds, { timeout: 20_000 })
-				.toContain('stack-back-deck');
-			await pixiClick(page, 'stack-back-deck');
+				.toContain(deckId);
+			await pixiClick(page, deckId);
 			await page.keyboard.press('d');
 
 			await expect.poll(async () => (await pixiState(page)).handCardIds).toContain(drawCardId);
 			const handContentBounds = await pixiContentBounds(page, drawCardId);
 			expect(handContentBounds.width).toBeGreaterThan(70);
 			expect(handContentBounds.height).toBeGreaterThan(100);
-			await pixiDragTo(page, drawCardId, await pixiPoint(page, 'stack-back-deck'));
+			await pixiDragTo(page, drawCardId, await pixiPoint(page, deckId));
 			await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([]);
 			await expect
 				.poll(async () => (await pixiState(page)).visibleBoardCardIds)
 				.toContain(drawCardId);
-			await pixiDragTo(page, drawCardId, await pixiPoint(page, 'stack-back-deck'), {
-				key: 'Shift'
-			});
+			await pixiDragTo(page, drawCardId, await pixiPoint(page, deckId), { key: 'Shift' });
 			await expect
-				.poll(async () => (await pixiState(page)).visibleStackIds)
-				.toContain('stack-back-deck');
+				.poll(async () => (await pixiState(page)).stackComponentIds[deckId])
+				.toEqual([stackFillerOne, stackFillerTwo, drawCardId]);
 			await expect
 				.poll(async () => (await pixiState(page)).visibleBoardCardIds)
 				.not.toContain(drawCardId);
+
+			await pixiClick(page, deckId);
+			await page.keyboard.press('f');
+			await page.keyboard.press('d');
+			await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([stackFillerOne]);
+			await expect
+				.poll(async () => (await pixiState(page)).stackComponentIds[deckId])
+				.toEqual([stackFillerTwo, drawCardId]);
+			await pixiDragTo(page, stackFillerOne, await pixiPoint(page, deckId), { key: 'Shift' });
+			await expect
+				.poll(async () => (await pixiState(page)).stackComponentIds[deckId])
+				.toEqual([stackFillerOne, stackFillerTwo, drawCardId]);
+			await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([]);
 		});
 
 		await test.step('local setup hand cards stay in hand on horizontal drags and enter slots on upward drags', async () => {
@@ -1192,6 +1231,70 @@ test('single-card source opens as a loose board card', async ({ page }) => {
 		});
 });
 
+test('a rejoining player can draw a card just played by another player', async ({
+	page,
+	browser
+}) => {
+	test.setTimeout(120_000);
+	const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
+	const deck = 'stack-back-deck';
+	const { stackDraw: first, stackFillerTwo: second, stackFillerOne: third } = setupPlayCards;
+	try {
+		await signUp(page);
+		await writeSharedSetupPlayProject(page);
+		const invite = await startPlaytestAndGetInvite(page, setupPlayProjectSlug);
+		await createPlaytestRoom(page, invite, 'Play room');
+		await signUp(guest);
+		await joinPlaytestRoom(guest, invite, 'Play room');
+		await page.getByRole('button', { name: 'Ready' }).click();
+		await readyAndWaitForPixi(guest);
+		await waitForPixi(page);
+		const hostHand = guest.getByLabel('Playtest E2E hand');
+		await expect.poll(async () => (await pixiState(page)).visibleStackIds).toContain(deck);
+		await pixiClick(page, deck);
+		await page.keyboard.press('d');
+		await expect(hostHand).toHaveText('1');
+		await page.keyboard.press('d');
+		await expect(hostHand).toHaveText('2');
+		await expect.poll(async () => (await pixiState(page)).texturedIds).toContain(second);
+		await pixiDragTo(page, first, { x: 620, y: 220 });
+		await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([second]);
+		await expect(hostHand).toHaveText('1');
+
+		// Rejoin after the first hand entry has been removed.
+		await guest.reload();
+		await waitForPixi(guest);
+		await expect(hostHand).toHaveText('1');
+		await pixiDragTo(page, second, { x: 720, y: 380 });
+		await expect.poll(async () => (await pixiState(guest)).visibleBoardCardIds).toContain(second);
+		await expect(hostHand).toHaveText('0');
+		await pixiClick(page, third);
+		await page.keyboard.press('d');
+		await expect(hostHand).toHaveText('1');
+
+		await pixiClick(guest, second);
+		await guest.keyboard.press('d');
+		await expect.poll(async () => (await pixiState(guest)).handCardIds).toEqual([second]);
+		await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([third]);
+	} finally {
+		await guest.close();
+	}
+});
+
+test('rapid draws from a three-card stack give two distinct playable cards', async ({ page }) => {
+	await openPixiProject(page, 'pixi-play-three-card');
+	await expect.poll(async () => (await pixiState(page)).visibleStackIds).toHaveLength(1);
+	const [deck] = (await pixiState(page)).visibleStackIds;
+	await pixiClick(page, deck);
+	await page.keyboard.press('d');
+	await page.keyboard.press('d');
+	await expect.poll(async () => (await pixiState(page)).handCardIds).toHaveLength(2);
+	const [first, second] = (await pixiState(page)).handCardIds;
+	await pixiDragTo(page, first, { x: 640, y: 220 });
+	await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([second]);
+	await expect.poll(async () => (await pixiState(page)).visibleBoardCardIds).toContain(first);
+});
+
 test('drawing from a 3-card stack keeps the remaining deck visible', async ({ page }) => {
 	test.setTimeout(60_000);
 	await openPixiProject(page, 'pixi-play-three-card');
@@ -1576,7 +1679,14 @@ test('playtest room lets known players rejoin after start but rejects new player
 
 		const inviteUrl = await startPlaytestAndGetInvite(page, 'pixi-play-smoke');
 		const roomUrl = await createPlaytestRoom(page, inviteUrl, 'Rejoin room');
+		await page.emulateMedia({ reducedMotion: 'reduce' });
 		await readyAndWaitForPixi(page);
+		await expect.poll(async () => (await pixiState(page)).visibleStackIds).toHaveLength(1);
+		const [deck] = (await pixiState(page)).visibleStackIds;
+		await pixiClick(page, deck);
+		await page.keyboard.press('d');
+		await expect.poll(async () => (await pixiState(page)).handCardIds).toHaveLength(1);
+		const [drawn] = (await pixiState(page)).handCardIds;
 
 		await page.evaluate(() => sessionStorage.clear());
 		await page.goto(appPath('/games'));
@@ -1585,6 +1695,9 @@ test('playtest room lets known players rejoin after start but rejects new player
 		await page.goto(roomUrl);
 		await waitForPixi(page);
 		await expect(page.getByRole('alert')).toHaveCount(0);
+		await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([drawn]);
+		await pixiDragTo(page, drawn, { x: 640, y: 220 });
+		await expect.poll(async () => (await pixiState(page)).visibleBoardCardIds).toContain(drawn);
 
 		await openAnonymousPlaytestInvite(unknownPage, inviteUrl, 'Late Playtester');
 		await unknownPage.goto(roomUrl);
@@ -1648,6 +1761,12 @@ test('playtest invitees share private room state', async ({ page, browser }) => 
 			.toBe(1);
 
 		expect(handCardId).toBeTruthy();
+		const hostHand = secondPage.getByLabel('Playtest E2E hand');
+		await expect(hostHand).toHaveText('1');
+		const hostCursor = secondPage.getByRole('img', { name: 'Playtest E2E cursor' });
+		await expect(hostCursor).toBeVisible();
+		await page.locator('canvas').hover({ position: await pixiPoint(page, handCardId!) });
+		await expect(hostCursor).toHaveCount(0);
 		await pixiDragTo(page, handCardId!, { x: 640, y: 220 });
 
 		await expect
@@ -1665,8 +1784,78 @@ test('playtest invitees share private room state', async ({ page, browser }) => 
 				playedCardIsVisible: true,
 				handCardIds: []
 			});
+
+		await expect(hostHand).toHaveText('0');
+		await test.step('follow the guest cursor to the same card after rotating the camera', async () => {
+			const guestCursor = page.getByRole('img', { name: 'Anonymous Playtester cursor' });
+			await secondPage
+				.locator('canvas')
+				.hover({ position: await pixiPoint(secondPage, handCardId!) });
+			await expect(guestCursor).toBeVisible();
+			await expect(
+				secondPage.getByRole('img', { name: 'Anonymous Playtester cursor' })
+			).toHaveCount(0);
+			await page.keyboard.press(']');
+			await expect.poll(async () => (await pixiState(page)).cameraRotation).toBe(90);
+			await guestCursor.scrollIntoViewIfNeeded();
+			const tip = await guestCursor.boundingBox();
+			if (!tip) throw new Error('Guest cursor was not visible');
+			await page.mouse.click(tip.x, tip.y);
+			await page.keyboard.press('d');
+			await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([handCardId]);
+
+			await secondPage.close();
+			await expect(guestCursor).toHaveCount(0);
+		});
 	} finally {
 		await secondContext.close();
+	}
+});
+
+test('slight pointer movement during a click does not lock the deck for other players', async ({
+	page,
+	browser
+}) => {
+	test.setTimeout(120_000);
+	const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
+	const deck = 'stack-back-deck';
+	const { stackDraw, stackFillerOne, stackFillerTwo } = setupPlayCards;
+
+	try {
+		await signUp(page);
+		await writeSharedSetupPlayProject(page);
+		const invite = await startPlaytestAndGetInvite(page, setupPlayProjectSlug);
+		await createPlaytestRoom(page, invite, 'Draw room');
+		await signUp(guest);
+		await joinPlaytestRoom(guest, invite, 'Draw room');
+		await page.getByRole('button', { name: 'Ready' }).click();
+		await readyAndWaitForPixi(guest);
+		await waitForPixi(page);
+
+		await expect.poll(async () => (await pixiState(page)).visibleStackIds).toContain(deck);
+		const point = await pixiPoint(page, deck);
+		await pixiDragTo(page, deck, { x: point.x + 4, y: point.y });
+		await page.keyboard.press('d');
+		await expect
+			.poll(async () => (await pixiState(guest)).stackComponentIds[deck])
+			.toEqual([stackFillerOne, stackFillerTwo]);
+
+		await pixiClick(guest, deck);
+		await guest.keyboard.press('d');
+		await expect
+			.poll(async () => (await pixiState(guest)).visibleBoardCardIds)
+			.toContain(stackFillerOne);
+		await expect
+			.poll(async () => (await pixiState(page)).visibleBoardCardIds)
+			.toContain(stackFillerOne);
+		await guest.keyboard.press('d');
+		await expect
+			.poll(async () => (await pixiState(page)).visibleBoardCardIds)
+			.not.toContain(stackFillerOne);
+		expect((await pixiState(page)).handCardIds).toEqual([stackDraw]);
+		expect((await pixiState(guest)).handCardIds.sort()).toEqual([stackFillerOne, stackFillerTwo]);
+	} finally {
+		await guest.close();
 	}
 });
 

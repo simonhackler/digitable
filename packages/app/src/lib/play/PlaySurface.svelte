@@ -17,6 +17,12 @@
 	import { env } from '$env/dynamic/public';
 	import { createCardLoader } from './pixi-card-loader';
 	import { type BoardGameRoomState } from 'boardgame-server/src/rooms/schema/MyRoomState';
+	import CursorMarker from '$lib/collaboration/cursor-marker.svelte';
+	import { presenceColor } from '$lib/collaboration/project-presence';
+	import { createCardAnimations } from './animations/card-animations';
+	import { connectRoomAnimations } from './animations/room-animations';
+	import { pointerRatio as visualPointerRatio, type VisualPose } from './animations/visual-pose';
+	import { connectPlayCursors, type PlayCursor } from './play-cursors.svelte';
 	import { BoardGameItemNew } from '$lib/pixi/item';
 	import * as ContextMenu from '$lib/components/ui/context-menu/index.js';
 	import { initDevtools } from '@pixi/devtools';
@@ -74,7 +80,6 @@
 		tableItemCenter,
 		tableItemPose,
 		tableItemRotation,
-		visualPointerRatio,
 		type LocalTable
 	} from './table-surface';
 	import type { ClientPlacement } from './frontend-components/position';
@@ -136,6 +141,25 @@
 	}
 
 	let boardGameItems: SvelteMap<string, BoardGameItemNew> = new SvelteMap();
+	const cursors = new SvelteMap<string, PlayCursor>();
+	const players = new SvelteMap<string, { name: string; color: string; count: number }>();
+	const markers = new SvelteMap<string, HTMLElement>();
+	let animations: ReturnType<typeof createCardAnimations>;
+	let transitions: ReturnType<typeof connectRoomAnimations>;
+
+	function playerAnchor(id: string) {
+		const marker = markers.get(id);
+		if (!marker) return;
+		const rect = marker.getBoundingClientRect();
+		const point = new Point();
+		app.renderer.events.mapPositionToPoint(
+			point,
+			rect.x + rect.width / 2,
+			rect.y + rect.height / 2
+		);
+		return { x: point.x, y: point.y, width: 15, height: 21, rotation: 0 };
+	}
+
 	function sendCmd<T extends string, P>(room: PlayRoom, commandType: T, payload: P) {
 		room.send('cmd', { commandType, payload });
 	}
@@ -159,8 +183,17 @@
 	}
 
 	function handleFlipCard(item: BoardGameItemNew) {
-		console.log(item.id);
-		item.clientFlippable?.flip();
+		const flip = item.clientFlippable;
+		if (!flip) return;
+		const from = animations.pose(item);
+		const previousFace = flip.clientFlippableState.isFaceUp;
+		const contents = item.clientStack?.clientStackState.componentIds;
+		const previousCard = contents?.[previousFace ? 0 : contents.length - 1];
+		flip.flip();
+		if (from && flip.clientFlippableState.isFaceUp !== previousFace) {
+			animations.animate(item, { from, previousFace, previousCard, duration: 200, arc: 5 });
+			transitions.predict(item);
+		}
 		closeContextMenu();
 	}
 
@@ -271,6 +304,7 @@
 		dragType: 'marquee' | 'selection' | 'handToBoard' | 'strokeDraft';
 		startPositions?: Map<string, ClientPlacement>;
 		visualPointerRatios?: Map<string, { x: number; y: number }>;
+		grabbed?: { item: BoardGameItemNew; pose: VisualPose };
 	} | null;
 
 	let drag: DragState = null;
@@ -356,9 +390,12 @@
 		if (drag) return;
 		for (const item of selectionManager.values()) {
 			if (!canRotateItem(item)) continue;
+			const from = animations.pose(item);
 			const rotation = normalizeRotation(tableItemRotation(item) + delta);
 			setTableItemRotation(item, rotation);
 			item.clientPosition?.moveEnd(tableItemPlacement(item, tableTargetNodeId(item), rotation));
+			if (from) animations.animate(item, { from, duration: 140 });
+			transitions.predict(item);
 		}
 		strokeLayer?.refreshAll();
 	}
@@ -521,7 +558,7 @@
 	function returnTableCardToHand(item: BoardGameItemNew) {
 		if (!handContainer.hasItem(item)) {
 			item.parent?.removeChild(item);
-			handContainer.addItem(item);
+			animations.reflow(handContainer.boardGameItems, () => handContainer.addItem(item));
 		} else {
 			item.x = 0;
 			item.y = 0;
@@ -628,6 +665,8 @@
 
 	function findTopLevelItem(curr: Container) {
 		while (curr != viewport && curr != app.stage) {
+			const moving = animations?.target(curr);
+			if (moving) return moving;
 			if (
 				curr instanceof BoardGameItemNew &&
 				curr.parent &&
@@ -686,6 +725,8 @@
 		if (!target) return false;
 
 		fixedSlotLayout?.detachItemToBoard(item);
+		transitions.remember(item);
+		animations.cancel(item.id);
 		item.clientPosition?.applyLocalPlacement(tableItemPlacement(item, TABLE_NODE_ID));
 		const targetPosition = tableItemCommandPosition(target);
 		sendCmd(room, 'stack', {
@@ -781,7 +822,8 @@
 		strokeLayer = new StrokeLayer(boardGameItems, handContainer);
 		app.ticker.add(() => {
 			for (const item of boardGameItems.values()) {
-				if (item.isInHand) continue;
+				if (item.isInHand || (drag?.dragType === 'handToBoard' && selectionManager.has(item)))
+					continue;
 				item.clientPosition?.tick();
 			}
 		});
@@ -859,7 +901,10 @@
 				} else {
 					for (const c of selectionManager.values()) {
 						if (!stacked) {
-							commitTableDrop(c, false, drag.startPositions?.get(c.id));
+							const from = animations.pose(c);
+							const accepted = commitTableDrop(c, false, drag.startPositions?.get(c.id));
+							if (from) animations.animate(c, { from, duration: accepted ? 150 : 200, lift: 4 });
+							transitions.predict(c);
 						}
 						c.cursor = 'pointer';
 					}
@@ -876,6 +921,7 @@
 					const dropPoint = boardContainer.toLocal(e.global);
 					const stacked = tryStacking(e.global);
 					for (const c of selectionManager.values()) {
+						const from = animations.pose(c);
 						if (handContainer.hasItem(c)) {
 							c.x = 0;
 							c.y = 0;
@@ -883,6 +929,14 @@
 							commitTableDrop(c, true, drag.startPositions?.get(c.id), {
 								x: dropPoint.x,
 								y: dropPoint.y
+							});
+						}
+						if (!stacked && from) {
+							animations.animate(c, {
+								from,
+								duration: c.positionManagedByLayout ? 150 : 200,
+								lift: 5,
+								arc: c.isInHand ? 12 : 0
 							});
 						}
 						c.cursor = 'pointer';
@@ -933,6 +987,17 @@
 					drag.clickThreshold
 			) {
 				drag.hasMoved = true;
+				if (drag.grabbed) {
+					// Start the drag at the travelling card, not the layout position
+					// behind it. A click without motion lets the flight finish.
+					const { item, pose } = drag.grabbed;
+					animations.cancel(item.id);
+					const target = animations.pose(item);
+					if (target) {
+						drag.startGlobalX += target.x - pose.x;
+						drag.startGlobalY += target.y - pose.y;
+					}
+				}
 				if (drag.dragType === 'selection') {
 					prepareSelectionForBoardDrag();
 				}
@@ -943,6 +1008,7 @@
 				const height = e.global.y - drag.startGlobalY + e.globalY - marquee.y;
 				marquee.resize(width, height);
 			} else if (drag.dragType == 'selection') {
+				if (!drag.hasMoved) return;
 				for (const boardItem of selectionManager.values()) {
 					if (boardItem.clientPosition) {
 						const pointer = boardContainer.toLocal(e.global);
@@ -963,6 +1029,7 @@
 					}
 				}
 			} else if (drag.dragType == 'handToBoard') {
+				if (!drag.hasMoved) return;
 				for (const boardItem of selectionManager.values()) {
 					if (handContainer.hasItem(boardItem)) {
 						const deltaX = e.global.x - drag.startGlobalX;
@@ -978,11 +1045,18 @@
 
 							const pointerRatio =
 								drag.visualPointerRatios?.get(boardItem.id) ??
-								visualPointerRatio(app, boardItem, e.global);
-							const liftedFromHand = e.global.y < drag.originGlobalY - drag.clickThreshold;
+								visualPointerRatio(animations.pose(boardItem), e.global);
+							const liftedFromHand =
+								e.global.y < drag.originGlobalY - drag.clickThreshold ||
+								(drag.grabbed &&
+									!handContainer.container.getBounds().containsPoint(e.global.x, e.global.y));
 
 							if (liftedFromHand) {
-								handContainer.removeItem(boardItem);
+								const from =
+									drag.grabbed?.item === boardItem ? drag.grabbed.pose : animations.pose(boardItem);
+								animations.reflow(handContainer.boardGameItems, () =>
+									handContainer.removeItem(boardItem)
+								);
 								boardContainer.addChild(boardItem);
 								movingCardLayer?.attach(boardItem);
 								boardItem.rotation = 0;
@@ -1000,12 +1074,19 @@
 									pointer: e.global,
 									ratio: pointerRatio
 								});
+								if (from)
+									animations.animate(boardItem, {
+										from,
+										grip: pointerRatio,
+										lift: 6,
+										duration: 100
+									});
 							}
 						}
 					} else {
 						const pointerRatio =
 							drag.visualPointerRatios?.get(boardItem.id) ??
-							visualPointerRatio(app, boardItem, e.global);
+							visualPointerRatio(animations.pose(boardItem), e.global);
 						setTableItemVisualPointUnderPointer({
 							boardContainer,
 							table: tableForPlay(),
@@ -1040,6 +1121,9 @@
 		app.stage.on('pointerupoutside', endDrag);
 		app.stage.on('pointerdown', (e) => {
 			const boardItem = findTopLevelItem(e.target);
+			const moving = animations.target(e.target);
+			const grabbed = moving && animations.pose(moving);
+			if (boardItem && !grabbed) animations.cancel(boardItem.id);
 			if (e.button === 2) {
 				if (boardItem) handleRightClick(e);
 				return;
@@ -1101,6 +1185,7 @@
 			}
 
 			drag = {
+				grabbed: moving && grabbed ? { item: moving, pose: grabbed } : undefined,
 				originGlobalX: e.global.x,
 				originGlobalY: e.global.y,
 				startGlobalX: e.global.x,
@@ -1117,7 +1202,7 @@
 				visualPointerRatios: new Map(
 					[...selectionManager.values()].map((item) => [
 						item.id,
-						visualPointerRatio(app, item, e.global)
+						visualPointerRatio(animations.pose(item), e.global)
 					])
 				)
 			};
@@ -1183,6 +1268,7 @@
 		}
 		let s = getStateCallbacks(room);
 		strokeLayer.connect(room, s);
+		animations = createCardAnimations(app, cards);
 
 		function refreshTableItemPlacement(componentId: string) {
 			const boardItem = boardGameItems.get(componentId);
@@ -1213,15 +1299,19 @@
 				s,
 				room
 			);
-			boardGameItems.get(component.id)?.clientPosition?.onPositionChanged.subscribe(() => {
-				if (!drag) refreshTableItemPlacement(component.id);
+			const item = boardGameItems.get(component.id);
+			item?.clientPosition?.onPositionChanged.subscribe(() => {
+				if (!drag || !selectionManager.has(item)) refreshTableItemPlacement(component.id);
 			});
+			item?.clientPosition?.onLeavingPlacement.subscribe(() => transitions?.remember(item));
 			refreshTableItemPlacement(component.id);
 			strokeLayer.refreshAll();
 		});
 		s(room.state).components.onRemove((component, _key) => {
 			const boardItem = boardGameItems.get(component.id);
 			if (!boardItem) return;
+			transitions?.remember(boardItem);
+			animations.cancel(component.id);
 			selectionManager.setHover(null);
 			selectionManager.deselect(boardItem);
 			fixedSlotLayout?.forgetItem(boardItem);
@@ -1229,6 +1319,35 @@
 			boardItem.destroy({ children: true });
 			boardGameItems.delete(component.id);
 			strokeLayer.refreshAll();
+		});
+		const connectedRoom = room;
+		transitions = connectRoomAnimations(room, {
+			animations,
+			items: boardGameItems,
+			hand: handContainer,
+			marker: playerAnchor,
+			refreshPlayers() {
+				if (!privatePlaytest) return;
+				const members = connectedRoom.state.players;
+				for (const id of players.keys()) {
+					if (!members.has(id)) players.delete(id);
+				}
+				for (const [id, player] of members) {
+					if (id === connectedRoom.sessionId) continue;
+					const current = players.get(id);
+					if (current?.count === player.hand.size && current.name === player.name) continue;
+					players.set(id, {
+						name: player.name,
+						color: presenceColor(player.userId),
+						count: player.hand.size
+					});
+				}
+			},
+			beforeDraw(item) {
+				selectionManager.deselect(item);
+				fixedSlotLayout?.forgetItem(item);
+			},
+			refreshStrokes: () => strokeLayer.refreshAll()
 		});
 		sendCmd(room, 'init', buildTableInitPayload(tablePlayPlan));
 		return room;
@@ -1272,6 +1391,10 @@
 			app.canvas.style.height = '100%';
 			app.resizeTo = resizeTarget;
 			app.resize();
+			const disconnectCursors =
+				roomConnection.kind === 'privatePlaytest'
+					? connectPlayCursors(room, app, boardContainer, handContainer.container, cursors)
+					: null;
 			if (isE2EMode() && !playE2EBridge) {
 				playE2EBridge = installPlayE2EBridge(
 					app,
@@ -1289,6 +1412,8 @@
 			});
 			resizeObserver.observe(resizeTarget);
 			return () => {
+				disconnectCursors?.();
+				transitions?.destroy();
 				resizeObserver.disconnect();
 				playE2EBridge?.clear();
 				playE2EBridge = null;
@@ -1363,33 +1488,11 @@
 
 		selectionManager.clear();
 		for (const item of selectedItems) {
-			handleDrawCard(item);
+			if (!handContainer.hasItem(item)) sendCmd(room, 'draw', { cardId: item.id });
 		}
 		for (const item of nextSelection) {
 			if (!item.destroyed && !handContainer.hasItem(item)) selectionManager.select(item);
 		}
-	}
-
-	function handleDrawCard(item: BoardGameItemNew) {
-		const stack = item.clientStack;
-		const ogId = item.id;
-		if (stack) {
-			const flippable = item.clientFlippable;
-			let id = stack.clientStackState.componentIds[stack.clientStackState.componentIds.length - 1];
-			if (flippable && flippable.clientFlippableState.isFaceUp) {
-				id = stack.clientStackState.componentIds[0];
-			}
-			const newItem = boardGameItems.get(id);
-			assert(newItem, 'item is empty');
-			newItem.visible = true;
-			newItem.renderable = true;
-			item = newItem;
-		} else {
-			fixedSlotLayout?.forgetItem(item);
-		}
-		handContainer.addItem(item);
-		sendCmd(room, 'draw', { cardId: ogId });
-		strokeLayer.refreshAll();
 	}
 
 	function handleShuffleStack(item: BoardGameItemNew) {
@@ -1430,6 +1533,50 @@
 			style="pointer-events: auto;"
 			{@attach attachApp(app)}
 		></div>
+
+		{#if players.size}
+			<div
+				class="pointer-events-none absolute top-16 right-3 left-3 flex flex-wrap gap-2 lg:top-3 lg:right-auto lg:max-w-[calc(50%-11rem)]"
+			>
+				{#each players as [id, player] (id)}
+					<div
+						class="bg-background/90 flex items-center gap-2 rounded-md border px-2 py-1 text-sm shadow-sm"
+					>
+						<span class="size-2 rounded-full" style:background={player.color}></span>
+						<span class="max-w-32 truncate">{player.name}</span>
+						<span
+							class="rounded-sm border px-1 text-xs font-medium tabular-nums"
+							style:border-color={player.color}
+							aria-label={`${player.name} hand`}
+							role="status"
+							{@attach (node) => {
+								markers.set(id, node);
+								return () => {
+									markers.delete(id);
+								};
+							}}>{player.count}</span
+						>
+					</div>
+				{/each}
+			</div>
+		{/if}
+
+		{#if cursors.size}
+			<div class="pointer-events-none absolute inset-0 overflow-hidden">
+				{#each cursors as [id, cursor] (id)}
+					{#if cursor.transform}
+						<div
+							class="absolute top-0 left-0"
+							style:transform={cursor.transform}
+							role="img"
+							aria-label={`${cursor.name} cursor`}
+						>
+							<CursorMarker name={cursor.name} color={cursor.color} />
+						</div>
+					{/if}
+				{/each}
+			</div>
+		{/if}
 
 		<div
 			class="bg-background/90 absolute top-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-md border p-1 shadow-sm backdrop-blur"

@@ -1,0 +1,148 @@
+import type { BoardGameItemNew } from '$lib/pixi/item';
+import type { HandContainer } from '../HandContainer';
+import type { PlayRoom } from '../room-types';
+import { detectActions, snapshot } from './actions';
+import type { createCardAnimations } from './card-animations';
+import type { VisualPose } from './visual-pose';
+
+type Options = {
+	items: Map<string, BoardGameItemNew>;
+	hand: HandContainer;
+	animations: ReturnType<typeof createCardAnimations>;
+	marker: (playerId: string) => VisualPose | undefined;
+	refreshPlayers: () => void;
+	beforeDraw: (item: BoardGameItemNew) => void;
+	refreshStrokes: () => void;
+};
+
+export function connectRoomAnimations(room: PlayRoom, options: Options) {
+	const { items, hand, animations, marker } = options;
+	const origins = new Map<string, VisualPose>();
+	let previous: ReturnType<typeof snapshot> | undefined;
+
+	// Schema callbacks move/reparent items and may destroy an exhausted stack
+	// before onStateChange fires. Retain the rendered source for this patch.
+	function remember(item: BoardGameItemNew) {
+		if (!item.visible || origins.has(item.id)) return;
+		const pose = animations.pose(item);
+		if (pose) origins.set(item.id, pose);
+	}
+
+	function update() {
+		options.refreshPlayers();
+		const next = snapshot(room.state);
+		const actions = previous ? detectActions(previous, next) : [];
+		if (!previous) {
+			// Joining or reconnecting: restore the hand without playing old actions.
+			for (const item of hand.boardGameItems) {
+				if (next.hands.get(item.id) !== room.sessionId) hand.removeItem(item);
+			}
+			for (const [id, player] of next.hands) {
+				const item = items.get(id);
+				if (player === room.sessionId && item && !hand.hasItem(item)) {
+					options.beforeDraw(item);
+					hand.addItem(item);
+				}
+			}
+			options.refreshStrokes();
+		}
+		previous = next;
+		for (const action of actions) {
+			const item = items.get(action.objectId);
+			if (!item) continue;
+			if (action.type === 'draw') {
+				const source = items.get(action.sourceId);
+				const from = origins.get(action.sourceId) ?? (source && animations.pose(source));
+				if (action.playerId === room.sessionId) {
+					options.beforeDraw(item);
+					animations.reflow(hand.boardGameItems, () => hand.addItem(item));
+					if (from)
+						animations.animate(item, {
+							from,
+							duration: 280,
+							previousFace: action.faceUp,
+							faceUp: true,
+							arc: 18
+						});
+					options.refreshStrokes();
+				} else if (from && marker(action.playerId)) {
+					animations.animate(item, {
+						from,
+						to: () => marker(action.playerId),
+						duration: 280,
+						faceUp: false,
+						arc: 18
+					});
+				}
+				continue;
+			}
+			if (action.type === 'play') {
+				// Local plays already settled from the pointer on release.
+				if (action.playerId === room.sessionId) continue;
+				const from = marker(action.playerId);
+				if (from) animations.animate(item, { from, duration: 200, previousFace: false, arc: 14 });
+				continue;
+			}
+			if (action.type === 'stack') {
+				const target = items.get(action.stackId);
+				const from =
+					action.playerId && action.playerId !== room.sessionId
+						? marker(action.playerId)
+						: (origins.get(item.id) ?? animations.pose(item));
+				if (target && from)
+					animations.animate(item, {
+						from,
+						to: () => animations.pose(target),
+						faceUp: next.table.get(target.id)?.faceUp,
+						duration: 160,
+						lift: 5
+					});
+				continue;
+			}
+			const from = origins.get(item.id) ?? animations.pose(item);
+			if (!from) continue;
+			if (action.type === 'flip') {
+				const before = action.before;
+				animations.animate(item, {
+					from,
+					previousFace: before.faceUp,
+					previousCard: before.contents?.at(before.faceUp ? 0 : -1),
+					duration: 200,
+					arc: 5
+				});
+			}
+			if (action.type === 'shuffle')
+				animations.animate(item, { from, duration: 400, shuffle: true });
+			if (action.type === 'rotate') animations.animate(item, { from, duration: 140 });
+			if (action.type === 'place' && origins.has(item.id))
+				animations.animate(item, { from, duration: 150 });
+		}
+		origins.clear();
+	}
+
+	function reset() {
+		previous = undefined;
+		origins.clear();
+		animations.clear();
+	}
+
+	if (room.state.components?.size) update();
+	room.onStateChange(update);
+	room.onDrop(reset);
+	return {
+		remember,
+		// Record already presented changes so their acknowledgement is a no-op.
+		predict(item: BoardGameItemNew) {
+			const entry = previous?.table.get(item.id);
+			if (!entry) return;
+			entry.rotation = item.clientPosition?.clientPositionState.rotation ?? entry.rotation;
+			entry.parentId = item.clientPosition?.clientPositionState.parentId ?? entry.parentId;
+			entry.faceUp = item.clientFlippable?.clientFlippableState.isFaceUp ?? entry.faceUp;
+		},
+		destroy() {
+			room.onStateChange.remove(update);
+			room.onDrop.remove(reset);
+			animations.destroy();
+		}
+	};
+}

@@ -115,6 +115,7 @@ export interface SharedClientValues {
 export class ClientPosition {
 	sharedValues: SharedClientValues;
 	clientPositionState: LayoutNode;
+	onLeavingPlacement: Event<void> = new Event();
 	onPositionChanged: Event<LayoutNode> = new Event();
 	private serverPositionState: LayoutNode;
 	private pendingPrediction: PendingPrediction | null = null;
@@ -147,6 +148,12 @@ export class ClientPosition {
 		if (samePosition(current, next)) {
 			return false;
 		}
+		if (
+			current.visible &&
+			(!next.visible || current.parentId !== next.parentId || current.rotation !== next.rotation)
+		) {
+			this.onLeavingPlacement.emit();
+		}
 		this.clientPositionState.x = next.x;
 		this.clientPositionState.y = next.y;
 		this.clientPositionState.rotation = next.rotation;
@@ -159,7 +166,13 @@ export class ClientPosition {
 	private handleServerPositionChanged() {
 		const serverPosition = positionSnapshot(this.serverPositionState);
 		if (!this.pendingPrediction) {
-			if (samePoint(this.clientPositionState, serverPosition)) {
+			// A newly played card travels from the hand, not from stale x/y
+			// coordinates it had before being drawn. Only smooth visible drags.
+			if (
+				!this.clientPositionState.visible ||
+				!serverPosition.visible ||
+				samePoint(this.clientPositionState, serverPosition)
+			) {
 				this.applyClientPosition(serverPosition);
 			} else {
 				this.applyClientPosition({

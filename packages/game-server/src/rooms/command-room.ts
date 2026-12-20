@@ -379,7 +379,7 @@ export class DrawCommand extends Command<
 		const flippable = this.state.flippable.get(cardId);
 		flippable.isFaceUp = true;
 
-		player.hand.add(cardId);
+		player.hand.set(cardId, true);
 		const cardComponent = this.state.components.get(cardId);
 		cardComponent.owner = payload.sessionId;
 		const drawnCardPosition = this.state.positions.get(cardId);
@@ -484,51 +484,30 @@ export class StackCommand extends Command<
 		const ids = payload.ids;
 		if (ids.length < 2) return;
 
-		const sourceId = ids[0];
-		const sourceComponent = this.state.components.get(sourceId);
-		const sourceFlippable = this.state.flippable.get(sourceId);
-		const sourceFaceUp = sourceFlippable?.isFaceUp ?? false;
-		const sourcePosition = this.state.positions.get(sourceId);
-		if (!sourceComponent) return;
+		const targetId = ids[0];
+		const targetComponent = this.state.components.get(targetId);
+		const targetFaceUp = this.state.flippable.get(targetId)?.isFaceUp ?? false;
+		const targetPosition = this.state.positions.get(targetId);
+		const targetParentId = targetPosition?.parentId ?? '';
+		const targetStack = this.state.stacks.get(targetId);
+		if (!targetComponent) return;
 
-		const forStackIds: string[] = [];
+		const addedCardIds: string[] = [];
 		const consumedStackIds: string[] = [];
 		const player = this.state.players.get(payload.sessionId);
 		if (!player) return;
 
-		for (const [index, id] of ids.entries()) {
-			const targetStack = this.state.stacks.get(id);
-			if (targetStack) {
-				if (index == 0) {
-					continue;
-				}
-				forStackIds.push(...targetStack.componentIds);
-				if (id !== sourceId) consumedStackIds.push(id);
+		for (const id of ids.slice(1)) {
+			const addedStack = this.state.stacks.get(id);
+			if (addedStack) {
+				addedCardIds.push(...addedStack.componentIds);
+				consumedStackIds.push(id);
 			} else {
-				forStackIds.push(id);
+				addedCardIds.push(id);
 			}
 		}
 
-		const stackId = this.state.stacks.has(sourceId) ? sourceId : randomUUID();
-		const componentName = sourceComponent.componentName;
-		const stackComponent =
-			this.state.components.get(stackId) ?? new Component(stackId, '', 'stack', componentName);
-		const stackPosition = createPositionNode(
-			stackId,
-			'stack',
-			sourcePosition?.x ?? payload.x,
-			sourcePosition?.y ?? payload.y,
-			true,
-			sourcePosition?.parentId ?? ''
-		);
-		stackPosition.rotation = normalizeRotation(sourcePosition?.rotation ?? 0);
-		const stackFlippable = new Flippable(sourceFaceUp);
-		const stack = this.state.stacks.get(stackId) ?? new Stack();
-		stack.componentIds.splice(0, stack.componentIds.length);
-		stack.componentIds.push(...forStackIds);
-		stackComponent.componentName = componentName;
-
-		for (const id of forStackIds) {
+		for (const id of targetStack ? addedCardIds : [targetId, ...addedCardIds]) {
 			const position = this.state.positions.get(id);
 			if (position) {
 				position.visible = false;
@@ -546,10 +525,32 @@ export class StackCommand extends Command<
 			this.state.components.delete(id);
 		}
 
+		const stack = targetStack ?? new Stack([targetId]);
+		// Draw takes from the front when face up and from the back when face down.
+		if (targetFaceUp) {
+			stack.componentIds.unshift(...addedCardIds);
+		} else {
+			stack.componentIds.push(...addedCardIds);
+		}
+		if (targetStack) return;
+
+		const stackId = randomUUID();
+		const stackPosition = createPositionNode(
+			stackId,
+			'stack',
+			targetPosition?.x ?? payload.x,
+			targetPosition?.y ?? payload.y,
+			true,
+			targetParentId
+		);
+		stackPosition.rotation = normalizeRotation(targetPosition?.rotation ?? 0);
 		this.state.positions.set(stackId, stackPosition);
-		this.state.flippable.set(stackId, stackFlippable);
+		this.state.flippable.set(stackId, new Flippable(targetFaceUp));
 		this.state.stacks.set(stackId, stack);
-		this.state.components.set(stackId, stackComponent);
+		this.state.components.set(
+			stackId,
+			new Component(stackId, '', 'stack', targetComponent.componentName)
+		);
 	}
 
 	validate(payload: this['payload']) {

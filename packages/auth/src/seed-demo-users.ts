@@ -1,19 +1,7 @@
 import { userExistsByEmail } from '@svg-table/db';
 
+import { demoUsers } from './demo-users';
 import { auth } from './server';
-
-const demoUsers = [
-	{
-		name: 'Demo User 1',
-		email: 'demo1@digitable.local',
-		password: 'password1234'
-	},
-	{
-		name: 'Demo User 2',
-		email: 'demo2@digitable.local',
-		password: 'password1234'
-	}
-];
 
 async function main() {
 	for (const demoUser of demoUsers) {
