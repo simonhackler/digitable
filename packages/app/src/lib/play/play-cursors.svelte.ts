@@ -1,6 +1,6 @@
 import { Point, type Application, type Container } from 'pixi.js';
 import type { CursorMessage } from 'boardgame-server/src/rooms/schema/MyRoomState';
-import { presenceColor } from '$lib/collaboration/project-presence';
+import { playerColor } from './player-color';
 import type { PlayRoom } from './room-types';
 
 const UPDATE_MS = 50;
@@ -16,9 +16,9 @@ export class PlayCursor {
 	readonly target: Point;
 	updated = performance.now();
 
-	constructor(player: { name: string; userId: string }, point: { x: number; y: number }) {
+	constructor(player: { name: string; colorIndex: number }, point: { x: number; y: number }) {
 		this.name = player.name;
-		this.color = presenceColor(player.userId);
+		this.color = playerColor(player.colorIndex);
 		this.position = new Point(point.x, point.y);
 		this.from = this.position.clone();
 		this.target = this.position.clone();

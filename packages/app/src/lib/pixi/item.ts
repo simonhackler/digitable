@@ -106,39 +106,15 @@ export class BoardGameItemNew extends Container {
 
 	setDisplayedRotation(value: number) {
 		const rotation = ((value % 360) + 360) % 360;
-		const previousBounds = this.parent ? this.contentWorldBounds() : null;
-		const previousCenter = previousBounds
-			? {
-					x: previousBounds.x + previousBounds.width / 2,
-					y: previousBounds.y + previousBounds.height / 2
-				}
-			: null;
-
 		this.displayedRotation = rotation;
-		this.itemContainer.angle = 0;
-		if (rotation === 0) {
-			this.itemContainer.pivot.set(0, 0);
-			this.itemContainer.position.set(0, 0);
-		} else {
-			const centerX = this.contentRect.x + this.contentRect.width / 2;
-			const centerY = this.contentRect.y + this.contentRect.height / 2;
-			this.itemContainer.pivot.set(centerX, centerY);
-			this.itemContainer.position.set(centerX, centerY);
-			this.itemContainer.angle = rotation;
-		}
-
-		if (!this.parent || !previousCenter) return;
-		const nextBounds = this.contentWorldBounds();
-		const nextCenter = {
-			x: nextBounds.x + nextBounds.width / 2,
-			y: nextBounds.y + nextBounds.height / 2
-		};
-		const currentGlobal = this.parent.toGlobal(this.position);
-		const targetLocal = this.parent.toLocal({
-			x: currentGlobal.x + previousCenter.x - nextCenter.x,
-			y: currentGlobal.y + previousCenter.y - nextCenter.y
-		});
-		this.position.set(targetLocal.x, targetLocal.y);
+		// Pixi layout already rotates around the center. Only plain containers
+		// (stacks) need an explicit pivot and matching offset.
+		const usePivot = rotation !== 0 && !this.itemContainer.layout;
+		const x = usePivot ? this.contentRect.x + this.contentRect.width / 2 : 0;
+		const y = usePivot ? this.contentRect.y + this.contentRect.height / 2 : 0;
+		this.itemContainer.pivot.set(x, y);
+		this.itemContainer.position.set(x, y);
+		this.itemContainer.angle = rotation;
 	}
 
 	refreshVisualRotation() {

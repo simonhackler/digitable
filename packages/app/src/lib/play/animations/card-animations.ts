@@ -1,7 +1,7 @@
 import { Container, Sprite, Texture, type Application } from 'pixi.js';
 import { CardContainer, type BoardGameItemNew } from '$lib/pixi/item';
 import type { ParsedSvg } from '../initComponent';
-import { createAnimator } from './animator';
+import { easeOutCubic, type Animator } from './animator';
 import { interpolatePose, screenPose, type VisualPose } from './visual-pose';
 
 type Flight = {
@@ -39,8 +39,11 @@ function face(card: ParsedSvg, faceUp: boolean) {
 	return sprite;
 }
 
-export function createCardAnimations(app: Application, cards: ReadonlyMap<string, ParsedSvg>) {
-	const animator = createAnimator(app.ticker);
+export function createCardAnimations(
+	app: Application,
+	cards: ReadonlyMap<string, ParsedSvg>,
+	animator: Animator
+) {
 	const layer = app.stage.addChild(new Container({ label: 'Card flights', eventMode: 'passive' }));
 	const poses = new Map<string, VisualPose>();
 	const targets = new WeakMap<Container, BoardGameItemNew>();
@@ -98,7 +101,7 @@ export function createCardAnimations(app: Application, cards: ReadonlyMap<string
 					animator.cancel(item.id);
 					return;
 				}
-				const t = 1 - (1 - progress) ** 3;
+				const t = easeOutCubic(progress);
 				const current = interpolatePose(from, to, t);
 				const wave = Math.sin(progress * Math.PI);
 				const lift = (flight.lift ?? 0) * (1 - t) + (flight.arc ?? 0) * wave;
@@ -152,15 +155,20 @@ export function createCardAnimations(app: Application, cards: ReadonlyMap<string
 		}
 	}
 
+	function clear() {
+		for (const id of poses.keys()) animator.cancel(id);
+	}
+
 	return {
 		pose,
+		flightPose: (id: string) => poses.get(id),
 		animate,
 		reflow,
 		target: (node: Container) => targets.get(node),
 		cancel: animator.cancel,
-		clear: animator.clear,
+		clear,
 		destroy() {
-			animator.destroy();
+			clear();
 			layer.destroy({ children: true });
 		}
 	};

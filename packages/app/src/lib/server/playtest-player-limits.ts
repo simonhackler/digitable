@@ -1,4 +1,5 @@
 import type { IncomingPlaytestFile } from '$lib/server/playtest-storage';
+import { games } from '@svg-table/table/games';
 import { Err, Ok, trySync, type Result } from 'wellcrafted/result';
 
 const MAX_PLAYERS = 20;
@@ -13,8 +14,15 @@ function validLimit(value: unknown) {
 }
 
 export function playtestPlayerLimitsFromFiles(
-	files: IncomingPlaytestFile[]
+	files: IncomingPlaytestFile[],
+	gameId: string | null = null
 ): Result<PlaytestPlayerLimits, Error> {
+	if (gameId !== null) {
+		if (!Object.hasOwn(games, gameId))
+			return Err(new Error('Please republish this rules playtest.'));
+		const { minPlayers, maxPlayers } = games[gameId];
+		return Ok({ minPlayers, maxPlayers });
+	}
 	const gameFile = files.find((file) => file.path === 'game.json');
 	if (!gameFile) {
 		return Err(new Error('Invalid game.json: file is required.'));

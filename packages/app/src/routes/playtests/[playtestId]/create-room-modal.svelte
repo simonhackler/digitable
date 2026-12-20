@@ -4,16 +4,29 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Input } from '$lib/components/ui/input/index.js';
 	import { superForm, defaults } from 'sveltekit-superforms';
+	import { fromAction } from 'svelte/attachments';
 	import { zod4 } from 'sveltekit-superforms/adapters';
 	import z from 'zod';
+	import type { PlayMode } from '$lib/playtests/rules-publication';
+	import { games } from '@svg-table/table/games';
 
 	interface Props {
 		title: string;
 		actionName: string;
 		creatingName: string;
-		onSubmit: (name: string, password?: string) => void;
+		publication?: boolean;
+		onSubmit: (name: string, password: string | undefined, mode: PlayMode, gameId: string) => void;
 	}
-	const { onSubmit: createRoom, title, actionName, creatingName }: Props = $props();
+	const {
+		onSubmit: createRoom,
+		title,
+		actionName,
+		creatingName,
+		publication = false
+	}: Props = $props();
+	let mode = $state<PlayMode>('freeform');
+	const registered = Object.entries(games);
+	let gameId = $state(registered[0][0]);
 	const createRoomSchema = z.object({
 		name: z.string().min(3).max(40),
 		password: z.string().max(32).optional()
@@ -24,7 +37,8 @@
 		onUpdate({ form }) {
 			if (form.valid) {
 				creating = true;
-				createRoom($formData.name, $formData.password);
+				createRoom($formData.name, $formData.password, mode, gameId);
+				mode = 'freeform';
 				creating = false;
 				open = false;
 			}
@@ -48,7 +62,7 @@
 			<Dialog.Title>{title}</Dialog.Title>
 			<Dialog.Description></Dialog.Description>
 		</Dialog.Header>
-		<form class="flex flex-col gap-4" use:enhance>
+		<form class="flex flex-col gap-4" {@attach fromAction(enhance)}>
 			<Form.Field {form} name="name">
 				<Form.Control>
 					{#snippet children({ props })}
@@ -67,6 +81,28 @@
 				</Form.Control>
 				<Form.FieldErrors />
 			</Form.Field>
+			{#if publication}
+				<label class="grid gap-2 text-sm font-medium">
+					Play mode
+					<select class="border-input bg-background h-9 rounded-md border px-3" bind:value={mode}>
+						<option value="freeform">Freeform</option>
+						<option value="rules">Rules-based</option>
+					</select>
+				</label>
+				{#if mode === 'rules'}
+					<label class="grid gap-2 text-sm font-medium">
+						Rules game
+						<select
+							class="border-input bg-background h-9 rounded-md border px-3"
+							bind:value={gameId}
+						>
+							{#each registered as [id, game] (id)}
+								<option value={id}>{game.label}</option>
+							{/each}
+						</select>
+					</label>
+				{/if}
+			{/if}
 			<Dialog.Footer>
 				<Dialog.Close>
 					{#snippet child({ props })}

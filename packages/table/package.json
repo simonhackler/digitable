@@ -1,0 +1,13 @@
+{
+	"name": "@svg-table/table",
+	"private": true,
+	"version": "0.0.1",
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts",
+		"./setup": "./src/setup.ts",
+		"./rules": "./src/rules.ts",
+		"./games": "./src/games.ts",
+		"./freeform": "./src/freeform.ts"
+	}
+}

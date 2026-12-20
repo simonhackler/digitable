@@ -6,6 +6,7 @@
 	"type": "module",
 	"workspaces": [
 		"packages/*",
+		"projects/western-cards",
 		"svgedit/packages/svgcanvas"
 	],
 	"overrides": {

@@ -19,6 +19,7 @@
 		type SelectionChangeEvent,
 		type SvgEditorApi
 	} from '@svg-table/svgeditor';
+	import { variableError } from '@svg-table/table/setup';
 	import { Maximize2, Plus, SquareDashedMousePointer, Trash2 } from '@lucide/svelte';
 	import { onMount } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
@@ -77,7 +78,7 @@
 	};
 
 	type DragPayload =
-		| { kind: 'deck'; deckName: string; label: string }
+		| { kind: 'deck'; deckName: string; label: string; empty?: boolean }
 		| { kind: 'card'; deckName: string; cardId: string; label: string };
 
 	const project = getActiveProjectContext();
@@ -255,12 +256,23 @@
 	const selectedSlotLayout = $derived<TableSlotLayout>(selectedSlot?.layout ?? { mode: 'free' });
 	const selectedSlotContents = $derived(selectedSlot?.contents ?? []);
 	const selectedTableElementId = $derived(selectedPlacement?.id ?? selectedSlot?.id ?? null);
+	let variableName = $derived(selectedPlacement?.variable ?? selectedSlot?.variable ?? '');
+	const variableMessage = $derived(
+		selectedTableElementId
+			? variableError(table, selectedTableElementId, variableName.trim())
+			: undefined
+	);
 	const selectedDeckCards = $derived.by(() => {
 		const placement = selectedPlacement;
-		return placement?.type === 'deck'
+		return placement?.type === 'deck' && !placement.empty
 			? cards.filter((card) => card.deckName === placement.deckName)
 			: [];
 	});
+	const selectedDeckCardIds = $derived(
+		selectedPlacement?.type === 'deck' && selectedPlacement.cardIds.length
+			? selectedPlacement.cardIds
+			: selectedDeckCards.map((card) => card.id)
+	);
 	const deckLookup = $derived.by(() => createDeckLookup(decks));
 	const config = $derived({
 		imgPath: SVG_EDITOR_ASSET_BASE_PATH,
@@ -306,12 +318,12 @@
 	}
 
 	function createDeckLookup(sourceDecks: DeckEntry[]) {
-		const deckByName = new Map<string, DeckEntry>();
-		const cardById = new Map<string, CardEntry>();
-		const cardSizes = new Map<string, { width: number; height: number }>();
-		const deckTopCardIds = new Map<string, string>();
-		const deckCardIds = new Map<string, string[]>();
-		const deckSizes = new Map<string, { width: number; height: number }>();
+		const deckByName = new SvelteMap<string, DeckEntry>();
+		const cardById = new SvelteMap<string, CardEntry>();
+		const cardSizes = new SvelteMap<string, { width: number; height: number }>();
+		const deckTopCardIds = new SvelteMap<string, string>();
+		const deckCardIds = new SvelteMap<string, string[]>();
+		const deckSizes = new SvelteMap<string, { width: number; height: number }>();
 		for (const deck of sourceDecks) {
 			deckByName.set(deck.name, deck);
 			const ids = deck.cards.map((card) => card.id);
@@ -336,11 +348,32 @@
 
 	function tableSvgForSave() {
 		assert(editorApi, 'Table editor must be ready before saving');
+		// SVG-Edit copies every attribute when duplicating a selection. Strip inherited
+		// names from new groups before the editor snapshots and saves the insertion.
+		const rootElement = currentEditorSvgElement();
+		const named = Array.from(
+			rootElement?.querySelectorAll('[data-digitable-kind][data-variable]') ?? []
+		);
+		const names = named.map((group) => group.getAttribute('data-variable'));
+		if (new Set(names).size < named.length) {
+			const previous = svgToTable(documents.table.svg);
+			const existing = new Set([...previous.slots, ...previous.placements].map((item) => item.id));
+			const retained = new Set(
+				named
+					.filter((group) => existing.has(group.id))
+					.map((group) => group.getAttribute('data-variable'))
+			);
+			for (const group of named) {
+				if (!existing.has(group.id) && retained.has(group.getAttribute('data-variable'))) {
+					group.removeAttribute('data-variable');
+				}
+			}
+		}
 		const doc = new DOMParser().parseFromString(editorApi.getSvg(), SVG_MIME_TYPE);
 		const root = doc.documentElement;
 		assert(root.tagName.toLowerCase() === 'svg', 'Table editor must contain a valid SVG');
 		// SVG-Edit exports dimensions but omits the document's viewBox in fixed-size mode.
-		const viewBox = currentEditorSvgElement()?.getAttribute('viewBox');
+		const viewBox = rootElement?.getAttribute('viewBox');
 		if (viewBox) root.setAttribute('viewBox', viewBox);
 		restoreSvgEditorImages(root);
 		return serializeSvg(root);
@@ -383,7 +416,7 @@
 
 	function svgAssetsForSlot(slot: TableSlot): TableSvgAssets {
 		const lookup = deckLookup;
-		const cardSvgs = new Map<string, string>();
+		const cardSvgs = new SvelteMap<string, string>();
 		const previewDeckNames = new Set(
 			(slot.contents ?? [])
 				.filter((content) => content.type === 'deck')
@@ -552,9 +585,8 @@
 						id: crypto.randomUUID(),
 						type: 'deck' as const,
 						deckName: payload.deckName,
-						cardIds: cards
-							.filter((card) => card.deckName === payload.deckName)
-							.map((card) => card.id),
+						...(payload.empty ? { empty: true } : {}),
+						cardIds: payload.empty ? [] : (deckLookup.deckCardIds.get(payload.deckName) ?? []),
 						x,
 						y,
 						rotation: 0,
@@ -744,6 +776,16 @@
 		});
 	}
 
+	function commitVariableName() {
+		if (!selectedTableElementId || variableMessage) return;
+		variableName = variableName.trim();
+		updateTableElementAttributes(
+			selectedTableElementId,
+			{ 'data-variable': variableName || null },
+			'Update variable name'
+		);
+	}
+
 	function updatePlacement(placementId: string, patch: Partial<TablePlacement>) {
 		const placement = selectedPlacement?.id === placementId ? selectedPlacement : null;
 		if (!placement) return;
@@ -762,10 +804,10 @@
 
 	function togglePlacementCardValue(placementId: string, cardId: string, checked: boolean) {
 		const placement = selectedPlacement?.id === placementId ? selectedPlacement : null;
-		if (!placement || placement.type !== 'deck') return;
+		if (!placement || placement.type !== 'deck' || placement.empty) return;
 		const values = checked
-			? [...placement.cardIds, cardId]
-			: placement.cardIds.filter((candidate) => candidate !== cardId);
+			? [...selectedDeckCardIds, cardId]
+			: selectedDeckCardIds.filter((candidate) => candidate !== cardId);
 		const selectedCardIds = new Set(values);
 		const deckCardIds = cards
 			.filter((card) => card.deckName === placement.deckName && selectedCardIds.has(card.id))
@@ -885,6 +927,22 @@
 	</div>
 </main>
 
+{#snippet variableField()}
+	<label class="grid gap-1 font-medium">
+		Variable name
+		<Input
+			aria-label="Variable name"
+			aria-invalid={variableMessage ? 'true' : undefined}
+			aria-describedby={variableMessage ? 'variable-error' : undefined}
+			bind:value={variableName}
+			onchange={commitVariableName}
+		/>
+	</label>
+	{#if variableMessage}
+		<p id="variable-error" class="text-destructive text-xs" role="alert">{variableMessage}</p>
+	{/if}
+{/snippet}
+
 {#snippet tableComponentPanel()}
 	<div class="space-y-4 text-sm">
 		{#if selectedSlot}
@@ -894,6 +952,7 @@
 					<h2 class="font-semibold">Slot</h2>
 					<Badge variant="secondary">rules</Badge>
 				</div>
+				{@render variableField()}
 				<label class="grid gap-1 font-medium">
 					Layout
 					<select
@@ -1152,8 +1211,11 @@
 			<section class="space-y-3">
 				<div class="flex items-center justify-between gap-2">
 					<h2 class="font-semibold">Component</h2>
-					<Badge variant="secondary">{placement.type}</Badge>
+					<Badge variant="secondary">
+						{placement.type === 'deck' && placement.empty ? 'Empty stack' : placement.type}
+					</Badge>
 				</div>
+				{@render variableField()}
 				<label class="grid gap-1 font-medium">
 					Label
 					<Input
@@ -1163,7 +1225,7 @@
 					/>
 				</label>
 				<p class="text-muted-foreground text-xs">{placement.deckName}</p>
-				{#if placement.type === 'deck'}
+				{#if placement.type === 'deck' && !placement.empty}
 					<label class="flex items-center gap-2 rounded-md border px-2 py-2">
 						<Checkbox
 							aria-label="Shuffle stack at start"
@@ -1176,13 +1238,15 @@
 					<div class="space-y-2">
 						<div class="flex items-center justify-between gap-2">
 							<h3 class="font-medium">Cards in deck</h3>
-							<Badge variant="secondary">{placement.cardIds.length}</Badge>
+							<Badge variant="secondary">{selectedDeckCardIds.length}</Badge>
 						</div>
 						<div class="max-h-80 space-y-1 overflow-y-auto rounded-md border p-2">
 							{#each selectedDeckCards as card (card.id)}
 								<label class="flex items-center gap-2 text-xs">
 									<Checkbox
-										checked={placement.cardIds.includes(card.id)}
+										checked={selectedDeckCardIds.includes(card.id)}
+										disabled={selectedDeckCardIds.length === 1 &&
+											selectedDeckCardIds[0] === card.id}
 										onCheckedChange={(checked) =>
 											togglePlacementCardValue(placement.id, card.id, checked === true)}
 									/>
@@ -1192,7 +1256,7 @@
 							{/each}
 						</div>
 					</div>
-				{:else}
+				{:else if placement.type === 'card'}
 					<p class="text-muted-foreground text-xs">{placement.cardId}</p>
 				{/if}
 				<Button
@@ -1231,21 +1295,39 @@
 			<Dialog.Header>
 				<Dialog.Title>Add component</Dialog.Title>
 				<Dialog.Description
-					>Select a deck or individual card to place on the table.</Dialog.Description
+					>Select a deck, empty stack or individual card to place on the table.</Dialog.Description
 				>
 			</Dialog.Header>
 			<div class="max-h-[60vh] space-y-3 overflow-y-auto pr-1">
 				{#each decks as deck (deck.name)}
 					<div class="rounded-md border p-2">
-						<Button
-							type="button"
-							variant="ghost"
-							class="flex w-full justify-between"
-							onclick={() => addComponent({ kind: 'deck', deckName: deck.name, label: deck.name })}
-						>
-							<span>{deck.name}</span>
-							<span class="text-muted-foreground text-xs">deck</span>
-						</Button>
+						<div class="flex items-center gap-2">
+							<Button
+								type="button"
+								variant="ghost"
+								class="min-w-0 flex-1 justify-between"
+								onclick={() =>
+									addComponent({ kind: 'deck', deckName: deck.name, label: deck.name })}
+							>
+								<span class="truncate">{deck.name}</span>
+								<span class="text-muted-foreground text-xs">deck</span>
+							</Button>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								aria-label={`Empty stack for ${deck.name}`}
+								onclick={() =>
+									addComponent({
+										kind: 'deck',
+										deckName: deck.name,
+										label: `${deck.name} (empty)`,
+										empty: true
+									})}
+							>
+								Empty stack
+							</Button>
+						</div>
 						<div class="mt-2 max-h-40 space-y-1 overflow-y-auto">
 							{#each deck.cards as card (card.id)}
 								<Button

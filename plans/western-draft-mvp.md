@@ -1,0 +1,132 @@
+# Western Cards draft MVP
+
+## Try it
+
+Use the Digitable `feature/western-draft` worktree under `digitable/.worktrees/`.
+It starts from `game-qol` (`a87ddae`) including its in-progress play changes.
+The rules adapt `boardgameio-graphs/src/lib/code-flow/examples/draft.ts`
+(`draft → inspect → ready`) and use the built `boardgamesio-private` fork.
+
+1. Build the engine in the sibling `boardgamesio-private` checkout with Bun if
+   `dist/esm` and `dist/types` are absent. Run `devenv shell -- bun install`
+   here, then `devenv up app game-server proxy`. The stack migrates its own DB.
+2. The supplied Western Cards setup already has the four named objects below.
+   For an older local copy, assign the names in the setup editor first.
+   Open Western Cards → Playtests → Create Playtest. Choose **Rules-based** and
+   **Western Cards — four-card draft**. Share the invite, create a room and join
+   from a second browser profile. Both ready up. Republish invites created before
+   named bindings; existing publications are snapshots and cannot pick up edits.
+3. Drag a hand card onto the highlighted grid, or click the card and then the grid.
+   The next player gets the other two cards. One discard and
+   a new packet follow automatically. After four rounds each player can privately
+   look once and hide their cards. Both see completion.
+
+## Authoring and generated TypeScript
+
+Select a component or slot and set **Variable name**. The name is independent
+of its display label and SVG ID. Use **Add component → Empty stack** for a pile
+that starts empty. Place and rotate it like a deck. For the Western draft:
+
+| Variable      | Required setup                                  |
+| ------------- | ----------------------------------------------- |
+| `drawPile`    | Deck with at least twelve available cards       |
+| `discardPile` | Empty stack for the same deck                   |
+| `tableau1`    | Empty four-cell grid accepting the deck, seat 1 |
+| `tableau2`    | Empty four-cell grid accepting the deck, seat 2 |
+
+`setup/table.svg` owns the setup. Saving it regenerates `setup/setup.generated.ts`
+in the project's storage. The module exports `table`, `setup` and `type Setup`.
+The generated file is derived locally, outside Automerge. A handwritten file
+without the generator header is protected from replacement.
+
+The trusted Western workspace exposes its generated module as
+`@digitable/western-cards/setup`. For example:
+
+```ts
+import { setup } from '@digitable/western-cards/setup';
+import { draw, shuffle } from '@svg-table/table/setup';
+
+shuffle(table, setup.drawPile, random);
+draw(table, setup.drawPile, packet);
+```
+
+Changing the trusted project's names or capabilities requires updating game
+code and type-checking it. Browser projects publish **data**. The server
+compiles that snapshot and uses each reference's name and kind to resolve
+the actual node. Different SVG IDs, order and positions work without rebuilding
+the registered game. A missing or incompatible object fails publication.
+Only the packet is created during the draft; the discard stack starts hidden
+and appears on the table when it receives its first card.
+
+## Decisions
+
+- One publication, one mode. `private_room.rules` holds immutable setup or is
+  null for freeform. Every room checks both invite and private-room IDs. The
+  server binds seats to authenticated users at start, never to client claims.
+- The SVG editor uses `@svg-table/table/setup` for the authored document and
+  geometry. Both modes use the same play-plan compiler. Loose cards and slot
+  contents are reserved first; placed decks use the remaining distinct card IDs.
+  CSV Copies are not expanded. Legacy deck selections of `[]` still mean all
+  remaining cards; only `data-empty-stack="true"` creates an empty stack.
+- The runtime model is `TableState`: ordered children define membership, and
+  capabilities describe cards, hands, stacks and slots. Freeform commands modify
+  `room.table` without loading boardgame.io. Rules moves modify `G.table` in the
+  reducer. A single `projectTable` maps either into Pixi's existing schema inputs.
+- In rules rooms the public Colyseus schema carries lobby and presence data.
+  A client submits an opaque
+  offer ID and revision. The room uses the corresponding enumerated tuple and
+  sends fresh per-seat views. No client initialization or freeform edits.
+- The public layout carries slot geometry and flattened table artwork stripped
+  of previews. Placements live in the authoritative tree. The card loader renders
+  compact WebPs at publication. Views omit other hands, use seat-local aliases
+  and anonymous pile positions, and include only currently authorized faces.
+  Images are referenced by index within a view so identical backs travel once.
+  An authorized player can retain anything already seen.
+- Both modes use PlaySurface's Pixi cards, HandContainer, SelectionManager,
+  FixedSlotLayout, drop previews and animations. Private snapshots are reconciled
+  locally; freeform changes arrive as public patches. When a private hand becomes
+  visible without a public source, it is restored directly. The UI only needs legal
+  `play` targets, status text and metadata-labeled zero-argument buttons.
+- Add trusted games through `packages/table/src/games.ts` (public limits and
+  label) and `packages/game-server/src/rules/` (`setups.mts` for binding validation,
+  game definition and registration). Western's Code Flow lifecycle is adapted there. The builder
+  remains external. The runtime currently supports hand-to-slot actions and
+  no-argument moves, not every possible boardgame.io move signature.
+
+## Verification
+
+Editor coverage checks duplicate-name rejection, empty-stack creation, independent
+names after duplication, reload and grid renaming. The multiplayer test swaps the
+two tableau names and changes the discard ID before publication. It verifies
+that each seat can play to its assigned grid and the renamed stack gets all four
+discards. A separate TypeScript check rejected a grid passed as a stack and a
+missing reference (TS2345 and TS2339).
+
+The real Western fixture produced 25 instances. In a sampled opening view the
+picker received three fronts and a back (~80 KB of JSON); the waiting player
+received just the back (~26 KB including the projected nodes). The two-browser run ended with
+13 in the deck, four discarded and eight backs on both tables. Inspection showed
+each player's four selected images in order, including after reload. Both players
+could inspect concurrently. Reloading after hiding did not reopen inspection.
+Two direct Colyseus clients checked that a foreign choice, duplicate pick and
+freeform initialization could not mutate the draft. Freeform coverage included
+drag locks, drawing and playing, stacking, rejoining and fixed-slot parenting.
+
+```sh
+devenv shell -- bun run check
+devenv shell -- bun run playwright test e2e/setup-editor.test.ts e2e/setup-duplication.test.ts -g 'named stacks|duplicated table slots' --workers=1
+devenv shell -- bun run playwright test e2e/command-room.test.ts e2e/play.test.ts -g 'Western Cards rules draft|draft rooms reject|playtest invitees share private room state|command-room.test|local play hand journey|playtest invitees sync fixed slot' --workers=1
+```
+
+## Review after playing
+
+- Should the authored deck expand Copies into independently identified cards?
+- How should Code Flow consume `Setup` and report a renamed or deleted binding
+  before a game is registered?
+- How should the builder deliver a versioned game and engine outside this
+  workspace? For the MVP the source is adapted by hand and the engine is a
+  local dependency. There is no uploaded code execution.
+- Is in-memory match lifetime sufficient beyond playtesting? Reconnect is
+  supported while the room lives; process restarts need persistence later.
+- Revisit image size, duplicate transfer and storage after measuring real
+  playtests. Shootout is outside this slice.

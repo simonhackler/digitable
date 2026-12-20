@@ -107,7 +107,9 @@ export interface SharedClientValues {
 	component: Component;
 	room: PlayRoom;
 	sessionId: string;
-	s: SchemaCallbackProxy<BoardGameRoomState>;
+	// Freeform arrives via Colyseus patches. Private table views are applied
+	// explicitly at the end of one server transaction.
+	s?: SchemaCallbackProxy<BoardGameRoomState>;
 }
 
 // Is this the correct way?
@@ -125,12 +127,18 @@ export class ClientPosition {
 		this.clientPositionState = cloneLayoutNode(position);
 		this.serverPositionState = position;
 
-		sharedValues.s(position).onChange(() => {
+		sharedValues.s?.(position).onChange(() => {
 			this.handleServerPositionChanged();
 		});
-		sharedValues.s(sharedValues.component).onChange(() => {
+		sharedValues.s?.(sharedValues.component).onChange(() => {
 			this.handleServerPositionChanged();
 		});
+	}
+
+	sync(position: LayoutNode) {
+		this.pendingPrediction = null;
+		this.serverPositionState = position;
+		this.applyClientPosition(positionSnapshot(position));
 	}
 
 	private placementSnapshot(placement: ClientPlacement): PositionSnapshot {
@@ -230,6 +238,7 @@ export class ClientPosition {
 	}
 
 	moveTo(placement: ClientPlacement) {
+		if (!this.sharedValues.s) return;
 		if (
 			this.sharedValues.component.owner !== this.sharedValues.sessionId &&
 			this.sharedValues.component.owner !== ''
@@ -258,6 +267,7 @@ export class ClientPosition {
 	}
 
 	moveEnd(placement: ClientPlacement) {
+		if (!this.sharedValues.s) return;
 		this.pendingPrediction = {
 			...this.placementSnapshot(placement),
 			reconcileOnRelease: true
@@ -303,19 +313,20 @@ export class ClientFlippable {
 		this.sharedValues = sharedValues;
 		this.clientFlippableState = new Flippable(flippable.isFaceUp);
 
-		console.log(`Initial flippable state: ${flippable.isFaceUp}`);
-		sharedValues.s(flippable).onChange(() => {
-			if (this.clientFlippableState.isFaceUp != flippable.isFaceUp) {
-				this.clientFlippableState.isFaceUp = flippable.isFaceUp;
-				this.onFlipped.emit(flippable);
-			}
-		});
+		sharedValues.s?.(flippable).onChange(() => this.sync(flippable));
+	}
+
+	sync(flippable: Flippable) {
+		if (this.clientFlippableState.isFaceUp === flippable.isFaceUp) return;
+		this.clientFlippableState.isFaceUp = flippable.isFaceUp;
+		this.onFlipped.emit(flippable);
 	}
 	// IDEA: Refactor these functions into the commands itself. A command should then handle execution on the server and the client
 	// Or I will need a frontend command or something like that?
 	// I somehow want to tightly couple server and frontend commands
 	// How will the commands then have to look like?
 	flip() {
+		if (!this.sharedValues.s) return;
 		if (
 			this.sharedValues.component.owner !== this.sharedValues.sessionId &&
 			this.sharedValues.component.owner !== ''
@@ -350,7 +361,7 @@ export class ClientStack {
 		this.sharedValues = sharedValues;
 		this.clientStackState = new Stack([...stack.componentIds]);
 
-		sharedValues.s(stack.componentIds).onAdd((item, index) => {
+		sharedValues.s?.(stack.componentIds).onAdd((item, index) => {
 			const next = [...this.clientStackState.componentIds];
 			const existingIndex = next.indexOf(item);
 			if (existingIndex === index) return;
@@ -363,7 +374,7 @@ export class ClientStack {
 			this.onAdded.emit({ id: item, index });
 		});
 
-		sharedValues.s(stack.componentIds).onRemove((item, index) => {
+		sharedValues.s?.(stack.componentIds).onRemove((item, index) => {
 			const next = [...this.clientStackState.componentIds];
 			let removed = next.splice(index, 1)[0];
 			if (removed !== item) {
@@ -376,18 +387,19 @@ export class ClientStack {
 			this.onRemoved.emit(removed);
 		});
 
-		sharedValues.s(stack.componentIds).onChange(() => {
-			const next = [...stack.componentIds];
-			if (arraysEqual(this.clientStackState.componentIds, next)) {
-				return;
-			}
-			this.clientStackState.componentIds.length = 0;
-			this.clientStackState.componentIds.push(...next);
-			this.onReordered.emit(next);
-		});
+		sharedValues.s?.(stack.componentIds).onChange(() => this.sync(stack));
+	}
+
+	sync(stack: Stack) {
+		const next = [...stack.componentIds];
+		if (arraysEqual(this.clientStackState.componentIds, next)) return;
+		this.clientStackState.componentIds.length = 0;
+		this.clientStackState.componentIds.push(...next);
+		this.onReordered.emit(next);
 	}
 
 	shuffle() {
+		if (!this.sharedValues.s) return;
 		this.sharedValues.room.send('cmd', {
 			commandType: 'shuffle',
 			payload: {

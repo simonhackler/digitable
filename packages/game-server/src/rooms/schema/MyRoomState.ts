@@ -1,50 +1,15 @@
 import { ArraySchema, MapSchema, Schema, type } from '@colyseus/schema';
 import { Stroke } from './stroke-schema';
-
-export type LayoutNodeKind = 'table' | 'slot' | 'hand' | 'component' | 'stack' | 'group';
-export type LayoutMode = 'free' | 'horizontal-flex' | 'grid' | 'stack' | 'hand';
-
-export interface InitStackPayload {
-	componentIds: string[];
-}
-
-export interface InitLayoutPayload {
-	mode?: LayoutMode;
-	maxChildren?: number;
-	acceptedDeckNames?: string[];
-	acceptedCardIds?: string[];
-}
-
-export interface InitLayoutNodePayload {
-	id: string;
-	kind: LayoutNodeKind;
-	parentId?: string;
-	componentId?: string;
-	x: number;
-	y: number;
-	width?: number;
-	height?: number;
-	rotation?: number;
-	visible?: boolean;
-	locked?: boolean;
-	layout?: InitLayoutPayload;
-}
-
-export interface InitTableItemPayload {
-	id: string;
-	type: 'card' | 'stack';
-	componentIds: string[];
-	x: number;
-	y: number;
-	parentId?: string;
-	componentName?: string;
-}
-
-export interface InitGamePayload {
-	stacks?: InitStackPayload[];
-	tableItems?: InitTableItemPayload[];
-	layoutNodes?: InitLayoutNodePayload[];
-}
+import type { LayoutMode, LayoutNodeKind } from '@svg-table/table/setup';
+export type {
+	LayoutMode,
+	LayoutNodeKind,
+	InitStackPayload,
+	InitLayoutPayload,
+	InitLayoutNodePayload,
+	InitTableItemPayload,
+	InitGamePayload
+} from '@svg-table/table/setup';
 
 export type RoomPhase = 'lobby' | 'playing';
 
@@ -200,18 +165,22 @@ export class Player extends Schema {
 	@type('string') id: string;
 	@type('string') userId: string;
 	@type('string') name: string;
+	@type('number') colorIndex: number;
 	@type('boolean') ready: boolean;
 	// A rejoining client must retain the server's keys for later removals.
 	// SetSchema rebuilds sparse indices sequentially when decoding a full state.
 	@type({ map: 'boolean' }) hand: MapSchema<boolean>;
+	@type({ map: 'boolean' }) selection: MapSchema<boolean>;
 
 	constructor(id: string, name = 'Player', userId = '') {
 		super();
 		this.id = id;
 		this.userId = userId;
 		this.name = name;
+		this.colorIndex = 0;
 		this.ready = false;
 		this.hand = new MapSchema<boolean>();
+		this.selection = new MapSchema<boolean>();
 	}
 }
 

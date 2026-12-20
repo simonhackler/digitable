@@ -1,6 +1,7 @@
 import type { BoardGameItemNew } from '$lib/pixi/item';
 import type { HandContainer } from '../HandContainer';
 import type { PlayRoom } from '../room-types';
+import type { BoardGameRoomState } from 'boardgame-server/src/rooms/schema/MyRoomState';
 import { detectActions, snapshot } from './actions';
 import type { createCardAnimations } from './card-animations';
 import type { VisualPose } from './visual-pose';
@@ -15,7 +16,11 @@ type Options = {
 	refreshStrokes: () => void;
 };
 
-export function connectRoomAnimations(room: PlayRoom, options: Options) {
+export function connectRoomAnimations(
+	room: PlayRoom,
+	options: Options,
+	projection?: BoardGameRoomState
+) {
 	const { items, hand, animations, marker } = options;
 	const origins = new Map<string, VisualPose>();
 	let previous: ReturnType<typeof snapshot> | undefined;
@@ -30,21 +35,14 @@ export function connectRoomAnimations(room: PlayRoom, options: Options) {
 
 	function update() {
 		options.refreshPlayers();
-		const next = snapshot(room.state);
+		const next = snapshot(projection ?? room.state);
 		const actions = previous ? detectActions(previous, next) : [];
+		const restoreHand = !previous || projection;
 		if (!previous) {
 			// Joining or reconnecting: restore the hand without playing old actions.
 			for (const item of hand.boardGameItems) {
 				if (next.hands.get(item.id) !== room.sessionId) hand.removeItem(item);
 			}
-			for (const [id, player] of next.hands) {
-				const item = items.get(id);
-				if (player === room.sessionId && item && !hand.hasItem(item)) {
-					options.beforeDraw(item);
-					hand.addItem(item);
-				}
-			}
-			options.refreshStrokes();
 		}
 		previous = next;
 		for (const action of actions) {
@@ -77,9 +75,10 @@ export function connectRoomAnimations(room: PlayRoom, options: Options) {
 				continue;
 			}
 			if (action.type === 'play') {
-				// Local plays already settled from the pointer on release.
-				if (action.playerId === room.sessionId) continue;
-				const from = marker(action.playerId);
+				// Only freeform predicts a local play before the server commits it.
+				const local = action.playerId === room.sessionId;
+				if (local && !projection) continue;
+				const from = local ? origins.get(item.id) : marker(action.playerId);
 				if (from) animations.animate(item, { from, duration: 200, previousFace: false, arc: 14 });
 				continue;
 			}
@@ -117,6 +116,18 @@ export function connectRoomAnimations(room: PlayRoom, options: Options) {
 			if (action.type === 'place' && origins.has(item.id))
 				animations.animate(item, { from, duration: 150 });
 		}
+		// Restore hands on join/reconnect and when a private card becomes
+		// authorized without a previously visible source to animate from.
+		if (restoreHand) {
+			for (const [id, player] of next.hands) {
+				const item = items.get(id);
+				if (player === room.sessionId && item && !hand.hasItem(item)) {
+					options.beforeDraw(item);
+					hand.addItem(item);
+				}
+			}
+			options.refreshStrokes();
+		}
 		origins.clear();
 	}
 
@@ -126,10 +137,13 @@ export function connectRoomAnimations(room: PlayRoom, options: Options) {
 		animations.clear();
 	}
 
-	if (room.state.components?.size) update();
-	room.onStateChange(update);
+	if (!projection) {
+		if (room.state.components?.size) update();
+		room.onStateChange(update);
+	}
 	room.onDrop(reset);
 	return {
+		update,
 		remember,
 		// Record already presented changes so their acknowledgement is a no-op.
 		predict(item: BoardGameItemNew) {
@@ -140,7 +154,7 @@ export function connectRoomAnimations(room: PlayRoom, options: Options) {
 			entry.faceUp = item.clientFlippable?.clientFlippableState.isFaceUp ?? entry.faceUp;
 		},
 		destroy() {
-			room.onStateChange.remove(update);
+			if (!projection) room.onStateChange.remove(update);
 			room.onDrop.remove(reset);
 			animations.destroy();
 		}

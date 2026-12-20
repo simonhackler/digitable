@@ -1,7 +1,16 @@
 import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { decodeHeads, type Repo } from '@automerge/automerge-repo';
 import { hasHeads } from '@automerge/automerge';
-import { hashBytes, removeFile, snapshotFile, writeFile, type FileSnapshot } from './filesystem';
+import { generateSetup, generatedHeader } from '@svg-table/table/setup';
+import { svgToTable, TABLE_SVG_PATH } from '../../routes/games/[gameName]/setup/table';
+import {
+	hashBytes,
+	readText,
+	removeFile,
+	snapshotFile,
+	writeFile,
+	type FileSnapshot
+} from './filesystem';
 import { resolveProjectGraph, sameHeads, type ProjectGraph } from './project-graph';
 import {
 	materializedStatesEqual,
@@ -12,6 +21,22 @@ import {
 import { classifyProjectFile, walkKnownFiles } from './project-files';
 import { projectMemberCodec, serializeProjectMember } from './project-member-codec';
 import type { ProjectMemberDocument } from './model';
+
+// Derived locally, never a second editable Automerge document. Read the
+// materialized SVG so undo, branch changes and external edits agree.
+export async function projectSetup(fs: FsDir) {
+	const output = 'setup/setup.generated.ts';
+	const svg = await readText(fs, TABLE_SVG_PATH);
+	const previous = await readText(fs, output);
+	if (svg === undefined) {
+		if (previous?.startsWith(generatedHeader)) await removeFile(fs, output);
+		return;
+	}
+	if (previous !== undefined && !previous.startsWith(generatedHeader))
+		throw new Error(`Cannot generate setup: ${output} contains handwritten code.`);
+	const source = generateSetup(svgToTable(svg));
+	if (previous !== source) await writeFile(fs, output, source);
+}
 
 /** Local recovery copies are outside discovery and network sync. Repeating recovery is idempotent. */
 export async function preserveFile(fs: FsDir, id: string, path: string, snapshot: FileSnapshot) {
@@ -147,6 +172,7 @@ export async function reconcileProjectProjection(
 			await removeFile(fs, path);
 		}
 		if (retry || root.doc() !== document) continue;
+		if (cleanup.has(TABLE_SVG_PATH)) await projectSetup(fs);
 
 		// Remove only empty parents; never recursively delete unmanaged files.
 		const directories = new Set<string>();

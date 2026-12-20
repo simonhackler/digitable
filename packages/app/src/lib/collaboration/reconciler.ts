@@ -2,6 +2,7 @@ import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { hasHeads } from '@automerge/automerge';
 import { decodeHeads, type Repo } from '@automerge/automerge-repo';
 import { Ok, trySync } from 'wellcrafted/result';
+import { TABLE_SVG_PATH } from '../../routes/games/[gameName]/setup/table';
 import { hashBytes, snapshotFile, writeFile } from './filesystem';
 import { verifiedAsset } from './project-assets';
 import {
@@ -15,7 +16,7 @@ import {
 import { projectIndex, sameHeads, type ProjectGraph } from './project-graph';
 import { isRequiredProjectMember } from './project-files';
 import { projectMemberCodec } from './project-member-codec';
-import { preserveFile } from './project-projection';
+import { preserveFile, projectSetup } from './project-projection';
 
 export type ReconciliationStatus =
 	| { state: 'idle' }
@@ -40,6 +41,11 @@ export async function reconcileProjectFiles(
 	config = { ...config, projections: { ...config.projections } };
 
 	async function reconcile(path: string) {
+		await reconcileMember(path);
+		if (path === TABLE_SVG_PATH) await projectSetup(fs);
+	}
+
+	async function reconcileMember(path: string) {
 		const id = index.get(path);
 		const handle = id && graph.memberHandles.get(id);
 		if (!id || !handle) {

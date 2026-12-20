@@ -273,6 +273,45 @@ test('table setup resizes grid slot when accepted deck changes', async ({ page }
 		});
 });
 
+test('named stacks and grids regenerate typed setup from the saved SVG', async ({ page }) => {
+	await seedProjects(page);
+	await page.goto('/app/games/western-cards/setup?e2e');
+	await expect(page.getByRole('status')).toContainText('Loaded');
+	await page.getByRole('button', { name: 'Add component' }).click();
+	await page.getByRole('button', { name: 'Empty stack for western' }).click();
+	const variable = page.getByLabel('Variable name');
+	await variable.fill('drawPile');
+	await expect(page.getByRole('alert')).toContainText('already in use');
+	await variable.fill('sparePile');
+	await variable.blur();
+	const generated = () => readOpfsText(page, '/western-cards/setup/setup.generated.ts');
+	await expect.poll(generated).toContain("sparePile: { kind: 'stack'");
+	await page.reload();
+	await expect(page.getByRole('status')).toContainText('Loaded');
+	await page.waitForFunction(() => Boolean((window as SvgEditorWindow).__svgEditorController));
+	await page.evaluate(() => {
+		(window as SvgEditorWindow).__svgEditorController!.selectTreeElement('svg_22');
+	});
+	await expect(variable).toHaveValue('tableau2');
+	await variable.fill('guestRow');
+	await variable.blur();
+	await expect.poll(generated).toContain("guestRow: { kind: 'grid'");
+	const source = await generated();
+	expect(source).not.toContain('tableau2');
+	expect(source).toContain("sparePile: { kind: 'stack'");
+	const saved = await readOpfsText(page, '/western-cards/setup/table.svg');
+	expect(
+		await page.evaluate(
+			(svg) =>
+				new DOMParser()
+					.parseFromString(svg, 'image/svg+xml')
+					.querySelector('[data-variable="sparePile"]')
+					?.getAttribute('data-empty-stack'),
+			saved
+		)
+	).toBe('true');
+});
+
 test('table setup editor saves semantic svg', async ({ page }) => {
 	test.setTimeout(120_000);
 	const pointerEventSanitizeWarnings: string[] = [];

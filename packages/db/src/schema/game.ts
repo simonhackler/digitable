@@ -1,10 +1,12 @@
-import { index, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import type { RulesSetup } from '@svg-table/table/rules';
+import { index, jsonb, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 export const privateRooms = pgTable('private_room', {
 	id: uuid('id').primaryKey().defaultRandom(),
 	ownerUserId: text('owner_user_id').notNull(),
 	inviteCode: text('invite_code').unique(),
 	passwordHash: text('password_hash'),
+	rules: jsonb('rules').$type<RulesSetup>(),
 	createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 });
 

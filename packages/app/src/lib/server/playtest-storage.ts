@@ -8,6 +8,7 @@ import {
 	S3Client
 } from '@aws-sdk/client-s3';
 import { env } from '$env/dynamic/private';
+import type { RulesLayout } from '@svg-table/table/rules';
 import {
 	createPlaytestProjectCacheLoader,
 	logPlaytestCacheError,
@@ -33,6 +34,7 @@ export type PlaytestMetadata = {
 	createdByUserId: string;
 	createdAt: string;
 	files: StoredPlaytestFile[];
+	rulesLayout?: RulesLayout;
 };
 
 export type IncomingPlaytestFile = StoredPlaytestFile & {

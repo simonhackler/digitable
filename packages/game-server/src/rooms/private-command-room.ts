@@ -1,6 +1,9 @@
 import { type AuthContext, type Client, ServerError } from 'colyseus';
 import { verifyAndConsumeGameTicket } from '@svg-table/db/tickets';
+import { getPlaytestSetup } from '@svg-table/db/private-rooms';
 
+import { games } from '@svg-table/table/games';
+import type { createRules } from '../rules/index.mjs';
 import { CommandRoom } from './command-room';
 import { isFiniteCoordinate } from './layout-state';
 import type { CursorMessage, RoomPhase } from './schema/MyRoomState';
@@ -61,6 +64,9 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 	private privateRoomId = '';
 	private playtestId = '';
 	private password = '';
+	private startRules?: (numPlayers: number) => ReturnType<typeof createRules>;
+	private rules?: ReturnType<typeof createRules>;
+	private seats = new Map<string, string>();
 
 	static async onAuth(
 		token: string,
@@ -97,8 +103,13 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 
 		this.privateRoomId = options.privateRoomId;
 		this.playtestId = options.playtestId;
-		const minPlayers = requirePlayerLimit(options.minPlayers, 'minPlayers');
-		const maxPlayers = requirePlayerLimit(options.maxPlayers, 'maxPlayers');
+		const setup = await getPlaytestSetup(this.playtestId, this.privateRoomId);
+		if (!setup) throw new ServerError(403, 'Invalid playtest room');
+		const { rules } = setup;
+		const game = rules && games[rules.gameId];
+		if (rules && !game) throw new ServerError(400, 'Unknown rules game. Republish this playtest.');
+		const minPlayers = game?.minPlayers ?? requirePlayerLimit(options.minPlayers, 'minPlayers');
+		const maxPlayers = game?.maxPlayers ?? requirePlayerLimit(options.maxPlayers, 'maxPlayers');
 		if (maxPlayers < minPlayers) {
 			throw new ServerError(400, 'maxPlayers must be greater than or equal to minPlayers');
 		}
@@ -111,6 +122,42 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 		this.state.roomName = roomName;
 		this.state.minPlayers = minPlayers;
 		this.state.maxPlayers = maxPlayers;
+		if (rules) {
+			const { createRules } = await import('../rules/index.mjs');
+			this.startRules = (numPlayers) => createRules(rules, numPlayers);
+			// Only the lobby command is shared. In particular, never accept client init.
+			for (const key of this.roomCommands.keys()) {
+				if (key !== 'ready') this.roomCommands.delete(key);
+			}
+			this.onMessage('rules:sync', (client) => this.sendView(client));
+			this.onMessage('rules:move', (client, request: unknown) => {
+				const seat = this.seatFor(client);
+				if (!this.rules || !seat) return;
+				if (!this.rules.submit(seat, request)) {
+					this.sendView(client, true);
+					return;
+				}
+				for (const peer of this.clients) this.sendView(peer);
+			});
+			return this.updateListingMetadata();
+		}
+		this.onMessage('selection', (client, ids: unknown) => {
+			const player = this.state.players.get(client.sessionId);
+			if (!player || this.state.phase !== 'playing' || !Array.isArray(ids)) return;
+			if (ids.length > this.state.components.size) return;
+
+			const next = new Set<string>();
+			for (const id of ids) {
+				if (typeof id !== 'string' || !this.state.components.has(id)) continue;
+				if (this.state.positions.get(id)?.visible) next.add(id);
+			}
+			for (const id of player.selection.keys()) {
+				if (!next.has(id)) player.selection.delete(id);
+			}
+			for (const id of next) {
+				if (!player.selection.has(id)) player.selection.set(id, true);
+			}
+		});
 		this.onMessage('cursor', (client, point: unknown) => {
 			if (this.state.phase !== 'playing' || !this.state.players.has(client.sessionId)) return;
 			if (point === null) {
@@ -131,7 +178,28 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 		await this.updateListingMetadata();
 	}
 
+	private seatFor(client: PrivateCommandRoomClient) {
+		// A replaced connection may still be open but no longer owns a player.
+		const player = this.state.players.get(client.sessionId);
+		if (player && player.userId === client.auth.userId) return this.seats.get(player.userId);
+	}
+
+	private sendView(client: PrivateCommandRoomClient, rejected = false) {
+		const seat = this.seatFor(client);
+		if (this.rules && seat) client.send('rules:view', { ...this.rules.view(seat), rejected });
+	}
+
+	// Draws, stacks and removals must clear everyone's selection in the same patch.
+	onBeforePatch() {
+		for (const player of this.state.players.values()) {
+			for (const id of player.selection.keys()) {
+				if (!this.state.positions.get(id)?.visible) player.selection.delete(id);
+			}
+		}
+	}
+
 	private broadcastCursor(client: PrivateCommandRoomClient, point: CursorMessage['point']) {
+		if (this.rules) return;
 		const message: CursorMessage = { sessionId: client.sessionId, point };
 		this.broadcast('cursor', message, { except: client });
 	}
@@ -161,6 +229,7 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 	}
 
 	onLeave(client: PrivateCommandRoomClient) {
+		this.state.players.get(client.sessionId)?.selection.clear();
 		this.releaseDragLocks(client.sessionId);
 		if (this.state.phase === 'playing') {
 			this.broadcastCursor(client, null);
@@ -172,6 +241,7 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 	}
 
 	async onDrop(client: PrivateCommandRoomClient) {
+		this.state.players.get(client.sessionId)?.selection.clear();
 		this.releaseDragLocks(client.sessionId);
 		if (this.state.phase === 'playing') this.broadcastCursor(client, null);
 		try {
@@ -183,6 +253,11 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 
 	async onLobbyChanged() {
 		if (this.state.phase === 'playing') {
+			if (this.startRules && !this.rules) {
+				const players = Array.from(this.state.players.values());
+				this.seats = new Map(players.map((player, index) => [player.userId, String(index)]));
+				this.rules = this.startRules(players.length);
+			}
 			// Participant access is enforced by userId after start; extra transport seats allow rejoin
 			// to replace stale sessions or reconnection reservations.
 			this.maxClients = MAX_PLAYERS;
@@ -204,14 +279,11 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 		if (!player) return;
 
 		this.state.players.delete(previousSessionId);
+		player.selection.clear();
 		player.id = nextSessionId;
 		this.state.players.set(nextSessionId, player);
 
-		for (const component of this.state.components.values()) {
-			if (component.owner === previousSessionId) {
-				component.owner = nextSessionId;
-			}
-		}
+		this.replaceSession(previousSessionId, nextSessionId);
 	}
 
 	private async updateListingMetadata() {

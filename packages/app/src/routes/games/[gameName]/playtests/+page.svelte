@@ -10,6 +10,7 @@
 		type RemotePlaytestFeedback
 	} from '$lib/playtests/feedback';
 	import { exportProjectSnapshotForPlaytest } from '$lib/playtests/project-transfer';
+	import type { PlayMode } from '$lib/playtests/rules-publication';
 	import { requireParam } from '$lib/utils/assert';
 	import { Clipboard, ExternalLink } from '@lucide/svelte';
 	import { onMount } from 'svelte';
@@ -107,7 +108,12 @@
 	}
 
 	// TODO use forms
-	async function startPlaytest(_name: string, playtestPassword?: string) {
+	async function startPlaytest(
+		_name: string,
+		playtestPassword: string | undefined,
+		mode: PlayMode,
+		gameId: string
+	) {
 		if (isStartingPlaytest) return;
 		const password = playtestPassword?.trim();
 		const name = _name.trim();
@@ -120,7 +126,12 @@
 			try: async () => {
 				const captured = await project.session.snapshot();
 				if (captured.error) throw new Error(captured.error.message);
-				const files = await exportProjectSnapshotForPlaytest(captured.data);
+				const publication =
+					mode === 'rules'
+						? await (
+								await import('$lib/playtests/render-rules')
+							).renderRules(projectName, captured.data, gameId)
+						: { files: await exportProjectSnapshotForPlaytest(captured.data) };
 				// TODO: This shouldn't be an untyped api call.
 				const response = await fetch(resolve('/api/playtests'), {
 					method: 'POST',
@@ -130,13 +141,17 @@
 					body: JSON.stringify({
 						projectName,
 						name,
-						files,
+						mode,
+						...publication,
 						password: password || undefined
 					})
 				});
 
 				if (!response.ok) {
-					throw new Error(await response.text());
+					const failure = response.headers.get('content-type')?.includes('application/json')
+						? await response.json()
+						: null;
+					throw new Error(messageFrom(failure, `Could not publish playtest (${response.status}).`));
 				}
 
 				const result = (await response.json()) as { playtestId: string };
@@ -200,6 +215,7 @@
 		</div>
 		<div class="flex flex-wrap gap-2">
 			<CreateRoomModal
+				publication
 				onSubmit={startPlaytest}
 				title="Create Playtest"
 				actionName="Create Playtest"

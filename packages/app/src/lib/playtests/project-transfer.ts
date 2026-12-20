@@ -44,9 +44,8 @@ function bytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 }
 
 export async function exportProjectSnapshotForPlaytest(
-	snapshot: ProjectSnapshot
-): Promise<PlaytestUploadFile[]> {
-	const kinds: ProjectMemberKind[] = [
+	snapshot: ProjectSnapshot,
+	kinds: ProjectMemberKind[] = [
 		'game-metadata',
 		'rules',
 		'component-svg',
@@ -55,7 +54,8 @@ export async function exportProjectSnapshotForPlaytest(
 		'feedback-registry',
 		'feedback-markdown',
 		'asset'
-	];
+	]
+): Promise<PlaytestUploadFile[]> {
 	const files = kinds.flatMap((kind) => snapshot.members(kind));
 	return Promise.all(
 		files

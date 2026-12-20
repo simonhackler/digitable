@@ -10,11 +10,16 @@ export type VisualPose = {
 
 // Keep the oriented dimensions: an axis-aligned bounding box swaps them
 // when the table camera rotates by a quarter turn.
-export function screenPose(node: Container, size: { width: number; height: number }): VisualPose {
+export function screenPose(
+	node: Container,
+	size: { x?: number; y?: number; width: number; height: number }
+): VisualPose {
 	const matrix = node.getGlobalTransform();
+	const centerX = (size.x ?? 0) + size.width / 2;
+	const centerY = (size.y ?? 0) + size.height / 2;
 	return {
-		x: matrix.tx + (matrix.a * size.width + matrix.c * size.height) / 2,
-		y: matrix.ty + (matrix.b * size.width + matrix.d * size.height) / 2,
+		x: matrix.tx + matrix.a * centerX + matrix.c * centerY,
+		y: matrix.ty + matrix.b * centerX + matrix.d * centerY,
 		width: Math.hypot(matrix.a, matrix.b) * size.width,
 		height: Math.hypot(matrix.c, matrix.d) * size.height,
 		rotation: Math.atan2(matrix.b, matrix.a)

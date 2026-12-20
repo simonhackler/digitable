@@ -264,49 +264,20 @@ function tableFitScale(app: Application<Renderer>, table: Table, cameraRotation:
 	return Math.max(0.2, Math.min(1, usableWidth / tableSize.width, usableHeight / tableSize.height));
 }
 
-export function applyTableCameraTransform({
-	table,
-	cameraRotation,
-	tableWorldOffset,
-	containers
-}: {
-	table: Table;
-	cameraRotation: number;
-	tableWorldOffset: { x: number; y: number };
-	containers: Array<Container | Graphics | null | undefined>;
-}) {
-	const centerX = table.table.width / 2;
-	const centerY = table.table.height / 2;
-	const rotation = (cameraRotation * Math.PI) / 180;
-
-	for (const container of containers) {
-		if (!container) continue;
-		container.pivot.set(centerX, centerY);
-		container.position.set(tableWorldOffset.x + centerX, tableWorldOffset.y + centerY);
-		container.rotation = rotation;
-	}
-}
-
 export function configureTableViewport({
 	app,
 	viewport,
 	table,
-	cameraRotation,
-	containers
+	cameraRotation
 }: {
 	app: Application<Renderer>;
 	viewport: Viewport;
 	table: Table;
 	cameraRotation: number;
-	containers: Array<Container | Graphics | null | undefined>;
 }) {
 	const scale = tableFitScale(app, table, cameraRotation);
 	const cameraPadding = TABLE_VIEWPORT_PADDING / scale;
 	const tableSize = rotatedTableSize(table, cameraRotation);
-	const tableWorldOffset = {
-		x: cameraPadding + tableSize.width / 2 - table.table.width / 2,
-		y: cameraPadding + tableSize.height / 2 - table.table.height / 2
-	};
 	const worldWidth = tableSize.width + cameraPadding * 2;
 	const worldHeight = tableSize.height + cameraPadding * 2;
 	viewport.resize(app.screen.width, app.screen.height, worldWidth, worldHeight);
@@ -318,12 +289,9 @@ export function configureTableViewport({
 		bottom: worldHeight,
 		underflow: 'center'
 	});
-	applyTableCameraTransform({ table, cameraRotation, tableWorldOffset, containers });
-	viewport.moveCenter(
-		tableWorldOffset.x + table.table.width / 2,
-		tableWorldOffset.y + table.table.height / 2
-	);
-	return tableWorldOffset;
+	const center = { x: worldWidth / 2, y: worldHeight / 2 };
+	viewport.moveCenter(center);
+	return center;
 }
 
 export function tableDropPreviewRect(

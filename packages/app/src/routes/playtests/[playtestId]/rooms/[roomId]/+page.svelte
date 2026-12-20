@@ -36,8 +36,6 @@
 	let players = $state<LobbyPlayer[]>([]);
 	let importedPlaytest = $state<{
 		projectName: string;
-		privateRoomId: string;
-		roomId: string;
 		fileSystem: FsDir;
 	} | null>(null);
 	let playReady = $state(false);
@@ -130,15 +128,14 @@
 
 		importedPlaytest = {
 			projectName: folderName,
-			privateRoomId: data.privateRoomId,
-			roomId: data.roomId,
 			fileSystem: fsDir
 		};
 		await enterPlayIfReady();
 	}
 
 	async function enterPlayIfReady() {
-		if (playReady || !room || !importedPlaytest || phase !== 'playing') return;
+		if (playReady || !room || (!data.rulesLayout && !importedPlaytest) || phase !== 'playing')
+			return;
 
 		setPlaytestReconnectToken(data.privateRoomId, data.roomId, room.reconnectionToken);
 		playReady = true;
@@ -160,7 +157,7 @@
 
 	onMount(async () => {
 		try {
-			await Promise.all([connectRoom(), importProject()]);
+			await Promise.all([connectRoom(), data.rulesLayout ? undefined : importProject()]);
 		} catch (error) {
 			clearPlaytestRoomPassword(data.privateRoomId, data.roomId);
 			failure = error instanceof Error ? error.message : 'Could not join room';
@@ -175,15 +172,12 @@
 	});
 </script>
 
-{#if playReady && importedPlaytest && room}
+{#if playReady && room}
 	<PlaySurface
-		projectName={importedPlaytest.projectName}
-		fileSystem={importedPlaytest.fileSystem}
-		roomConnection={privatePlaytestConnection(
-			importedPlaytest.privateRoomId,
-			importedPlaytest.roomId,
-			room
-		)}
+		projectName={importedPlaytest?.projectName ?? data.projectName}
+		fileSystem={importedPlaytest?.fileSystem}
+		rulesLayout={data.rulesLayout}
+		roomConnection={privatePlaytestConnection(data.privateRoomId, data.roomId, room)}
 		playtestFeedback={{ playtestId: data.playtestId }}
 		{e2e}
 	/>
