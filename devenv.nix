@@ -319,7 +319,7 @@ in {
         . "${config.env.DEVENV_STATE}/garage/playtests.env"
         exec bun run --filter=@svg-table/app dev -- --host 127.0.0.1 --port ${toString appPort} --strictPort
       '';
-      after = ["devenv:garage:configure"];
+      after = ["devenv:garage:configure" "devenv:processes:sync-server@started"];
       env.PORT = toString appPort;
       env.DEV_PROJECTS_ROOT = "${worktreePath}/projects";
       env.PUBLIC_DEV_PROJECTS = "true";
@@ -330,6 +330,8 @@ in {
     docs = {
       ports.http.allocate = 4321;
       proxy.hostname = docsHost;
+      # Already supervised by devenv; prevent Astro from detaching in agent sessions.
+      env.ASTRO_DEV_BACKGROUND = "1";
       exec = "bun run --filter=@digitable/docs dev -- --host 127.0.0.1 --port ${toString docsPort} --strictPort";
     };
 
@@ -354,11 +356,8 @@ in {
       ports.http.allocate = 5180;
       proxy.hostname = siteHost;
       exec = "exec ${pkgs.caddy}/bin/caddy run --config ${caddyfile} --adapter caddyfile";
-      after = [
-        "devenv:processes:studio@started"
-        "devenv:processes:app@started"
-        "devenv:processes:sync-server@started"
-      ];
+      # Either frontend needs the branch URL, without pulling in the other frontend.
+      before = ["devenv:processes:studio" "devenv:processes:app"];
     };
   };
 }

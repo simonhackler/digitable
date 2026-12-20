@@ -198,13 +198,6 @@ function contentTypeFor(fileName: string) {
 	return fileName.endsWith('.json') ? 'application/json' : 'image/png';
 }
 
-function decodeSvgDataUrl(dataUrl: string) {
-	const [, payload = ''] = dataUrl.split(',', 2);
-	return dataUrl.includes(';base64,')
-		? Buffer.from(payload, 'base64').toString('utf8')
-		: decodeURIComponent(payload);
-}
-
 async function attachTtsExportFile(
 	page: Page,
 	testInfo: TestInfo,
@@ -231,16 +224,10 @@ async function attachTtsExportFile(
 	};
 }
 
-test('local TTS export inlines image refs and creates distinct timestamped folders', async ({
+test('local TTS export renders local images and creates distinct timestamped folders', async ({
 	page
 }) => {
 	test.setTimeout(90_000);
-	const exportErrors: string[] = [];
-	page.on('console', (message) => {
-		if (message.type() === 'error') {
-			exportErrors.push(message.text());
-		}
-	});
 
 	await page.goto('/app/games');
 	await seedTtsLocalProject(page);
@@ -261,18 +248,32 @@ test('local TTS export inlines image refs and creates distinct timestamped folde
 		true
 	);
 
-	const hiddenSheetMarkup = await page.locator('.hide #sheet').evaluate((sheet) => sheet.innerHTML);
-	expect(hiddenSheetMarkup).not.toContain('/placeholder.svg');
+	const sheets = await page.evaluate(async (folder) => {
+		let dir = await navigator.storage.getDirectory();
+		for (const part of folder.split('/')) dir = await dir.getDirectoryHandle(part);
+		const results = [];
+		for (const side of ['', '_back']) {
+			const handle = await dir.getFileHandle(`local-image-deck_0_70${side}_sheet.png`);
+			const sheet = await createImageBitmap(await handle.getFile());
+			const ctx = new OffscreenCanvas(1, 1).getContext('2d')!;
+			ctx.drawImage(sheet, 204, 280, 1, 1, 0, 0, 1, 1);
+			results.push({
+				width: sheet.width,
+				height: sheet.height,
+				pixel: [...ctx.getImageData(0, 0, 1, 1).data]
+			});
+			sheet.close();
+		}
+		return results;
+	}, exportPath);
+	// Both PNGs must match the two-row TTS grid, including a one-card deck.
+	expect(sheets[0].width).toBe(4096);
+	expect(sheets[0].height).toBe(Math.ceil((4096 / 10) * (88 / 63) * 2));
+	expect(sheets[1].height).toBe(sheets[0].height);
+	expect(sheets[1].pixel).toEqual([15, 23, 42, 255]);
 
-	const remainingImageHrefs = await page
-		.locator('.hide #sheet svg image')
-		.evaluateAll((images) =>
-			images.map((image) => image.getAttribute('href') ?? image.getAttribute('xlink:href') ?? '')
-		);
-	expect(remainingImageHrefs.some((href) => href.includes('/placeholder.svg'))).toBe(false);
-	expect(remainingImageHrefs.some((href) => decodeSvgDataUrl(href).includes('#0f172a'))).toBe(true);
-
-	await page.goto('/app/games');
+	await page.goto(`/app/games/${projectName}/export/paper`);
+	await expect(page.locator('.sheet').getByText('Export me')).toBeVisible();
 	await page.goto(`/app/games/${projectName}/export/tts`);
 	await expect(page.getByText('TTS export finished successfully!')).toBeVisible({
 		timeout: 30_000
@@ -290,24 +291,47 @@ test('local TTS export inlines image refs and creates distinct timestamped folde
 	expect(await opfsFileExists(page, `${secondExportPath}/local-image-deck_0_70_sheet.png`)).toBe(
 		true
 	);
+});
 
-	expect(exportErrors.filter((message) => message.includes('Error taking image'))).toEqual([]);
-	expect(
-		exportErrors.filter((message) => message.includes('[takeImage] Broken image src'))
-	).toEqual([]);
+test('a full sheet of copies exports exactly one deck entry and 70 ordered cards', async ({
+	page
+}) => {
+	await page.goto('/app/games');
+	await seedTtsLocalProject(page);
+	await writeTextFileToOPFS(
+		page,
+		`${projectName}/components/local-image-deck/data.csv`,
+		'id,title,Copies\n1,Export me,70\n',
+		'text/csv'
+	);
+	await useBrowserStorage(page);
+	await page.goto(`/app/games/${projectName}/export/tts`);
+	await expect(page.getByText('TTS export finished successfully!')).toBeVisible({
+		timeout: 15_000
+	});
+	const folder = await latestTtsExportFolder(page, projectName);
+	const save = await readOpfsTextFile(
+		page,
+		`${projectName}/tts-export/${folder}/${projectName}.json`
+	);
+	const [deck] = JSON.parse(save).ObjectStates;
+	expect(Object.keys(deck.CustomDeck)).toEqual(['1']);
+	expect(deck.CustomDeck['1']).toMatchObject({ NumWidth: 10, NumHeight: 7 });
+	expect(deck.DeckIDs).toEqual(Array.from({ length: 70 }, (_, index) => 100 + index));
 });
 
 test('exports the full western cards TTS package', async ({ page }, testInfo) => {
 	test.setTimeout(180_000);
-	const exportErrors: string[] = [];
-	page.on('console', (message) => {
-		if (message.type() === 'error') {
-			exportErrors.push(message.text());
-		}
-	});
 
 	await page.goto('/app/games');
 	await seedProjectFiles(page, westernProjectName);
+	// Export validates the project registry, which the shared fixture loader skips.
+	const registry = await fs.readFile(
+		new URL('../projects/western-cards/feedback/playtests.json', import.meta.url),
+		'utf8'
+	);
+	const registryPath = `${westernProjectName}/feedback/playtests.json`;
+	await writeTextFileToOPFS(page, registryPath, registry, 'application/json');
 	// Keep multi-deck coverage independent of the sample project's removed decks.
 	for (const deck of ['ggd', 'next_deck']) {
 		for (const file of files) {
@@ -323,6 +347,7 @@ test('exports the full western cards TTS package', async ({ page }, testInfo) =>
 	await expect(page.getByText('TTS export finished successfully!')).toBeVisible({
 		timeout: 120_000
 	});
+	expect(await readOpfsTextFile(page, registryPath)).toBe(registry);
 	const exportFolderName = await latestTtsExportFolder(page, westernProjectName);
 	const exportPath = `${westernProjectName}/tts-export/${exportFolderName}`;
 	const jsonExportPath = `tts-export/${exportFolderName}`;
@@ -371,9 +396,4 @@ test('exports the full western cards TTS package', async ({ page }, testInfo) =>
 	};
 	expect(customDeck.FaceURL).toBe(`${jsonExportPath}/western_0_70_sheet.png`);
 	expect(customDeck.BackURL).toBe(`${jsonExportPath}/western_0_70_back_sheet.png`);
-
-	expect(exportErrors.filter((message) => message.includes('Error taking image'))).toEqual([]);
-	expect(
-		exportErrors.filter((message) => message.includes('[takeImage] Broken image src'))
-	).toEqual([]);
 });

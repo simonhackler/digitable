@@ -26,8 +26,20 @@ a new deck's folder. Interrupted deletion or rename cleanup resumes when the pro
 
 ## Developing
 
-use devenv
-`devenv up`
+Choose a stack with `devenv up`:
+
+| Command                     | Starts                                                     |
+| --------------------------- | ---------------------------------------------------------- |
+| `devenv up`                 | Full stack: Studio, app, sync server, game server and docs |
+| `devenv up studio`          | Studio only                                                |
+| `devenv up app`             | App and sync server                                        |
+| `devenv up app game-server` | App, sync server and game server                           |
+
+All four start PostgreSQL and the branch proxy. App modes also start Garage and build
+svgcanvas. Use the printed Studio URL for `/` or the Frontend URL for `/app`. Sign-in and
+sign-up pages are served by Studio, so use the full stack for login flows that enter the app.
+
+Add `-d` to run in the background. Run `devenv down` before switching stacks.
 
 ## Code quality
 
