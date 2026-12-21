@@ -4,6 +4,14 @@
 	"version": "0.0.1",
 	"type": "module",
 	"exports": {
+		"./game": "./game.ts",
 		"./setup": "./setup/setup.generated.ts"
+	},
+	"dependencies": {
+		"@svg-table/table": "workspace:*",
+		"boardgame.io": "file:../../../../../boardgamesio-private"
+	},
+	"devDependencies": {
+		"boardgame-server": "workspace:*"
 	}
 }

@@ -96,7 +96,16 @@ export const rulesPublication = z.object({
 	decks: z.array(
 		z.object({
 			deckName: id,
-			cards: z.array(z.object({ id, width: dimension, height: dimension, front: face, back: face }))
+			cards: z.array(
+				z.object({
+					id,
+					width: dimension,
+					height: dimension,
+					front: face,
+					back: face,
+					fields: z.record(id, z.string().max(4096)).optional()
+				})
+			)
 		})
 	)
 });
@@ -112,9 +121,9 @@ export function publishRules({
 } {
 	const art: RulesSetup['art'] = {};
 	for (const { cards } of decks) {
-		for (const { id, ...images } of cards) {
+		for (const { id, width, height, front, back } of cards) {
 			if (Object.hasOwn(art, id)) throw new Error('Card IDs must be unique across decks.');
-			art[id] = images;
+			art[id] = { width, height, front, back };
 		}
 	}
 	const state = compileTable(table, decks);

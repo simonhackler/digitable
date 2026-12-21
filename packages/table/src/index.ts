@@ -19,7 +19,7 @@ export type TableNode = {
 	faceUp?: boolean;
 	owner?: string;
 	deckName?: string;
-	card?: { definitionId?: string };
+	card?: { definitionId?: string; fields?: Record<string, string> };
 	container?: { children: string[]; capacity?: number };
 	stack?: { persistent: boolean };
 	hand?: { owner: string };
@@ -27,6 +27,9 @@ export type TableNode = {
 };
 
 export type PlayAction = { type: 'play'; cardId: string; targetNodeId: string };
+// The server offers complete selections. Only the label and seat-local aliases
+// reach the player, who submits the opaque offer rather than supplying card IDs.
+export type SelectAction = { type: 'select'; label: string; cardIds: string[] };
 
 export function slotAccepts(slot: SlotFilter, deckName: string | undefined, cardId?: string) {
 	const { acceptedDeckNames: decks = [], acceptedCardIds: cards = [] } = slot;

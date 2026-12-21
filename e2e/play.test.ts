@@ -991,7 +991,7 @@ async function startPlaytestAndGetInvite(
 	page: Page,
 	projectSlug: string,
 	password = '',
-	rules = false
+	rules: boolean | string = false
 ) {
 	await page.goto(appPath(`/games/${projectSlug}/playtests`));
 	await expect(page).toHaveURL(new RegExp(`/app/games/${projectSlug}/playtests`));
@@ -1000,6 +1000,7 @@ async function startPlaytestAndGetInvite(
 	const dialog = page.getByRole('dialog');
 	await dialog.getByLabel('Name').fill('E2E playtest');
 	if (rules) await dialog.getByLabel('Play mode').selectOption('rules');
+	if (typeof rules === 'string') await dialog.getByLabel('Rules game').selectOption(rules);
 	if (password) {
 		await dialog.getByLabel('Password').fill(password);
 	}
@@ -1716,6 +1717,248 @@ test('playtest room lets known players rejoin after start but rejects new player
 		await unknownContext.close();
 	}
 });
+
+test('Code Flow preserves handwritten rules when editing and reopening game.ts', async ({
+	page
+}) => {
+	test.setTimeout(90_000);
+	await seedPixiProject(page, 'pixi-play-smoke');
+	const path = '/pixi-play-smoke/game.ts';
+	const implementation = `function initialState() { return { score: 17 }; }`;
+	await writeOpfsText(
+		page,
+		path,
+		`${implementation}
+export const game = {
+  setup: initialState,
+  phases: { round: { start: true, turn: {}, moves: {} } }
+};`
+	);
+	await page.goto('/app/games/pixi-play-smoke/code-flow');
+	const setup = page.getByRole('button', { name: /Game setup/ });
+	await setup.click({ timeout: 25_000 });
+	await page.getByRole('textbox', { name: 'Game setup' }).fill('Give each player a head start.');
+	await page.getByRole('button', { name: 'Save rule' }).click();
+	await expect(setup).toContainText('Needs review');
+	await page.getByRole('button', { name: /Open round/i }).click();
+	await page.getByRole('button', { name: 'New move' }).click();
+	await page.getByRole('textbox', { name: 'Name' }).fill('collect');
+	await page.getByRole('dialog').getByRole('button', { name: 'Add move' }).click();
+	await expect(page.getByRole('textbox', { name: 'Label', exact: true })).toHaveValue('collect');
+	await page.getByRole('button', { name: 'Undo', exact: true }).click();
+	await page.getByRole('button', { name: 'Redo', exact: true }).click();
+	await expect.poll(() => readOpfsText(page, path)).toContain('collect');
+	const saved = await readOpfsText(page, path);
+	expect(saved).toContain(implementation);
+	expect(saved).toContain('setup: initialState');
+	expect(saved).toContain('Unimplemented move');
+	await page.reload();
+	await expect(setup).toContainText('Give each player a head start.', { timeout: 20_000 });
+	await page.getByRole('button', { name: 'Check game' }).click();
+	await expect(page.getByRole('button', { name: /collect.*Needs implementation/i })).toBeVisible();
+	await page.getByRole('button', { name: 'Game source' }).click();
+	await page
+		.getByRole('textbox', { name: 'game.ts' })
+		.fill(
+			saved.replace(
+				"() => { throw new Error('Unimplemented move'); }",
+				'({ G }: { G: ReturnType<typeof initialState> }) => { G.score += 2; }'
+			)
+		);
+	await page.getByRole('button', { name: 'Apply source' }).click();
+	await page.getByRole('button', { name: 'Preview', exact: true }).click();
+	const preview = page.getByRole('dialog');
+	await expect(preview).toContainText('"score": 17', { timeout: 15_000 });
+	await preview.getByRole('button', { name: 'collect' }).click();
+	await expect(preview).toContainText('"score": 19');
+});
+
+test('Code Flow checks and previews Western Cards through a shootout', async ({ page }) => {
+	test.setTimeout(120_000);
+	await seedPixiProject(page, 'western-cards');
+	await page.goto('/app/games/western-cards');
+	await page.getByRole('link', { name: 'Code Flow' }).click({ timeout: 25_000 });
+	await expect(page.getByRole('button', { name: 'Open Draft cards' })).toBeVisible({
+		timeout: 25_000
+	});
+	await page.getByRole('button', { name: 'Setup references' }).click();
+	await expect(page.getByText('setup.drawPile')).toBeVisible();
+	await page.getByRole('button', { name: 'Check game' }).click();
+	await expect(page.getByText('Game file checks passed.')).toBeVisible({ timeout: 15_000 });
+	await page.getByRole('button', { name: 'Preview', exact: true }).click();
+	await page.getByRole('button', { name: /Show seat/ }).click({ timeout: 20_000 });
+	const picks = page.getByRole('button', { name: /Take a card/ });
+	await expect(picks).toHaveCount(3);
+	await picks.first().click();
+	await page.getByRole('button', { name: /Show seat/ }).click();
+	await expect(picks).toHaveCount(2);
+	const handoff = page.getByRole('button', { name: /Show seat/ });
+	for (let i = 1; i < 6; i++) {
+		await picks.first().click();
+		if (i < 5) await handoff.click();
+	}
+	const bomb = page.getByRole('button', { name: /Place bomb.*Position 1/ });
+	await expect(bomb.or(handoff)).toBeVisible();
+	if (await handoff.isVisible()) await handoff.click();
+	await bomb.click();
+	await handoff.click();
+	await bomb.click();
+	const look = page.getByRole('button', { name: 'Look at my cards' });
+	for (let i = 0; i < 2; i++) {
+		await expect(look.or(handoff)).toBeVisible();
+		if (await handoff.isVisible()) await handoff.click();
+		await look.click();
+		await expect(page.getByRole('dialog')).toContainText('BOMB');
+		await page.getByRole('button', { name: 'Hide my cards' }).click();
+	}
+	const shot = page.getByRole('button', { name: /Shoot.*Position 1/ });
+	await expect(shot.or(handoff)).toBeVisible();
+	if (await handoff.isVisible()) await handoff.click();
+	await shot.click();
+	await expect(page.getByRole('heading', { name: 'Game over' })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await page.getByRole('button', { name: 'Game source' }).click();
+	const editor = page.getByRole('textbox', { name: 'game.ts' });
+	await editor.fill((await editor.inputValue()).replace('setup.drawPile', 'setup.unknownPile'));
+	await page.getByRole('button', { name: 'Apply source' }).click();
+	await page.getByRole('button', { name: 'Check game' }).click();
+	await expect(page.getByText(/TS2339.*unknownPile/)).toBeVisible();
+});
+
+test('Western retaliations pass control back and forth without spending a normal shot', async ({
+	page
+}) => {
+	test.setTimeout(90_000);
+	await seedPixiProject(page, 'western-cards');
+	const path = '/western-cards/components/western/data.csv';
+	const csv = await readOpfsText(page, path);
+	// All targets fire back. A single die definition forces a reshuffle mid-chain.
+	await writeOpfsText(
+		page,
+		path,
+		csv.replace(
+			/dice_(\d)\.png,,(Peek|Switch|Shoot|DIE),/g,
+			(_, value, effect) => `dice_1.png,,${effect === 'DIE' && value === '1' ? 'DIE' : 'Shoot'},`
+		)
+	);
+	await page.goto('/app/games/western-cards/code-flow');
+	await page.getByRole('button', { name: 'Preview', exact: true }).click({ timeout: 25_000 });
+	const dialog = page.getByRole('dialog');
+	const button = (name: string | RegExp) => dialog.getByRole('button', { name });
+	await button(/Show seat/).click({ timeout: 20_000 });
+	await dialog.getByLabel('Hide between seats').click();
+	for (let i = 0; i < 6; i++)
+		await button(/Take a card/)
+			.first()
+			.click();
+	for (let i = 0; i < 2; i++) await button(/Place bomb.*Position 4/).click();
+	for (let i = 0; i < 2; i++) {
+		await button('Look at my cards').click();
+		await button('Hide my cards').click();
+	}
+	await button(/Shoot.*Position 1/).click();
+	await expect(dialog).toContainText('Shots: 0/3');
+	await button(/Fire back.*Position 1/).click();
+	await expect(dialog).toContainText('Shots: 1/3');
+	await button(/Fire back.*Position 2/).click();
+	await expect(dialog).toContainText('Shots: 0/3');
+	await expect(dialog).toContainText('Trophies: 1');
+	await button(/Fire back.*Position 4/).click();
+	await expect(dialog).toContainText('Game over');
+});
+
+for (const effect of ['Peek', 'Switch']) {
+	test(`Western shootout resolves ${effect} on the table and awards the shooter a trophy`, async ({
+		page,
+		browser
+	}) => {
+		test.setTimeout(120_000);
+		const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
+		try {
+			await signUp(page);
+			await seedPixiProject(page, 'western-cards');
+			// Control the deck, not the shuffle, so every shot at a normal card hits.
+			const path = '/western-cards/components/western/data.csv';
+			const csv = await readOpfsText(page, path);
+			await writeOpfsText(
+				page,
+				path,
+				csv.replace(
+					/dice_\d\.png,,(Peek|Switch|Shoot|DIE),/g,
+					(_, kind) => `dice_1.png,,${kind === 'DIE' ? 'DIE' : effect},`
+				)
+			);
+			const invite = await startPlaytestAndGetInvite(page, 'western-cards', '', 'western-cards');
+			await createPlaytestRoom(page, invite, 'Shootout');
+			await openAnonymousPlaytestInvite(guest, invite);
+			await joinPlaytestRoom(guest, invite, 'Shootout');
+			for (const seat of [page, guest]) await seat.getByRole('button', { name: 'Ready' }).click();
+			for (const seat of [page, guest]) await expect(seat.getByLabel('Game status')).toBeVisible();
+			const first = (await pixiState(page)).handCardIds.length ? page : guest;
+			const second = first === page ? guest : page;
+			const row = (seat: Page) =>
+				seat === page ? '6e3c4115-3758-4a4b-a775-4a90e68172bb' : 'svg_22';
+			const select = async (viewer: Page, owner: Page, position: number) => {
+				const state = await pixiState(viewer);
+				const card = state.visibleBoardCardIds.find(
+					(id) => state.parentIds[id] === `${row(owner)}:cell:${position - 1}`
+				);
+				await pixiClick(viewer, card!);
+			};
+			for (let i = 0; i < 6; i++) {
+				const actor = i % 2 ? second : first;
+				await expect
+					.poll(async () => (await pixiState(actor)).handCardIds.length)
+					.toBe(3 - (i % 2));
+				await pixiDragTo(
+					actor,
+					(await pixiState(actor)).handCardIds[0],
+					await pixiSlotPoint(actor, row(actor), 1)
+				);
+			}
+			const place = (seat: Page) => seat.getByRole('button', { name: 'Place bomb · Position 4' });
+			for (const actor of [first, second]) await place(actor).click();
+			for (const actor of [first, second]) {
+				await actor.getByRole('button', { name: 'Look at my cards' }).click();
+				await actor.getByRole('button', { name: 'Hide my cards' }).click();
+			}
+			await expect(second.getByRole('button', { name: 'Shoot · Position 1' })).toBeVisible();
+			await select(second, first, 1);
+			if (effect === 'Switch') {
+				await expect(first.getByLabel('Game status')).toContainText('Choose your card');
+				await select(first, first, 4);
+				await expect(first.getByRole('button', { name: 'Cancel selection' })).toBeVisible();
+				await select(first, second, 2);
+				await expect(second.getByLabel('Game status')).toContainText('Trophies: 1');
+				await first.getByRole('button', { name: 'Shoot · Position 2' }).click();
+				await expect(second.getByLabel('Game status')).toContainText('You win');
+				await expect(first.getByLabel('Game status')).toContainText('You lose');
+				return;
+			}
+			const faces = async (seat: Page) => {
+				const state = await pixiState(seat);
+				return state.visibleBoardCardIds.filter((id) => state.cardFaces[id].frontRenderable).length;
+			};
+			await first.getByRole('button', { name: 'Peek · Position 4' }).click();
+			await expect.poll(() => faces(first)).toBe(2);
+			await expect.poll(() => faces(second)).toBe(1);
+			await first.getByRole('button', { name: 'Hide peek' }).click();
+			await expect(second.getByLabel('Game status')).toContainText('Trophies: 1');
+			for (const [i, position] of [1, 2, 2, 3, 3].entries()) {
+				const [shooter, target] = i % 2 ? [second, first] : [first, second];
+				await shooter.getByRole('button', { name: `Shoot · Position ${position}` }).click();
+				await target.getByRole('button', { name: 'Peek · Position 4' }).click();
+				await target.getByRole('button', { name: 'Hide peek' }).click();
+			}
+			await expect(second.getByLabel('Game status')).toContainText('Round 2');
+			await second.getByRole('button', { name: 'Explode' }).click();
+			await expect(second.getByLabel('Game status')).toContainText('You win');
+			await expect(first.getByLabel('Game status')).toContainText('You lose');
+		} finally {
+			await guest.close();
+		}
+	});
+}
 
 test('Western Cards rules draft passes the packet and permits one private inspection', async ({
 	page,

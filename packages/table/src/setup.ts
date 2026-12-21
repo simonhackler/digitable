@@ -25,7 +25,7 @@ import {
 
 export const TABLE_NODE_ID = 'table';
 
-type CardDefinition = TableItemSize & { id: string };
+type CardDefinition = TableItemSize & { id: string; fields?: Record<string, string> };
 export type LoadedDeck<Card extends CardDefinition = CardDefinition> = {
 	deckName: string;
 	cards: Card[];
@@ -312,6 +312,12 @@ export function compileTable(table: Table, decks: LoadedDeck[]): TableState {
 		for (const id of item.componentIds) reserve(id);
 	}
 	const state = initializeTable(buildTableInitPayload(plan), 'authored');
+	for (const { cards } of decks) {
+		for (const { id, fields } of cards) {
+			const card = state.nodes[id]?.card;
+			if (card && fields) card.fields = fields;
+		}
+	}
 	return { ...state, bindings: bindSetup(table, plan.items) };
 }
 

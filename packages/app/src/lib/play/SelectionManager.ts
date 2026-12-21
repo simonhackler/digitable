@@ -35,6 +35,17 @@ export class SelectionManager {
 	private hoveredItem: BoardGameItemNew | null = null;
 	private hoverBorder: Graphics | null = null;
 
+	highlightTargets(items: BoardGameItemNew[]) {
+		const borders = Array.from(new Set(items), (item) =>
+			this.createBorder(item, { alpha: 0.9, color: 0x14b8a6, width: 3, zIndex: 9997 })
+		);
+		return () => {
+			for (const border of borders) {
+				if (!border.destroyed) this.destroyBorder(border);
+			}
+		};
+	}
+
 	select(item: BoardGameItemNew) {
 		if (this.selectedItems.has(item)) return;
 		this.selectedItems.add(item);

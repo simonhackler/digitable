@@ -1,6 +1,30 @@
-# Western Cards draft MVP
+# Western Cards rules playtests
 
-## Try it
+## Full game (two players)
+
+Open Western Cards → Playtests → Create Playtest → **Rules-based** →
+**Western Cards — Shootout**. Start a new room and ready both seats. The
+four-card draft is still available separately for existing invitations.
+
+Draft three ordinary cards, pick a private insertion position for your bomb,
+then inspect your row once. The last player to place a bomb shoots first in
+the opening tie. Click a highlighted card or use a position button. For Switch,
+choose your own card first and then an opponent's; for Peek, hide the card
+when finished. Shoot effects pass control back to the target without consuming
+a normal shot. Each round lasts three normal shots per player, including the
+resolution of the last effect. Shoot a bomb and you lose; use **Explode** on
+an opponent's lone bomb and you win.
+
+The registered game is the repository's `@digitable/western-cards/game`
+(`projects/western-cards/game.ts`). Browser publications send the setup, card
+art and spreadsheet fields, never executable code. Project-local rule edits
+run in Code Flow Preview. Republish to update the table or deck for a new room.
+The game expands `Copies`, separates `BOMB` and `DIE` from the ordinary
+`effect_zone` values (Peek, Switch, Shoot), and reads `dice_value` or the
+number in `dice_image` when the value is blank. The supplied deck produces
+36 ordinary cards, two bombs and twelve die cards.
+
+## Try the original draft
 
 Use the Digitable `feature/western-draft` worktree under `digitable/.worktrees/`.
 It starts from `game-qol` (`a87ddae`) including its in-progress play changes.
@@ -58,6 +82,36 @@ the registered game. A missing or incompatible object fails publication.
 Only the packet is created during the draft; the discard stack starts hidden
 and appears on the table when it receives its first card.
 
+## Code Flow in Digitable
+
+Open **Play → Code Flow**. On first open, `western-cards` starts with the
+registered draft from `packages/game-server/src/rules/draft.mts` and imports
+the project's own `./setup/setup.generated`. Other projects can create a game,
+start from the Western draft, or import a single TypeScript game. An existing
+`game.ts` always takes precedence.
+
+- Open a phase to edit turns, stages and moves. Select nodes and transitions to
+  edit them in the inspector. Use **Source** to implement a move or review the
+  underlying TypeScript. **Undo** and **Redo** cover local edits until the
+  document changes elsewhere. Checkpoints are read-only.
+- The project owns `game.ts` as an Automerge text document. The diagram is a
+  static projection of that file. Edits patch the relevant TypeScript ranges.
+  A new move gets a throwing placeholder. Changing a rule's text preserves the
+  implementation and marks it `needsReview`. Review the code, then clear that
+  flag in Source once it matches the rule.
+- **Setup references** lists the names and kinds available from the table.
+  **Check** reports pending rules separately from TypeScript diagnostics. It
+  uses the bundled engine declarations, table types and a freshly generated
+  setup from this project's SVG, without executing the game.
+- **Preview** exercises the project's code and legal moves in a disposable
+  worker inside an opaque, network-restricted frame. Western uses the project's
+  compiled table, card labels and private seat handoffs. This is a local logic
+  check; everyone using the editor has access to the project.
+- **Playtests** runs registered code on the game server with published setup
+  data. Project TypeScript is excluded from publication. To promote an edited
+  draft, review the edits in `game.ts`, integrate them into `draft.mts` with its
+  workspace setup and contract imports, then rerun the multiplayer tests.
+
 ## Decisions
 
 - One publication, one mode. `private_room.rules` holds immutable setup or is
@@ -66,7 +120,7 @@ and appears on the table when it receives its first card.
 - The SVG editor uses `@svg-table/table/setup` for the authored document and
   geometry. Both modes use the same play-plan compiler. Loose cards and slot
   contents are reserved first; placed decks use the remaining distinct card IDs.
-  CSV Copies are not expanded. Legacy deck selections of `[]` still mean all
+  The original draft does not expand Copies. Legacy deck selections of `[]` still mean all
   remaining cards; only `data-empty-stack="true"` creates an empty stack.
 - The runtime model is `TableState`: ordered children define membership, and
   capabilities describe cards, hands, stacks and slots. Freeform commands modify
@@ -85,13 +139,13 @@ and appears on the table when it receives its first card.
 - Both modes use PlaySurface's Pixi cards, HandContainer, SelectionManager,
   FixedSlotLayout, drop previews and animations. Private snapshots are reconciled
   locally; freeform changes arrive as public patches. When a private hand becomes
-  visible without a public source, it is restored directly. The UI only needs legal
-  `play` targets, status text and metadata-labeled zero-argument buttons.
+  visible without a public source, it is restored directly. The UI accepts legal
+  `play` targets, status text, metadata-labeled buttons and `select` offers with
+  a label and zero, one or two ordered card IDs. The server maps those IDs to
+  seat-local aliases; only the opaque offer is submitted.
 - Add trusted games through `packages/table/src/games.ts` (public limits and
   label) and `packages/game-server/src/rules/` (`setups.mts` for binding validation,
-  game definition and registration). Western's Code Flow lifecycle is adapted there. The builder
-  remains external. The runtime currently supports hand-to-slot actions and
-  no-argument moves, not every possible boardgame.io move signature.
+  game definition and registration).
 
 ## Verification
 
@@ -102,7 +156,7 @@ that each seat can play to its assigned grid and the renamed stack gets all four
 discards. A separate TypeScript check rejected a grid passed as a stack and a
 missing reference (TS2345 and TS2339).
 
-The real Western fixture produced 25 instances. In a sampled opening view the
+The original draft fixture produced 25 instances. In a sampled opening view the
 picker received three fronts and a back (~80 KB of JSON); the waiting player
 received just the back (~26 KB including the projected nodes). The two-browser run ended with
 13 in the deck, four discarded and eight backs on both tables. Inspection showed
@@ -114,6 +168,7 @@ drag locks, drawing and playing, stacking, rejoining and fixed-slot parenting.
 
 ```sh
 devenv shell -- bun run check
+devenv shell -- bun run playwright test e2e/play.test.ts -g 'Code Flow|Western shootout|Western retaliations' --workers=1
 devenv shell -- bun run playwright test e2e/setup-editor.test.ts e2e/setup-duplication.test.ts -g 'named stacks|duplicated table slots' --workers=1
 devenv shell -- bun run playwright test e2e/command-room.test.ts e2e/play.test.ts -g 'Western Cards rules draft|draft rooms reject|playtest invitees share private room state|command-room.test|local play hand journey|playtest invitees sync fixed slot' --workers=1
 ```
@@ -121,12 +176,10 @@ devenv shell -- bun run playwright test e2e/command-room.test.ts e2e/play.test.t
 ## Review after playing
 
 - Should the authored deck expand Copies into independently identified cards?
-- How should Code Flow consume `Setup` and report a renamed or deleted binding
-  before a game is registered?
-- How should the builder deliver a versioned game and engine outside this
-  workspace? For the MVP the source is adapted by hand and the engine is a
-  local dependency. There is no uploaded code execution.
+- Should Code Flow compare a project revision with the registered version
+  before publication? How should a reviewed game and engine be versioned and
+  deployed outside this workspace?
 - Is in-memory match lifetime sufficient beyond playtesting? Reconnect is
   supported while the room lives; process restarts need persistence later.
 - Revisit image size, duplicate transfer and storage after measuring real
-  playtests. Shootout is outside this slice.
+  playtests.

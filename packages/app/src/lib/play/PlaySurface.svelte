@@ -152,6 +152,12 @@
 	let animations: ReturnType<typeof createCardAnimations>;
 	let transitions: ReturnType<typeof connectRoomAnimations>;
 	let rulesView = $state.raw<RulesView | null>(null);
+	let firstCard = $state<string>();
+	const offered = $derived(
+		(rulesView?.choices ?? [])
+			.filter((choice) => choice.type === 'button')
+			.filter((choice) => !firstCard || choice.cardIds?.[0] === firstCard)
+	);
 	let pending = $state(false);
 
 	function playerAnchor(id: string) {
@@ -215,6 +221,17 @@
 
 	let hoverItem: BoardGameItemNew | null = null;
 	let selectionManager = new SelectionManager();
+	function highlightChoices() {
+		if (!rulesView || pending) return;
+		const targets: BoardGameItemNew[] = [];
+		for (const choice of offered) {
+			const id = choice.cardIds?.[firstCard ? 1 : 0];
+			const item = id && boardGameItems.get(id);
+			if (item) targets.push(item);
+		}
+		return selectionManager.highlightTargets(targets);
+	}
+	$effect(highlightChoices);
 	let activeTool = $state<PlayTool>('select');
 	const penWidthMin = 0.25;
 	const penWidthMax = 10;
@@ -322,6 +339,7 @@
 
 	function resetRulesSelection() {
 		drag = null;
+		firstCard = undefined;
 		clearMovingCardLayer();
 		clearTableDropPreview();
 		selectionManager.clear();
@@ -1133,6 +1151,23 @@
 			if (rulesLayout) {
 				if (pending || drag || e.button !== 0) return;
 				if (!boardItem || !handContainer.hasItem(boardItem)) {
+					if (firstCard || offered.some((choice) => choice.cardIds?.length)) {
+						const matches = offered.filter(
+							(choice) => boardItem && choice.cardIds?.[firstCard ? 1 : 0] === boardItem.id
+						);
+						const match = matches[0];
+						if (!boardItem || !match) {
+							resetRulesSelection();
+							return;
+						}
+						if (!firstCard && match.cardIds?.length === 2) {
+							firstCard = boardItem.id;
+							selectionManager.selectOnly(boardItem);
+							return;
+						}
+						if (matches.length === 1) submitChoice(match);
+						return;
+					}
 					const source = selectionManager.values().next().value;
 					if (source) playAt(source, boardContainer.toLocal(e.global));
 					return;
@@ -1617,18 +1652,21 @@
 
 		{#if rulesView}
 			<div
-				class="bg-background/90 absolute top-3 right-3 flex max-w-xs flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm shadow-sm"
+				class="bg-background/90 absolute top-3 right-3 flex max-h-[75dvh] max-w-xs flex-wrap items-center gap-2 overflow-auto rounded-md border px-3 py-2 text-sm shadow-sm"
 			>
 				<span role="status" aria-label="Game status">{rulesView.status}</span>
-				{#each rulesView.choices as choice (choice.id)}
-					{#if choice.type === 'button'}
-						<button
-							type="button"
-							class="bg-primary text-primary-foreground rounded-sm px-3 py-1 disabled:opacity-50"
-							disabled={pending}
-							onclick={() => submitChoice(choice)}>{choice.label}</button
-						>
-					{/if}
+				{#if firstCard}
+					<button type="button" class="underline" onclick={resetRulesSelection}
+						>Cancel selection</button
+					>
+				{/if}
+				{#each offered as choice (choice.id)}
+					<button
+						type="button"
+						class="bg-primary text-primary-foreground rounded-sm px-3 py-1 disabled:opacity-50"
+						disabled={pending}
+						onclick={() => submitChoice(choice)}>{choice.label}</button
+					>
 				{/each}
 			</div>
 		{/if}

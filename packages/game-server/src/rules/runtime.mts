@@ -1,20 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { Ctx, Game, LegalAction, State } from 'boardgame.io';
+import type { LegalAction, State } from 'boardgame.io';
 import { getAvailableMoves, getLegalActions } from 'boardgame.io/core';
 import { CreateGameReducer, InitializeGame } from 'boardgame.io/internal';
 import type { PlayAction, TableNode, TableState } from '@svg-table/table';
 import type { CardArt, RulesChoice, RulesSetup, RulesView } from '@svg-table/table/rules';
 
-type TableGameState = { table: TableState };
-export type TableGame<G extends TableGameState> = Omit<
-	Game<G, Record<string, unknown>, TableState>,
-	'playerView'
-> & {
-	playerView(context: { G: G; ctx: Ctx; playerID: string | null }): {
-		status: string;
-		faceUp: string[];
-	};
-};
+import type { TableGame, TableGameState } from './contract';
 
 function isPlay(value: unknown): value is PlayAction {
 	return (
@@ -58,17 +49,23 @@ function project(
 	}
 
 	// Traverse from the root, so omitted hands cannot leave orphan card nodes or art.
-	function visit(id: string): string[] {
+	function visit(id: string, cell?: string): string[] {
 		const node = source.nodes[id];
 		if (node.hand && node.hand.owner !== seat) return [];
 		const { x, y, width, height, rotation, visible, locked } = node;
 		const placement = { x, y, width, height, rotation, visible, locked };
 		if (node.card) {
-			// A face-down card claimed by someone else must not be matchable
-			// to one of the viewer's previous private choices.
-			const key = alias(node.owner && node.owner !== seat ? `other:${id}` : `card:${id}`);
-			cards.set(id, key);
 			const faceUp = visible !== false && (revealed.has(id) || node.faceUp === true);
+			// A private insertion must not disclose which back is new. Track
+			// opponents' backs by cell, but revealed faces by card so a later
+			// reveal after a swap cannot reuse the previous card's texture.
+			const other = node.owner && node.owner !== seat;
+			// A later blind swap into my row must not reconnect this card to
+			// a face I was offered during the private draft.
+			if (other) aliases.delete(`card:${id}`);
+			const identity = other ? `other:${id}` : `card:${id}`;
+			const key = alias(other && cell && !faceUp ? `cell:${cell}` : identity);
+			cards.set(id, key);
 			table.nodes[key] = { ...placement, id: key, card: {}, faceUp };
 			art[key] = artwork(setup.art[node.card.definitionId], faceUp);
 			return [key];
@@ -85,7 +82,8 @@ function project(
 		table.nodes[id] = projected;
 		if (!node.container) return [id];
 		if (!node.stack) {
-			projected.container.children = node.container.children.flatMap(visit);
+			const cell = node.slot && node.container.capacity === 1 ? id : undefined;
+			projected.container.children = node.container.children.flatMap((child) => visit(child, cell));
 			return [id];
 		}
 		// Slots in a hidden pile have identities, actual cards do not. Use the
@@ -149,10 +147,32 @@ export function register<G extends TableGameState>(game: TableGame<G>) {
 			}
 			const moves = getAvailableMoves(game, ctx, seat);
 			const choices = Array.from(actions, ([id, { move, args }]): RulesChoice => {
-				if (!args.length) {
-					const config = moves[move];
-					const label = typeof config === 'object' && config.metadata?.label;
-					if (label) return { id, type: 'button', label };
+				const config = moves[move];
+				const label = typeof config === 'object' && config.metadata?.label;
+				if (!args.length && label) return { id, type: 'button', label };
+				const option = args[0];
+				if (
+					args.length === 1 &&
+					option &&
+					typeof option === 'object' &&
+					'type' in option &&
+					option.type === 'select' &&
+					'label' in option &&
+					typeof option.label === 'string' &&
+					'cardIds' in option &&
+					Array.isArray(option.cardIds)
+				) {
+					const cardIds = option.cardIds.map((key: string) => {
+						const card = cards.get(key);
+						if (!card) throw new Error(`Unknown selection for ${move}`);
+						return card;
+					});
+					return {
+						id,
+						type: 'button',
+						label: label ? `${label} · ${option.label}` : option.label,
+						cardIds
+					};
 				}
 				if (args.length === 1 && isPlay(args[0])) {
 					const cardId = cards.get(args[0].cardId);

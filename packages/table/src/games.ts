@@ -10,5 +10,10 @@ export const games: Record<string, GameInfo> = {
 		label: 'Western Cards — four-card draft',
 		minPlayers: 2,
 		maxPlayers: 2
+	},
+	'western-cards': {
+		label: 'Western Cards — Shootout',
+		minPlayers: 2,
+		maxPlayers: 2
 	}
 };

@@ -101,6 +101,10 @@
 							{/each}
 						</select>
 					</label>
+					<p class="text-muted-foreground text-sm">
+						Multiplayer uses the selected server rules with this project's setup. Preview local
+						game.ts edits in Code Flow.
+					</p>
 				{/if}
 			{/if}
 			<Dialog.Footer>

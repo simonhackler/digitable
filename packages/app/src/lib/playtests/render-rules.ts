@@ -5,6 +5,7 @@ import type { ProjectSnapshot } from '$lib/collaboration';
 import { createCardLoader } from '$lib/play/pixi-card-loader';
 import { loadRequiredTableSnapshot, type LocalTable } from '$lib/play/table-surface';
 import { exportProjectSnapshotForPlaytest } from './project-transfer';
+import { cardFields } from './card-fields';
 
 function compactFace(texture: Texture) {
 	const source = texture.source.resource;
@@ -60,9 +61,11 @@ export async function renderRules(projectName: string, snapshot: ProjectSnapshot
 		const decks = [];
 		for (const deckName of tableReferencedDeckNames(table)) {
 			const definitions = await loader.load(deckName);
+			const fields = cardFields(snapshot, deckName);
 			const cards = await Promise.all(
 				definitions.map(async (card) => ({
 					id: card.id,
+					fields: fields.get(card.id),
 					width: card.width,
 					height: card.height,
 					front: compactFace(await card.front()),

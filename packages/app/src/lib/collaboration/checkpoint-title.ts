@@ -167,6 +167,7 @@ async function describeMemberChange(
 	}
 	if (after.kind === 'rules') return description('Edited', 'rules');
 	if (after.kind === 'table-setup') return description('Edited', 'table setup');
+	if (after.kind === 'code-flow') return description('Edited', 'Code Flow');
 	if (after.kind === 'feedback-registry') return description('Updated', 'playtests');
 	if (after.kind === 'feedback-markdown') {
 		return description('Edited', `playtest ${quote(filename(after.path).replace(/\.md$/i, ''))}`);

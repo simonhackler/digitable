@@ -8,7 +8,10 @@ export type RulesSetup = {
 	art: Record<string, Required<CardArt>>;
 };
 
-export type RulesChoice = { id: string } & (PlayAction | { type: 'button'; label: string });
+export type RulesChoice = { id: string } & (
+	| PlayAction
+	| { type: 'button'; label: string; cardIds?: string[] }
+);
 export type RulesView = {
 	revision: number;
 	seat: string;

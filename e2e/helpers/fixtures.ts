@@ -5,7 +5,14 @@ import { fileURLToPath } from 'node:url';
 type FixtureFile = { dest: string; base64: string };
 
 const projects = fileURLToPath(new URL('../../projects/', import.meta.url));
-const excluded = new Set(['.automerge', 'feedback', 'tts-export', 'system', 'files']);
+const excluded = new Set([
+	'.automerge',
+	'feedback',
+	'tts-export',
+	'system',
+	'files',
+	'node_modules'
+]);
 const fixtures = new Map<string, Promise<FixtureFile[]>>();
 
 async function readDirectory(

@@ -134,6 +134,7 @@ export const projectMemberCodecs: Record<ProjectMemberKind, ProjectMemberCodec> 
 	'component-data': materializerCodec(componentDataMaterializer),
 	'component-svg': materializerCodec(svgFileMaterializer, storeSvgDocument),
 	rules: rulesCodec,
+	'code-flow': materializerCodec(textFileMaterializer('code-flow')),
 	'table-setup': materializerCodec(tableSvgMaterializer, storeSvgDocument),
 	'feedback-registry': materializerCodec(textFileMaterializer('feedback-registry')),
 	'feedback-markdown': materializerCodec(textFileMaterializer('feedback-markdown')),
