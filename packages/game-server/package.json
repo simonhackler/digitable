@@ -41,7 +41,7 @@
 		"@digitable/western-cards": "workspace:*",
 		"@svg-table/db": "workspace:*",
 		"@svg-table/table": "workspace:*",
-		"boardgame.io": "file:../../../../../boardgamesio-private",
+		"boardgame.io": "workspace:*",
 		"colyseus": "^0.17.10",
 		"debug": "^4.4.3",
 		"express": "^5.2.1",

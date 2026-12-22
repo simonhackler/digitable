@@ -9,7 +9,7 @@
 	},
 	"dependencies": {
 		"@svg-table/table": "workspace:*",
-		"boardgame.io": "file:../../../../../boardgamesio-private"
+		"boardgame.io": "workspace:*"
 	},
 	"devDependencies": {
 		"boardgame-server": "workspace:*"

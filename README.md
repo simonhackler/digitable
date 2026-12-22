@@ -26,6 +26,18 @@ a new deck's folder. Interrupted deletion or rename cleanup resumes when the pro
 
 ## Developing
 
+The rules engine is a pinned Git submodule and Bun workspace. After cloning or
+updating a worktree, run:
+
+```sh
+git submodule update --init
+devenv shell -- bun install --frozen-lockfile
+```
+
+Starting the app or game server builds `boardgame.io`. To rebuild JavaScript and
+declarations after engine edits, run `devenv shell -- bun run build:engine`.
+Push engine changes in its own repository before committing the new submodule pin here.
+
 Choose a stack with `devenv up`:
 
 | Command                     | Starts                                                     |

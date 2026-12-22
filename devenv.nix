@@ -252,6 +252,12 @@ in {
     before = ["devenv:enterShell"];
   };
 
+  tasks."engine:build" = {
+    exec = "bun run build:engine";
+    showOutput = true;
+    before = ["devenv:processes:app" "devenv:processes:game-server"];
+  };
+
   tasks."svgcanvas:build" = {
     exec = ''
       cd svgedit
@@ -329,6 +335,8 @@ in {
     studio = {
       ports.http.allocate = 5174;
       exec = "bun run --filter=studio dev -- --host 127.0.0.1 --port ${toString studioPort} --strictPort";
+      # Vite's dev client and SvelteKit's server must use the same bootstrap key.
+      env.NODE_ENV = "development";
       env.ORIGIN = studioOrigin;
       env.PUBLIC_DOCS_URL = docsOrigin;
     };
@@ -343,6 +351,7 @@ in {
       env.PORT = toString appPort;
       env.DEV_PROJECTS_ROOT = "${worktreePath}/projects";
       env.PUBLIC_DEV_PROJECTS = "true";
+      env.NODE_ENV = "development";
       env.ORIGIN = studioOrigin;
       env.PUBLIC_GAME_SERVER_URL = "ws://localhost:${toString serverPort}";
     };
