@@ -532,7 +532,8 @@
       }}
 
         (cd packages/game-server && ./node_modules/.bin/rimraf build && ./node_modules/.bin/tsc)
-        (cd packages/app && ./node_modules/.bin/vite build)
+        # Code Flow bundles TypeScript and the engine declarations alongside Pixi.
+        (cd packages/app && NODE_OPTIONS=--max-old-space-size=8192 ./node_modules/.bin/vite build)
 
         runHook postBuild
       '';
