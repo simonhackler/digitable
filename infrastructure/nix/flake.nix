@@ -51,13 +51,17 @@
     gameServerPublicPort = 2567;
 
     workspacePackageDirs = [
+      "boardgame.io"
       "packages/app"
       "packages/auth"
       "packages/db"
+      "packages/docs"
       "packages/game-server"
       "packages/sync-server"
       "packages/svgeditor"
       "packages/studio"
+      "packages/table"
+      "projects/western-cards"
       "svgedit"
       "svgedit/packages/svgcanvas"
     ];
@@ -65,6 +69,9 @@
     sourceParentDirs = [
       ""
       "packages"
+      "projects"
+      "projects/western-cards"
+      "projects/western-cards/setup"
       "svgedit"
       "svgedit/packages"
     ];
@@ -109,19 +116,16 @@
       files = [
         "bun.lock"
         "package.json"
-        "packages/app/package.json"
-        "packages/auth/package.json"
-        "packages/db/package.json"
-        "packages/game-server/package.json"
-        "packages/sync-server/package.json"
-        "packages/studio/package.json"
-        "packages/svgeditor/package.json"
         "svgedit/bun.lock"
-        "svgedit/package.json"
         "svgedit/packages/react-test/package.json"
-        "svgedit/packages/svgcanvas/package.json"
-      ];
+      ] ++ map (dir: "${dir}/package.json") workspacePackageDirs;
     };
+
+    rulesFiles = [
+      "projects/western-cards/package.json"
+      "projects/western-cards/game.ts"
+      "projects/western-cards/setup/setup.generated.ts"
+    ];
 
     runtimeWorkspaceSource = mkSource {
       name = "digitable-runtime-workspace-source";
@@ -129,8 +133,9 @@
         "packages/auth"
         "packages/db"
         "packages/svgeditor"
+        "packages/table"
       ];
-      files = [
+      files = rulesFiles ++ [
         "package.json"
         "svgedit/package.json"
       ];
@@ -151,8 +156,9 @@
       dirs = [
         "packages/db"
         "packages/game-server"
+        "packages/table"
       ];
-      files = [
+      files = rulesFiles ++ [
         "package.json"
         "tsconfig.json"
       ];
@@ -171,17 +177,20 @@
 
     appSource = mkSource {
       name = "digitable-app-source";
+      parentDirs = sourceParentDirs ++ ["packages/sync-server"];
       dirs = [
         "packages/app"
         "packages/auth"
         "packages/db"
         "packages/game-server"
         "packages/svgeditor"
+        "packages/table"
       ];
-      files = [
+      files = rulesFiles ++ [
         "bun.lock"
         "package.json"
         "tsconfig.json"
+        "packages/sync-server/tsconfig.json"
         "svgedit/package.json"
       ];
     };
@@ -221,7 +230,7 @@
       dontFixup = true;
       outputHashAlgo = "sha256";
       outputHashMode = "recursive";
-      outputHash = "sha256-BOazZCG2A2NWoFoEbW+vT1io7GpYWexemM+hH7vZ4IE=";
+      outputHash = "sha256-bYuftcFJ3+e6gjSM62/DJabZubZxgYkrjjEdCGnHJKE=";
 
       installPhase = ''
         runHook preInstall
@@ -266,7 +275,7 @@
       dontFixup = true;
       outputHashAlgo = "sha256";
       outputHashMode = "recursive";
-      outputHash = "sha256-NF0VpJXkrDoms+9vtei2hCVLI8s/n8h0R0m1Kghyrxo=";
+      outputHash = "sha256-GV0dbqU4ffDt+Lky/xd9stHg+nc5424N6ExN/x0X4oc=";
 
       installPhase = ''
         runHook preInstall
@@ -274,28 +283,7 @@
         export HOME="$TMPDIR"
         export XDG_CACHE_HOME="$TMPDIR/.cache"
 
-        node <<'EOF'
-        const fs = require("node:fs");
-        const manifests = [
-          "package.json",
-          "packages/app/package.json",
-          "packages/auth/package.json",
-          "packages/db/package.json",
-          "packages/game-server/package.json",
-          "packages/sync-server/package.json",
-          "packages/studio/package.json",
-          "packages/svgeditor/package.json",
-          "svgedit/packages/svgcanvas/package.json",
-        ];
-
-        for (const manifest of manifests) {
-          const packageJson = JSON.parse(fs.readFileSync(manifest, "utf8"));
-          delete packageJson.devDependencies;
-          fs.writeFileSync(manifest, JSON.stringify(packageJson, null, 2) + "\n");
-        }
-        EOF
-
-        bun install --ignore-scripts --cpu=x64 --os=linux --no-save
+        bun install --production --frozen-lockfile --ignore-scripts
         rm -f node_modules/studio node_modules/boardgame-server
         rm -f node_modules/@svg-table/app node_modules/@svg-table/auth node_modules/@svg-table/db
         rm -f node_modules/@svg-table/svgeditor node_modules/@svg-table/sync-server
@@ -395,6 +383,32 @@
       '';
     };
 
+    enginePackage = pkgs.stdenv.mkDerivation {
+      pname = "digitable-boardgame-io";
+      version = "0.50.2";
+      src = mkSource {
+        name = "digitable-engine-source";
+        dirs = ["boardgame.io"];
+        files = ["package.json"];
+      };
+      nativeBuildInputs = [bunPackage pkgs.nodejs];
+      dontConfigure = true;
+      buildPhase = ''
+        export HOME="$TMPDIR"
+        ${setupNodeModules {
+          packageNodeModuleDirs = ["boardgame.io"];
+          linkRootWorkspaces = false;
+        }}
+        (cd boardgame.io && bun run build)
+      '';
+      installPhase = ''
+        mkdir -p "$out/boardgame.io"
+        cp -r boardgame.io/{package.json,dist} "$out/boardgame.io/"
+      '';
+    };
+
+    rulesWorkspaceDirs = ["boardgame.io" "packages/table" "projects/western-cards"];
+
     gameServerPackage = pkgs.stdenv.mkDerivation {
       pname = "digitable-game-server";
       version = "0.0.1";
@@ -413,8 +427,10 @@
         export XDG_CACHE_HOME="$TMPDIR/.cache"
         export CI=1
 
+        cp -r ${enginePackage}/boardgame.io .
+        chmod u+w boardgame.io
         ${setupNodeModules {
-        packageNodeModuleDirs = [
+        packageNodeModuleDirs = rulesWorkspaceDirs ++ [
           "packages/db"
           "packages/game-server"
         ];
@@ -503,8 +519,10 @@
         rm -rf svgedit/packages/svgcanvas
         cp -r ${svgcanvasPackage}/svgedit/packages/svgcanvas svgedit/packages/svgcanvas
 
+        cp -r ${enginePackage}/boardgame.io .
+        chmod u+w boardgame.io
         ${setupNodeModules {
-        packageNodeModuleDirs = [
+        packageNodeModuleDirs = rulesWorkspaceDirs ++ [
           "packages/app"
           "packages/auth"
           "packages/db"
@@ -514,7 +532,8 @@
       }}
 
         (cd packages/game-server && ./node_modules/.bin/rimraf build && ./node_modules/.bin/tsc)
-        (cd packages/app && ./node_modules/.bin/vite build)
+        # Code Flow bundles TypeScript and the engine declarations alongside Pixi.
+        (cd packages/app && NODE_OPTIONS=--max-old-space-size=8192 ./node_modules/.bin/vite build)
 
         runHook postBuild
       '';
@@ -605,6 +624,10 @@
         cp -r ${appPackage}/packages/app/build $out/packages/app/build
         cp -r packages/auth $out/packages/auth
         cp -r packages/db $out/packages/db
+        cp -r packages/table $out/packages/table
+        cp -r projects $out/projects
+        cp -r ${enginePackage}/boardgame.io $out/boardgame.io
+        chmod u+w $out/boardgame.io
         cp ${gameServerPackage}/packages/game-server/package.json $out/packages/game-server/package.json
         cp ${gameServerPackage}/packages/game-server/tsconfig.json $out/packages/game-server/tsconfig.json
         cp -r ${gameServerPackage}/packages/game-server/src $out/packages/game-server/src
@@ -638,7 +661,8 @@
         for packageDir in ${lib.escapeShellArgs workspacePackageDirs}; do
           if [ -d "${runtimeBunDependencies}/$packageDir/node_modules" ]; then
             mkdir -p "$out/$packageDir"
-            cp -as "${runtimeBunDependencies}/$packageDir/node_modules" "$out/$packageDir/node_modules"
+            # Keep Bun's relative links pointing at the packaged workspaces.
+            cp -a "${runtimeBunDependencies}/$packageDir/node_modules" "$out/$packageDir/node_modules"
             find "$out/$packageDir/node_modules" -type d -exec chmod u+w {} +
           fi
         done

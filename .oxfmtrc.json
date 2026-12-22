@@ -19,6 +19,7 @@
 		"**/dist/",
 		"**/storybook-static/",
 		"projects/",
+		"boardgame.io/",
 		"svgedit/",
 		"packages/svgeditor/src/lib/paraglide/"
 	]

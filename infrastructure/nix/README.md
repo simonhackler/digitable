@@ -85,10 +85,14 @@ VM ports:
 
 ## Deploy
 
-`studio-prod` is fixed to `digitable.ink`. Deploy with:
+`studio-prod` is fixed to `digitable.ink`. Nix builds the engine from the pinned
+submodule on the build machine.
+From the repository root, build and deploy with:
 
 ```bash
+git submodule update --init
 cd infrastructure/nix
+nix build "git+file://$(realpath ../..)?dir=infrastructure/nix&submodules=1#studio"
 nix -L run github:serokell/deploy-rs -- \
   "git+file://$(realpath ../..)?dir=infrastructure/nix&submodules=1#studio"
 ```

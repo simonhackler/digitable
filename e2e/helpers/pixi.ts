@@ -6,6 +6,7 @@ export interface PixiPlayState {
 	stackComponentIds: Record<string, string[]>;
 	visibleBoardCardIds: string[];
 	handCardIds: string[];
+	remoteSelectionIds: string[];
 	parentIds: Record<string, string>;
 	cameraRotation: number;
 	rotations: Record<string, { state: number; visual: number }>;
@@ -14,6 +15,7 @@ export interface PixiPlayState {
 		{
 			isFaceUp: boolean;
 			frontVisible: boolean;
+			frontSource?: string;
 			frontRenderable: boolean;
 			backVisible: boolean;
 			backRenderable: boolean;

@@ -5,10 +5,17 @@
 	"packageManager": "bun@1.3.11",
 	"type": "module",
 	"workspaces": [
+		"boardgame.io",
 		"packages/*",
+		"projects/western-cards",
 		"svgedit/packages/svgcanvas"
 	],
+	"overrides": {
+		"node-os-utils": "2.0.5",
+		"nanoid": "3.3.12"
+	},
 	"scripts": {
+		"build:engine": "bun run --filter=boardgame.io build",
 		"dev": "concurrently \"bun run --filter=@svg-table/app dev\" \"bun run --filter=boardgame-server start\"",
 		"dev:app": "bun run --filter=@svg-table/app dev",
 		"dev:svg": "concurrently \"bun run dev:svgcanvas\" \"cd svgedit && bun x vite dev --host --port 8001\" \"bun run --filter=@svg-table/app dev\"",

@@ -9,6 +9,7 @@ export type ProjectMemberKind =
 	| 'component-data'
 	| 'component-svg'
 	| 'rules'
+	| 'code-flow'
 	| 'table-setup'
 	| 'feedback-registry'
 	| 'feedback-markdown'
@@ -146,6 +147,7 @@ export type ProjectMemberDocumentByKind = {
 	'component-data': ComponentDataDocument;
 	'component-svg': StoredSvgDocument;
 	rules: MarkdownFileDocument;
+	'code-flow': TextFileDocument;
 	'table-setup': StoredSvgDocument | TextFileDocument;
 	'feedback-registry': TextFileDocument;
 	'feedback-markdown': TextFileDocument;
@@ -157,6 +159,7 @@ export type ProjectMemberPathByKind = {
 	'component-data': `components/${string}/data.csv`;
 	'component-svg': `components/${string}/front.svg` | `components/${string}/back.svg`;
 	rules: 'rules.md';
+	'code-flow': 'game.ts';
 	'table-setup': 'setup/table.svg';
 	'feedback-registry': 'feedback/playtests.json';
 	'feedback-markdown': `feedback/${string}.md`;
@@ -330,6 +333,7 @@ function isProjectMemberKind(value: unknown): value is ProjectMemberKind {
 		value === 'component-data' ||
 		value === 'component-svg' ||
 		value === 'rules' ||
+		value === 'code-flow' ||
 		value === 'table-setup' ||
 		value === 'feedback-registry' ||
 		value === 'feedback-markdown' ||

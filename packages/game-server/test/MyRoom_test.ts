@@ -28,7 +28,9 @@ describe('testing your Colyseus app', () => {
 			players: {
 				[client1.sessionId]: {
 					id: client1.sessionId,
-					hand: []
+					colorIndex: 0,
+					hand: {},
+					selection: {}
 				}
 			},
 			strokes: {}

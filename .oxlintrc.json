@@ -10,6 +10,7 @@
 		"**/build/**",
 		"**/dist/**",
 		"projects/**",
+		"boardgame.io/**",
 		"svgedit/**",
 		"**/storybook-static/**",
 		"**/*.svelte",

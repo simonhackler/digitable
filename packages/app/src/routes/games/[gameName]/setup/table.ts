@@ -1,80 +1,28 @@
-export type TablePresetId = 'two-player' | 'four-player' | 'six-player' | 'square' | 'custom';
-
-export type TablePreset = {
-	id: TablePresetId;
-	name: string;
-	width: number;
-	height: number;
-};
-
-export type TablePlacement =
-	| {
-			id: string;
-			type: 'deck';
-			deckName: string;
-			cardIds: string[];
-			shuffle?: boolean;
-			x: number;
-			y: number;
-			rotation: number;
-			label: string;
-	  }
-	| {
-			id: string;
-			type: 'card';
-			deckName: string;
-			cardId: string;
-			x: number;
-			y: number;
-			rotation: number;
-			label: string;
-	  };
-
-export type TableSlotLayout =
-	| { mode: 'free' }
-	| {
-			mode: 'horizontal-flex';
-			visibleCount: number;
-			gap: number;
-			cardSize: 'content-card' | 'deck-card';
-	  }
-	| {
-			mode: 'grid';
-			rows: number;
-			columns: number;
-			gapX: number;
-			gapY: number;
-			cardSize: 'content-card' | 'deck-card';
-	  };
-
-export type TableSlotContent =
-	| { type: 'deck'; deckName: string; cellIndex?: number; shuffle?: boolean }
-	| { type: 'card'; deckName: string; cardId: string; cellIndex?: number };
-
-export type TableSlot = {
-	id: string;
-	label: string;
-	x: number;
-	y: number;
-	rotation?: number;
-	width: number;
-	height: number;
-	acceptedDeckNames: string[];
-	acceptedCardIds: string[];
-	layout?: TableSlotLayout;
-	contents?: TableSlotContent[];
-};
-
-export type Table = {
-	version: 1;
-	table: {
-		presetId: TablePresetId;
-		width: number;
-		height: number;
-	};
-	placements: TablePlacement[];
-	slots: TableSlot[];
-};
+import {
+	fixedSlotSize,
+	tableSlotCellCount,
+	tableSlotCellOffset,
+	tableSlotCellSize
+} from '@svg-table/table/setup';
+import type {
+	TableItemSize as CardVisualSize,
+	Table,
+	TableSlot,
+	TableSlotLayout,
+	TableSlotContent,
+	TablePlacement,
+	TablePreset,
+	TablePresetId
+} from '@svg-table/table/setup';
+export type {
+	Table,
+	TableSlot,
+	TableSlotLayout,
+	TableSlotContent,
+	TablePlacement,
+	TablePreset,
+	TablePresetId
+} from '@svg-table/table/setup';
 
 export type TableSvgAssets = {
 	placementCardSvgs?: ReadonlyMap<string, string> | Record<string, string>;
@@ -84,11 +32,6 @@ export type TableSvgAssets = {
 	deckSizes?: ReadonlyMap<string, CardVisualSize> | Record<string, CardVisualSize>;
 	deckTopCardIds?: ReadonlyMap<string, string> | Record<string, string>;
 	deckCardIds?: ReadonlyMap<string, readonly string[]> | Record<string, readonly string[]>;
-};
-
-type CardVisualSize = {
-	width: number;
-	height: number;
 };
 
 export type TableSvgJson =
@@ -108,8 +51,10 @@ const TYPE_ATTR = 'data-digitable-type';
 const DECK_ATTR = 'data-deck-name';
 const CARD_ATTR = 'data-card-id';
 const CARD_IDS_ATTR = 'data-card-ids';
+const EMPTY_STACK_ATTR = 'data-empty-stack';
 const INITIAL_SHUFFLE_ATTR = 'data-initial-shuffle';
 const LABEL_ATTR = 'data-label';
+const VARIABLE_ATTR = 'data-variable';
 const PRESET_ATTR = 'data-preset-id';
 const RESIZABLE_ATTR = 'data-svgedit-resizable';
 const ACCEPTED_DECKS_ATTR = 'data-accepted-deck-names';
@@ -305,36 +250,8 @@ function tableSlotLayout(value: unknown): TableSlotLayout {
 	});
 }
 
-function horizontalFlexSlotSize(layout: Extract<TableSlotLayout, { mode: 'horizontal-flex' }>): {
-	width: number;
-	height: number;
-} {
-	return {
-		width:
-			layout.visibleCount * LEGACY_CARD_SIZE.width +
-			Math.max(0, layout.visibleCount - 1) * layout.gap,
-		height: LEGACY_CARD_SIZE.height
-	};
-}
-
-function gridSlotSize(layout: Extract<TableSlotLayout, { mode: 'grid' }>): {
-	width: number;
-	height: number;
-} {
-	return {
-		width: layout.columns * LEGACY_CARD_SIZE.width + Math.max(0, layout.columns - 1) * layout.gapX,
-		height: layout.rows * LEGACY_CARD_SIZE.height + Math.max(0, layout.rows - 1) * layout.gapY
-	};
-}
-
-function slotLayoutCapacity(layout: TableSlotLayout): number {
-	if (layout.mode === 'horizontal-flex') return layout.visibleCount;
-	if (layout.mode === 'grid') return layout.rows * layout.columns;
-	return 0;
-}
-
 function contentsForFixedLayout(contents: TableSlotContent[], layout: TableSlotLayout) {
-	const capacity = slotLayoutCapacity(layout);
+	const capacity = tableSlotCellCount({ layout });
 	if (capacity <= 0) return [];
 	if (layout.mode !== 'grid') return uniqueSlotContents(contents).slice(0, capacity);
 
@@ -362,19 +279,8 @@ function contentsForFixedLayout(contents: TableSlotContent[], layout: TableSlotL
 export function normalizeTableSlot(slot: TableSlot): TableSlot {
 	const layout = tableSlotLayout(slot.layout);
 	const rotation = finiteNumber(slot.rotation, 0);
-	if (layout.mode === 'horizontal-flex') {
-		const fallbackSize = horizontalFlexSlotSize(layout);
-		return {
-			...slot,
-			rotation,
-			width: positiveNumber(slot.width, fallbackSize.width),
-			height: positiveNumber(slot.height, fallbackSize.height),
-			layout,
-			contents: contentsForFixedLayout(slot.contents ?? [], layout)
-		};
-	}
-	if (layout.mode === 'grid') {
-		const fallbackSize = gridSlotSize(layout);
+	if (layout.mode === 'horizontal-flex' || layout.mode === 'grid') {
+		const fallbackSize = fixedSlotSize(layout, LEGACY_CARD_SIZE);
 		return {
 			...slot,
 			rotation,
@@ -743,6 +649,11 @@ function textLabel(group: Element, fallback: string): string {
 	return text || fallback;
 }
 
+function variableFromElement(group: Element) {
+	const variable = group.getAttribute(VARIABLE_ATTR)?.trim();
+	return variable ? { variable } : {};
+}
+
 function elementsByKind(root: Element, kind: string): Element[] {
 	if (typeof root.querySelectorAll === 'function') {
 		return Array.from(root.querySelectorAll(`[${KIND_ATTR}="${kind}"]`));
@@ -793,6 +704,7 @@ function svgRootToTable(root: Element, fallback: Table, assets: TableSvgAssets =
 		const base = {
 			id,
 			deckName,
+			...variableFromElement(group),
 			x: groupTranslation.x + visual.x * transform.scaleX + (visual.width * transform.scaleX) / 2,
 			y: groupTranslation.y + visual.y * transform.scaleY + (visual.height * transform.scaleY) / 2,
 			rotation: transform.rotation,
@@ -809,6 +721,10 @@ function svgRootToTable(root: Element, fallback: Table, assets: TableSvgAssets =
 			)
 		};
 		if (type === 'deck') {
+			// A legacy deck with no card IDs still represents the full deck.
+			if (group.getAttribute(EMPTY_STACK_ATTR) === 'true') {
+				return [snapPlacementToGrid({ ...base, type, empty: true, cardIds: [] }, size)];
+			}
 			return [
 				snapPlacementToGrid({ ...base, type, cardIds, ...(shuffle ? { shuffle } : {}) }, size)
 			];
@@ -836,6 +752,7 @@ function svgRootToTable(root: Element, fallback: Table, assets: TableSvgAssets =
 		return [
 			normalizeTableSlot({
 				id,
+				...variableFromElement(group),
 				label: textLabel(group, 'Slot'),
 				x: roundedSvgNumber(groupTranslation.x + rectX * transform.scaleX),
 				y: roundedSvgNumber(groupTranslation.y + rectY * transform.scaleY),
@@ -926,19 +843,7 @@ export function resolveTableSlotSize(slot: TableSlot, assets: TableSvgAssets = {
 	if (layout?.mode !== 'horizontal-flex' && layout?.mode !== 'grid') return normalized;
 	const cellSize = fixedSlotContentSize(normalized, assets);
 	if (!cellSize) return normalized;
-	if (layout.mode === 'horizontal-flex') {
-		return {
-			...normalized,
-			width:
-				layout.visibleCount * cellSize.width + Math.max(0, layout.visibleCount - 1) * layout.gap,
-			height: cellSize.height
-		};
-	}
-	return {
-		...normalized,
-		width: layout.columns * cellSize.width + Math.max(0, layout.columns - 1) * layout.gapX,
-		height: layout.rows * cellSize.height + Math.max(0, layout.rows - 1) * layout.gapY
-	};
+	return { ...normalized, ...fixedSlotSize(layout, cellSize) };
 }
 
 function safeSvgIdPrefix(value: string) {
@@ -1114,6 +1019,7 @@ function slotAttributes(item: TableSlot): Record<string, string | number> {
 		[SLOT_LAYOUT_MODE_ATTR]: slot.layout?.mode ?? 'free',
 		transform: slotTransform(slot)
 	};
+	if (slot.variable) attributes[VARIABLE_ATTR] = slot.variable;
 	if (slot.layout?.mode === 'horizontal-flex') {
 		attributes[RESIZABLE_ATTR] = 'false';
 		attributes[SLOT_VISIBLE_COUNT_ATTR] = slot.layout.visibleCount;
@@ -1154,57 +1060,12 @@ function slotContentElementsJson(
 	];
 }
 
-function fixedSlotCellSize(slot: TableSlot) {
-	const layout = slot.layout;
-	if (layout?.mode === 'grid') {
-		return {
-			width: positiveNumber(
-				(slot.width - Math.max(0, layout.columns - 1) * layout.gapX) / layout.columns,
-				LEGACY_CARD_SIZE.width
-			),
-			height: positiveNumber(
-				(slot.height - Math.max(0, layout.rows - 1) * layout.gapY) / layout.rows,
-				LEGACY_CARD_SIZE.height
-			)
-		};
-	}
-	if (layout?.mode === 'horizontal-flex') {
-		return {
-			width: positiveNumber(
-				(slot.width - Math.max(0, layout.visibleCount - 1) * layout.gap) / layout.visibleCount,
-				LEGACY_CARD_SIZE.width
-			),
-			height: positiveNumber(slot.height, LEGACY_CARD_SIZE.height)
-		};
-	}
-	return {
-		width: positiveNumber(slot.width, LEGACY_CARD_SIZE.width),
-		height: positiveNumber(slot.height, LEGACY_CARD_SIZE.height)
-	};
-}
-
-function fixedSlotCellPosition(slot: TableSlot, index: number) {
-	const layout = slot.layout;
-	const cellSize = fixedSlotCellSize(slot);
-	if (layout?.mode === 'grid') {
-		const column = index % layout.columns;
-		const row = Math.floor(index / layout.columns);
-		return {
-			x: column * (cellSize.width + layout.gapX),
-			y: row * (cellSize.height + layout.gapY)
-		};
-	}
-	if (layout?.mode === 'horizontal-flex') {
-		return { x: index * (cellSize.width + layout.gap), y: 0 };
-	}
-	return { x: 0, y: 0 };
-}
-
 function fixedSlotChildrenJson(item: TableSlot, assets: TableSvgAssets): TableSvgElementJson[] {
 	const slot = resolveTableSlotSize(item, assets);
 	const layout = slot.layout;
 	if (layout?.mode !== 'horizontal-flex' && layout?.mode !== 'grid') return [];
-	const capacity = slotLayoutCapacity(layout);
+	const capacity = tableSlotCellCount(slot);
+	const cellSize = tableSlotCellSize(slot, LEGACY_CARD_SIZE);
 	return [
 		{
 			element: 'title',
@@ -1229,9 +1090,8 @@ function fixedSlotChildrenJson(item: TableSlot, assets: TableSvgAssets): TableSv
 		...Array.from({ length: capacity }).map((_, index) => ({
 			element: 'rect',
 			attr: {
-				...fixedSlotCellPosition(slot, index),
-				width: fixedSlotCellSize(slot).width,
-				height: fixedSlotCellSize(slot).height,
+				...tableSlotCellOffset(layout, index, cellSize),
+				...cellSize,
 				rx: 10,
 				fill: '#f8fafc',
 				'fill-opacity': 0.55,
@@ -1242,7 +1102,7 @@ function fixedSlotChildrenJson(item: TableSlot, assets: TableSvgAssets): TableSv
 			}
 		})),
 		...(slot.contents ?? []).flatMap((content, index) => {
-			const position = fixedSlotCellPosition(slot, content.cellIndex ?? index);
+			const position = tableSlotCellOffset(layout, content.cellIndex ?? index, cellSize);
 			return slotContentElementsJson(
 				content,
 				assets,
@@ -1309,7 +1169,6 @@ export function placementToSvgElementJson(
 	const size = placementVisualSize(item, assets);
 	const placement = snapPlacementToGrid(item, size);
 	const kind = item.type;
-	const cardSvg = requirePlacementCardSvg(assets, placement);
 	const attr: Record<string, string | number> = {
 		id: placement.id,
 		[KIND_ATTR]: 'placement',
@@ -1319,13 +1178,37 @@ export function placementToSvgElementJson(
 		[RESIZABLE_ATTR]: 'false',
 		transform: placementTransform(placement, size)
 	};
+	if (placement.variable) attr[VARIABLE_ATTR] = placement.variable;
 	if (placement.type === 'card') {
 		attr[CARD_ATTR] = placement.cardId;
 	}
 	if (placement.type === 'deck') {
+		if (placement.empty) {
+			return {
+				element: 'g',
+				attr: { ...attr, [EMPTY_STACK_ATTR]: 'true', [CARD_IDS_ATTR]: '[]' },
+				children: [
+					{
+						element: 'rect',
+						attr: {
+							x: 0,
+							y: 0,
+							...size,
+							rx: 10,
+							fill: 'transparent',
+							stroke: '#334155',
+							'stroke-width': 3,
+							'stroke-dasharray': '12 8',
+							...lockedAttrs()
+						}
+					}
+				]
+			};
+		}
 		attr[CARD_IDS_ATTR] = JSON.stringify(placement.cardIds);
 		if (placement.shuffle) attr[INITIAL_SHUFFLE_ATTR] = 'true';
 	}
+	const cardSvg = requirePlacementCardSvg(assets, placement);
 	const visual = [
 		...(placement.type === 'deck' ? deckStackElementsJson(size) : []),
 		cardSvgElementJson(cardSvg, size, 0, 0, placement.id)

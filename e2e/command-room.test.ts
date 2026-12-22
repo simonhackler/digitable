@@ -74,7 +74,7 @@ for (const [name, invalid] of Object.entries({
 			expect(room.state.positions.size).toBe(1);
 			room.send('cmd', { commandType: 'draw', payload: { cardId: 'card' } });
 			await expect
-				.poll(() => Array.from(room.state.players.get(room.sessionId)!.hand))
+				.poll(() => Array.from(room.state.players.get(room.sessionId)!.hand.keys()))
 				.toEqual(['card']);
 		} finally {
 			await room.leave();
@@ -95,15 +95,76 @@ test('draws only through the containing stack, keeping every card in one locatio
 		room.send('cmd', { commandType: 'draw', payload: { cardId: 'a' } });
 		room.send('cmd', { commandType: 'draw', payload: { cardId: 'stack' } });
 		await expect
-			.poll(() => Array.from(room.state.players.get(room.sessionId)!.hand))
+			.poll(() => Array.from(room.state.players.get(room.sessionId)!.hand.keys()))
 			.toEqual(['c']);
 		expect(Array.from(room.state.stacks.get('stack')!.componentIds)).toEqual(['a', 'b']);
 		room.send('cmd', { commandType: 'draw', payload: { cardId: 'stack' } });
 		await expect.poll(() => room.state.stacks.size).toBe(0);
 		expect(room.state.positions.get('a')!.visible).toBe(true);
-		expect(Array.from(room.state.players.get(room.sessionId)!.hand)).toEqual(['c', 'b']);
+		expect(Array.from(room.state.players.get(room.sessionId)!.hand.keys())).toEqual(['c', 'b']);
 	} finally {
 		await room.leave();
+	}
+});
+
+test('players have distinct color slots that stay stable when another player leaves', async () => {
+	const first = await new Client(endpoint).create<BoardGameRoomState>('my_room');
+	const second = await new Client(endpoint).joinById<BoardGameRoomState>(first.roomId);
+	try {
+		await expect.poll(() => second.state.players?.size).toBe(2);
+		const slot = second.state.players.get(second.sessionId)!.colorIndex;
+		expect(slot).not.toBe(second.state.players.get(first.sessionId)!.colorIndex);
+		await expect.poll(() => first.state.players.get(second.sessionId)?.colorIndex).toBe(slot);
+
+		await first.leave();
+		await expect.poll(() => second.state.players.size).toBe(1);
+		const third = await new Client(endpoint).joinById<BoardGameRoomState>(second.roomId);
+		try {
+			await expect.poll(() => third.state.players?.size).toBe(2);
+			expect(third.state.players.get(second.sessionId)!.colorIndex).toBe(slot);
+			expect(third.state.players.get(third.sessionId)!.colorIndex).not.toBe(slot);
+		} finally {
+			await third.leave();
+		}
+	} finally {
+		await second.leave();
+	}
+});
+
+test('rotation preserves placement and respects another player’s drag lock', async () => {
+	const first = await new Client(endpoint).create<BoardGameRoomState>('my_room');
+	const second = await new Client(endpoint).joinById<BoardGameRoomState>(first.roomId);
+	try {
+		first.send('cmd', {
+			commandType: 'init',
+			payload: {
+				layoutNodes: [{ id: 'table', kind: 'table', x: 0, y: 0, layout: { mode: 'free' } }],
+				tableItems: [
+					{ ...card, x: 12.5, y: 23.75, parentId: 'table' },
+					{ id: 'stack', type: 'stack', componentIds: ['a', 'b'], x: 0, y: 0 }
+				]
+			}
+		});
+		await expect.poll(() => second.state.stacks?.size).toBe(1);
+		second.send('cmd', { commandType: 'rotate', payload: { componentId: 'card', rotation: -90 } });
+		await expect.poll(() => first.state.positions.get('card')?.rotation).toBe(270);
+		expect(first.state.positions.get('card')).toMatchObject({
+			x: 12.5,
+			y: 23.75,
+			parentId: 'table'
+		});
+		expect(first.state.components.get('card')!.owner).toBe('');
+
+		first.send('cmd', { commandType: 'move', payload: { componentId: 'card', x: 10, y: 10 } });
+		await expect.poll(() => second.state.components.get('card')!.owner).toBe(first.sessionId);
+		second.send('cmd', { commandType: 'rotate', payload: { componentId: 'card', rotation: 0 } });
+		second.send('cmd', { commandType: 'rotate', payload: { componentId: 'stack', rotation: 90 } });
+		await expect.poll(() => first.state.positions.get('stack')?.rotation).toBe(90);
+		expect(first.state.positions.get('card')!.rotation).toBe(270);
+		expect(first.state.components.get('card')!.owner).toBe(first.sessionId);
+	} finally {
+		await second.leave();
+		await first.leave();
 	}
 });
 

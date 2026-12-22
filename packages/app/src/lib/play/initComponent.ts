@@ -60,7 +60,7 @@ export function initComponent(
 	cards: ReadonlyMap<string, ParsedSvg>,
 	component: Component,
 	state: BoardGameRoomState,
-	s: SchemaCallbackProxy<BoardGameRoomState>,
+	s: SchemaCallbackProxy<BoardGameRoomState> | undefined,
 	room: PlayRoom
 ) {
 	const { boardContainer, boardGameItems } = deps;

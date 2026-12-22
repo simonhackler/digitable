@@ -16,7 +16,19 @@
 	import { SvelteMap } from 'svelte/reactivity';
 	import { env } from '$env/dynamic/public';
 	import { createCardLoader } from './pixi-card-loader';
-	import { type BoardGameRoomState } from 'boardgame-server/src/rooms/schema/MyRoomState';
+	import type {
+		BoardGameRoomState,
+		Component
+	} from 'boardgame-server/src/rooms/schema/MyRoomState';
+	import CursorMarker from '$lib/collaboration/cursor-marker.svelte';
+	import { playerColor } from './player-color';
+	import { createAnimator, type Animator } from './animations/animator';
+	import { createCardAnimations } from './animations/card-animations';
+	import { connectRoomAnimations } from './animations/room-animations';
+	import { createTableCamera } from './animations/table-camera';
+	import { pointerRatio as visualPointerRatio, type VisualPose } from './animations/visual-pose';
+	import { connectPlayCursors, type PlayCursor } from './play-cursors.svelte';
+	import { connectPlaySelections } from './play-selections';
 	import { BoardGameItemNew } from '$lib/pixi/item';
 	import * as ContextMenu from '$lib/components/ui/context-menu/index.js';
 	import { initDevtools } from '@pixi/devtools';
@@ -30,7 +42,7 @@
 	import { assert } from '$lib/utils/assert';
 	import type { Attachment } from 'svelte/attachments';
 	import { PressedKeys } from 'runed';
-	import { initComponent } from './initComponent';
+	import { initComponent, type ParsedSvg } from './initComponent';
 	import { installPlayE2EBridge } from './e2e-bridge';
 	import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
 	import type { ProjectSnapshot } from '$lib/collaboration';
@@ -44,13 +56,8 @@
 		type LoadedDeck
 	} from './table-play';
 	import { createTableLayer } from './table-layer';
-	import {
-		findTableSlotAtPoint,
-		tableItemMetadataById,
-		tableSlotAcceptsItem,
-		tableSlotIsFixedLayout,
-		type TableItemMetadata
-	} from './table-slot-rules';
+	import { slotAccepts } from '@svg-table/table';
+	import { findTableSlotAtPoint, tableSlotIsFixedLayout } from './table-slot-rules';
 	import {
 		tableSlotCellCount,
 		tableSlotCellIndexAtPoint,
@@ -59,10 +66,8 @@
 		tableSlotTargetInfo
 	} from './table-geometry';
 	import {
-		applyTableCameraTransform,
 		clampTableItemPose,
 		configureTableItem,
-		configureTableViewport,
 		drawPreviewRect,
 		loadRequiredTable,
 		loadRequiredTableSnapshot,
@@ -74,7 +79,6 @@
 		tableItemCenter,
 		tableItemPose,
 		tableItemRotation,
-		visualPointerRatio,
 		type LocalTable
 	} from './table-surface';
 	import type { ClientPlacement } from './frontend-components/position';
@@ -90,6 +94,8 @@
 		setPlaytestReconnectToken
 	} from './playtest-room-helpers';
 	import type { PlayRoom } from './room-types';
+	import type { RulesChoice, RulesLayout, RulesRequest, RulesView } from '@svg-table/table/rules';
+	import { connectRules } from './rules-session';
 
 	type PlayRoomConnection =
 		| { kind: 'localPlay' }
@@ -105,6 +111,7 @@
 
 	let {
 		projectName,
+		rulesLayout = null,
 		fileSystem = undefined,
 		snapshot = undefined,
 		roomConnection = defaultRoomConnection,
@@ -112,6 +119,7 @@
 		e2e = false
 	}: {
 		projectName: string;
+		rulesLayout?: RulesLayout | null;
 		fileSystem?: FsDir;
 		snapshot?: ProjectSnapshot;
 		roomConnection?: PlayRoomConnection;
@@ -136,7 +144,37 @@
 	}
 
 	let boardGameItems: SvelteMap<string, BoardGameItemNew> = new SvelteMap();
+	const cursors = new SvelteMap<string, PlayCursor>();
+	const players = new SvelteMap<string, { name: string; color: string; count: number }>();
+	const markers = new SvelteMap<string, HTMLElement>();
+	let animator: Animator;
+	let camera: ReturnType<typeof createTableCamera>;
+	let animations: ReturnType<typeof createCardAnimations>;
+	let transitions: ReturnType<typeof connectRoomAnimations>;
+	let rulesView = $state.raw<RulesView | null>(null);
+	let firstCard = $state<string>();
+	const offered = $derived(
+		(rulesView?.choices ?? [])
+			.filter((choice) => choice.type === 'button')
+			.filter((choice) => !firstCard || choice.cardIds?.[0] === firstCard)
+	);
+	let pending = $state(false);
+
+	function playerAnchor(id: string) {
+		const marker = markers.get(id);
+		if (!marker) return;
+		const rect = marker.getBoundingClientRect();
+		const point = new Point();
+		app.renderer.events.mapPositionToPoint(
+			point,
+			rect.x + rect.width / 2,
+			rect.y + rect.height / 2
+		);
+		return { x: point.x, y: point.y, width: 15, height: 21, rotation: 0 };
+	}
+
 	function sendCmd<T extends string, P>(room: PlayRoom, commandType: T, payload: P) {
+		if (rulesLayout) return;
 		room.send('cmd', { commandType, payload });
 	}
 
@@ -159,26 +197,41 @@
 	}
 
 	function handleFlipCard(item: BoardGameItemNew) {
-		console.log(item.id);
-		item.clientFlippable?.flip();
+		const flip = item.clientFlippable;
+		if (!flip) return;
+		const from = animations.pose(item);
+		const previousFace = flip.clientFlippableState.isFaceUp;
+		const contents = item.clientStack?.clientStackState.componentIds;
+		const previousCard = contents?.[previousFace ? 0 : contents.length - 1];
+		flip.flip();
+		if (from && flip.clientFlippableState.isFaceUp !== previousFace) {
+			animations.animate(item, { from, previousFace, previousCard, duration: 200, arc: 5 });
+			transitions.predict(item);
+		}
 		closeContextMenu();
 	}
 
 	let boardContainer: Container;
 	let handContainer: HandContainer;
 	let fixedSlotLayout: FixedSlotLayout | null = null;
-	let tableLayer: Container | null = null;
 	let strokeLayer: StrokeLayer;
 	let tableDropPreviewLayer: Graphics | null = null;
 	let stackDropPreviewLayer: Graphics | null = null;
 	let movingCardLayer: RenderLayer | null = null;
-	let tableWorldOffset = { x: 0, y: 0 };
-
-	// let viewport: Viewport;
-	let tableItemMetadata: Map<string, TableItemMetadata> = new SvelteMap();
 
 	let hoverItem: BoardGameItemNew | null = null;
 	let selectionManager = new SelectionManager();
+	function highlightChoices() {
+		if (!rulesView || pending) return;
+		const targets: BoardGameItemNew[] = [];
+		for (const choice of offered) {
+			const id = choice.cardIds?.[firstCard ? 1 : 0];
+			const item = id && boardGameItems.get(id);
+			if (item) targets.push(item);
+		}
+		return selectionManager.highlightTargets(targets);
+	}
+	$effect(highlightChoices);
 	let activeTool = $state<PlayTool>('select');
 	const penWidthMin = 0.25;
 	const penWidthMax = 10;
@@ -187,7 +240,6 @@
 	let selectedStrokeId = $state<string | null>(null);
 	let notesOpen = $state(false);
 	let notesHaveDraft = $state(false);
-	let cameraRotationValue = 0;
 	let cameraRotation = $state(0);
 	const keys = new PressedKeys();
 
@@ -226,39 +278,40 @@
 		selectedStrokeId = null;
 	}
 
-	keys.onKeys('Escape', () => {
-		closeContextMenu();
-		selectTool('select');
-	});
-	keys.onKeys('F', () => {
-		selectionManager.forEach((item) => handleFlipCard(item));
-	});
-	keys.onKeys('D', () => {
-		handleDrawSelection();
-	});
-	keys.onKeys('S', () => {
-		selectionManager.forEach((item) => handleShuffleStack(item));
-	});
-	keys.onKeys('Q', () => {
-		rotateSelectedItems(-90);
-	});
-	keys.onKeys('E', () => {
-		rotateSelectedItems(90);
-	});
-	keys.onKeys('P', () => {
-		selectTool('pen');
-	});
-	keys.onKeys('V', () => {
-		selectTool('select');
-	});
-	keys.onKeys('Delete', () => {
-		deleteSelectedStroke();
-	});
 	keys.onKeys('alt', () => {
-		if (hoverItem) {
-			previewer.showPreview(hoverItem);
-		}
+		if (hoverItem) previewer.showPreview(hoverItem);
 	});
+	if (!untrack(() => rulesLayout)) {
+		keys.onKeys('Escape', () => {
+			closeContextMenu();
+			selectTool('select');
+		});
+		keys.onKeys('F', () => {
+			selectionManager.forEach((item) => handleFlipCard(item));
+		});
+		keys.onKeys('D', () => {
+			handleDrawSelection();
+		});
+		keys.onKeys('S', () => {
+			selectionManager.forEach((item) => handleShuffleStack(item));
+		});
+		keys.onKeys('Q', () => {
+			rotateSelectedItems(-90);
+		});
+		keys.onKeys('E', () => {
+			rotateSelectedItems(90);
+		});
+		keys.onKeys('P', () => {
+			selectTool('pen');
+		});
+		keys.onKeys('V', () => {
+			selectTool('select');
+		});
+		keys.onKeys('Delete', () => {
+			deleteSelectedStroke();
+		});
+		keys.onKeys('G', () => {});
+	}
 
 	type DragState = {
 		originGlobalX: number;
@@ -270,24 +323,54 @@
 		dragType: 'marquee' | 'selection' | 'handToBoard' | 'strokeDraft';
 		startPositions?: Map<string, ClientPlacement>;
 		visualPointerRatios?: Map<string, { x: number; y: number }>;
+		grabbed?: { item: BoardGameItemNew; pose: VisualPose };
 	} | null;
 
 	let drag: DragState = null;
 
-	function tableForPlay(): Table {
-		return localTable.table;
+	function playChoice(item: BoardGameItemNew, slotId?: string) {
+		return rulesView?.choices.find(
+			(choice) =>
+				choice.type === 'play' &&
+				choice.cardId === item.id &&
+				(slotId === undefined || choice.targetNodeId === slotId)
+		);
 	}
 
-	function metadataForTableItem(item: BoardGameItemNew): TableItemMetadata {
-		const metadata = tableItemMetadata.get(item.id);
-		if (metadata) return metadata;
-		return {
-			id: item.id,
-			type: item.clientStack ? 'stack' : 'card',
-			componentIds: item.clientStack
-				? [...item.clientStack.clientStackState.componentIds]
-				: [item.id]
-		};
+	function resetRulesSelection() {
+		drag = null;
+		firstCard = undefined;
+		clearMovingCardLayer();
+		clearTableDropPreview();
+		selectionManager.clear();
+	}
+
+	function submitChoice(choice: RulesChoice) {
+		if (pending || !rulesView?.choices.includes(choice)) return;
+		if (drag && choice.type === 'button') return;
+		pending = true;
+		resetRulesSelection();
+		room.send('rules:move', { revision: rulesView.revision, id: choice.id } satisfies RulesRequest);
+	}
+
+	function playAt(item: BoardGameItemNew, point: Point) {
+		const slot = findTableSlotAtPoint(tableForPlay(), point);
+		const cell = slot && tableSlotCellIndexAtPoint(slot, point);
+		const choice =
+			slot &&
+			((cell !== null && playChoice(item, tableSlotTargetId(slot, cell))) ||
+				playChoice(item, slot.id));
+		if (!choice) {
+			resetRulesSelection();
+			return false;
+		}
+		transitions.remember(item);
+		submitChoice(choice);
+		return true;
+	}
+
+	function tableForPlay(): Table {
+		return localTable.table;
 	}
 
 	function rectFromBounds(bounds: ReturnType<Container['getBounds']>) {
@@ -300,39 +383,8 @@
 		};
 	}
 
-	function tableLayers(): Array<Container | Graphics | null | undefined> {
-		return [tableLayer, boardContainer, tableDropPreviewLayer, movingCardLayer];
-	}
-
-	function applyCurrentTableCameraTransform(table = tableForPlay()) {
-		applyTableCameraTransform({
-			table,
-			cameraRotation: cameraRotationValue,
-			tableWorldOffset,
-			containers: tableLayers()
-		});
-	}
-
-	function configureCurrentTableViewport(table = tableForPlay()) {
-		tableWorldOffset = configureTableViewport({
-			app,
-			viewport,
-			table,
-			cameraRotation: cameraRotationValue,
-			containers: tableLayers()
-		});
-	}
-
-	function rotateCamera(delta: number) {
-		cameraRotationValue = normalizeRotation(cameraRotationValue + delta);
-		cameraRotation = cameraRotationValue;
-		configureCurrentTableViewport();
-	}
-
-	function resetCameraRotation() {
-		cameraRotationValue = 0;
-		cameraRotation = cameraRotationValue;
-		configureCurrentTableViewport();
+	function rotateCamera(delta: -90 | 0 | 90) {
+		if (camera) cameraRotation = camera.rotate(delta);
 	}
 
 	function tableItemParentId(item: BoardGameItemNew) {
@@ -346,6 +398,10 @@
 
 	function canRotateItem(item: BoardGameItemNew) {
 		if (!item.clientPosition) return false;
+		const { component, sessionId } = item.clientPosition.sharedValues;
+		if (component.owner && component.owner !== sessionId) return false;
+		const position = item.clientPosition.clientPositionState;
+		if (!position.visible || position.locked) return false;
 		if (handContainer.hasItem(item)) return false;
 		if (tableItemFixedSlot(item)) return false;
 		return true;
@@ -355,9 +411,12 @@
 		if (drag) return;
 		for (const item of selectionManager.values()) {
 			if (!canRotateItem(item)) continue;
+			const from = animations.pose(item);
 			const rotation = normalizeRotation(tableItemRotation(item) + delta);
 			setTableItemRotation(item, rotation);
-			item.clientPosition?.moveEnd(tableItemPlacement(item, tableTargetNodeId(item), rotation));
+			sendCmd(room, 'rotate', { componentId: item.id, rotation });
+			if (from) animations.animate(item, { from, duration: 140 });
+			transitions.predict(item);
 		}
 		strokeLayer?.refreshAll();
 	}
@@ -395,13 +454,38 @@
 		return firstAvailableFixedSlotCell(slot, item);
 	}
 
-	function drawTableDropPreview(item: BoardGameItemNew, point: { x: number; y: number }) {
+	function drawTableDropPreview(item: BoardGameItemNew, point?: { x: number; y: number }) {
 		const table = tableForPlay();
 		if (!tableDropPreviewLayer) return;
 
 		tableDropPreviewLayer.clear();
-		const slot = findTableSlotAtPoint(table, point);
-		if (!slot) return;
+		const slot = point && findTableSlotAtPoint(table, point);
+		if (rulesLayout) {
+			const hovered = slot && point ? tableSlotCellIndexAtPoint(slot, point) : null;
+			const cellId = slot && hovered !== null ? tableSlotTargetId(slot, hovered) : undefined;
+			const active = cellId && playChoice(item, cellId);
+			for (const choice of rulesView?.choices ?? []) {
+				if (choice.type !== 'play' || choice.cardId !== item.id) continue;
+				if (active && choice !== active) continue;
+				const target = tableSlotTargetInfo(table, choice.targetNodeId);
+				if (!target) continue;
+				const rect =
+					target.cellIndex === null
+						? { ...target.slot, rotation: target.slot.rotation ?? 0 }
+						: tableSlotCellRect(target.slot, target.cellIndex);
+				drawPreviewRect(tableDropPreviewLayer, rect, true);
+			}
+			if (slot && !active && !playChoice(item, slot.id))
+				drawPreviewRect(
+					tableDropPreviewLayer,
+					hovered === null
+						? { ...slot, rotation: slot.rotation ?? 0 }
+						: tableSlotCellRect(slot, hovered),
+					false
+				);
+			return;
+		}
+		if (!slot || !point) return;
 
 		const cellIndex = fixedSlotDropCellIndex(slot, item, point);
 		const accepted = canPlaceItemInTableSlot(item, slot.id, cellIndex);
@@ -476,16 +560,12 @@
 		return target ? normalizeRotation(target.slot.rotation ?? 0) : tableItemRotation(item);
 	}
 
-	function tableItemPlacement(
-		item: BoardGameItemNew,
-		parentId: string,
-		rotation = tableItemCommandRotation(item)
-	): ClientPlacement {
+	function tableItemPlacement(item: BoardGameItemNew, parentId: string): ClientPlacement {
 		const position = tableItemCommandPosition(item);
 		return {
 			x: position.x,
 			y: position.y,
-			rotation,
+			rotation: tableItemCommandRotation(item),
 			parentId,
 			visible: item.visible
 		};
@@ -520,7 +600,7 @@
 	function returnTableCardToHand(item: BoardGameItemNew) {
 		if (!handContainer.hasItem(item)) {
 			item.parent?.removeChild(item);
-			handContainer.addItem(item);
+			animations.reflow(handContainer.boardGameItems, () => handContainer.addItem(item));
 		} else {
 			item.x = 0;
 			item.y = 0;
@@ -538,7 +618,8 @@
 	): boolean {
 		const slot = tableSlotById(slotId);
 		if (!slot) return false;
-		if (!tableSlotAcceptsItem(slot, metadataForTableItem(item))) return false;
+		const deck = item.clientPosition?.sharedValues.component.componentName;
+		if (!slotAccepts(slot, deck, item.clientStack ? undefined : item.id)) return false;
 
 		if (tableSlotIsFixedLayout(slot)) {
 			if (cellIndex === null) return false;
@@ -627,6 +708,8 @@
 
 	function findTopLevelItem(curr: Container) {
 		while (curr != viewport && curr != app.stage) {
+			const moving = animations?.target(curr);
+			if (moving) return moving;
 			if (
 				curr instanceof BoardGameItemNew &&
 				curr.parent &&
@@ -674,7 +757,7 @@
 		return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
 	}
 
-	function tryStackSelection(point: { x: number; y: number }): boolean {
+	function tryStacking(point: { x: number; y: number }): boolean {
 		if (!keys.has('Shift')) return false;
 		if (selectionManager.size !== 1) return false;
 		const iterator = selectionManager.values();
@@ -685,11 +768,12 @@
 		if (!target) return false;
 
 		fixedSlotLayout?.detachItemToBoard(item);
+		transitions.remember(item);
+		animations.cancel(item.id);
 		item.clientPosition?.applyLocalPlacement(tableItemPlacement(item, TABLE_NODE_ID));
 		const targetPosition = tableItemCommandPosition(target);
 		sendCmd(room, 'stack', {
-			sourceId: item.id,
-			targetId: target.id,
+			ids: [target.id, item.id],
 			x: targetPosition.x,
 			y: targetPosition.y
 		});
@@ -732,34 +816,33 @@
 	}
 
 	async function initEditor(app: Application<Renderer>, previewer: PreviewHelper) {
-		// viewport = createViewport(app, {
-		// 	worldWidth: localTable.table.table.width,
-		// 	worldHeight: localTable.table.table.height,
-		// 	minScale: 0.2
-		// });
-
 		app.stage.eventMode = 'static';
-
-		function resizeViewportToScreen() {
-			app.stage.hitArea = app.screen;
-			configureCurrentTableViewport(localTable.table);
-		}
-		resizeViewportToScreen();
-		app.renderer.on('resize', resizeViewportToScreen);
-
-		tableLayer = await createTableLayer(localTable);
+		const tableLayer = await createTableLayer(localTable);
 		viewport.addChild(tableLayer);
-		configureCurrentTableViewport(localTable.table);
 
 		boardContainer = new Container();
-		applyCurrentTableCameraTransform(localTable.table);
 		viewport.addChild(boardContainer);
 		fixedSlotLayout = new FixedSlotLayout(localTable.table, boardContainer);
 		tableDropPreviewLayer = new Graphics();
 		tableDropPreviewLayer.eventMode = 'none';
 		tableDropPreviewLayer.interactiveChildren = false;
 		viewport.addChild(tableDropPreviewLayer);
-		applyCurrentTableCameraTransform(localTable.table);
+		movingCardLayer = new RenderLayer();
+		viewport.addChild(movingCardLayer);
+		animator = createAnimator(app.ticker);
+		camera = createTableCamera(
+			app,
+			viewport,
+			localTable.table,
+			[boardContainer, tableLayer, tableDropPreviewLayer, movingCardLayer],
+			animator
+		);
+		function resizeViewportToScreen() {
+			app.stage.hitArea = app.screen;
+			camera.fit();
+		}
+		resizeViewportToScreen();
+		app.renderer.on('resize', resizeViewportToScreen);
 
 		const screenContainer = new Container();
 		const updateScreenContainerLayout = () => {
@@ -774,17 +857,21 @@
 		updateScreenContainerLayout();
 		app.renderer.on('resize', updateScreenContainerLayout);
 
+		if (!rulesLayout && roomConnection.kind === 'privatePlaytest')
+			app.stage.addChild(selectionManager.remoteLayer);
 		app.stage.addChild(screenContainer);
 
 		handContainer = new HandContainer(app);
 		screenContainer.addChild(handContainer.container);
 		strokeLayer = new StrokeLayer(boardGameItems, handContainer);
-		app.ticker.add(() => {
-			for (const item of boardGameItems.values()) {
-				if (item.isInHand) continue;
-				item.clientPosition?.tick();
-			}
-		});
+		if (!rulesLayout)
+			app.ticker.add(() => {
+				for (const item of boardGameItems.values()) {
+					if (item.isInHand || (drag?.dragType === 'handToBoard' && selectionManager.has(item)))
+						continue;
+					item.clientPosition?.tick();
+				}
+			});
 
 		const width = 200;
 		const height = 200;
@@ -803,6 +890,7 @@
 		marquee.visible = false;
 
 		function endDrag(e: FederatedPointerEvent) {
+			if (rulesLayout && e.button !== 0) return;
 			if (strokeLayer?.isDrawing) {
 				const stroke = strokeLayer.finishDraft();
 				if (stroke) {
@@ -841,13 +929,14 @@
 					marquee.height
 				);
 				for (const item of boardGameItems.values()) {
+					if (!item.visible || !item.renderable) continue;
 					const itemBounds = item.getBounds();
 					if (selectionRect.intersects(new Rectangle().copyFromBounds(itemBounds))) {
 						selectionManager.select(item);
 					}
 				}
 			} else if (drag.dragType == 'selection') {
-				const stacked = tryStackSelection(e.global);
+				const stacked = tryStacking(e.global);
 				if (!drag.hasMoved && !stacked) {
 					for (const c of selectionManager.values()) {
 						if (handContainer.hasItem(c)) {
@@ -859,7 +948,10 @@
 				} else {
 					for (const c of selectionManager.values()) {
 						if (!stacked) {
-							commitTableDrop(c, false, drag.startPositions?.get(c.id));
+							const from = animations.pose(c);
+							const accepted = commitTableDrop(c, false, drag.startPositions?.get(c.id));
+							if (from) animations.animate(c, { from, duration: accepted ? 150 : 200, lift: 4 });
+							transitions.predict(c);
 						}
 						c.cursor = 'pointer';
 					}
@@ -874,15 +966,30 @@
 					}
 				} else {
 					const dropPoint = boardContainer.toLocal(e.global);
-					const stacked = tryStackSelection(e.global);
+					const stacked = !rulesLayout && tryStacking(e.global);
 					for (const c of selectionManager.values()) {
-						if (handContainer.hasItem(c)) {
+						const from = animations.pose(c);
+						if (rulesLayout) {
+							if (playAt(c, dropPoint)) {
+								c.cursor = 'pointer';
+								continue;
+							}
+							returnTableCardToHand(c);
+						} else if (handContainer.hasItem(c)) {
 							c.x = 0;
 							c.y = 0;
 						} else if (!stacked) {
 							commitTableDrop(c, true, drag.startPositions?.get(c.id), {
 								x: dropPoint.x,
 								y: dropPoint.y
+							});
+						}
+						if (!stacked && from) {
+							animations.animate(c, {
+								from,
+								duration: c.positionManagedByLayout ? 150 : 200,
+								lift: 5,
+								arc: c.isInHand ? 12 : 0
 							});
 						}
 						c.cursor = 'pointer';
@@ -895,7 +1002,7 @@
 			}
 			drag = null;
 			clearMovingCardLayer();
-			clearTableDropPreview();
+			if (!rulesLayout || !selectionManager.size) clearTableDropPreview();
 			clearStackDropPreview();
 		}
 
@@ -904,9 +1011,6 @@
 		stackDropPreviewLayer.eventMode = 'none';
 		stackDropPreviewLayer.interactiveChildren = false;
 		app.stage.addChild(stackDropPreviewLayer);
-		movingCardLayer = new RenderLayer();
-		viewport.addChild(movingCardLayer);
-		applyCurrentTableCameraTransform(localTable.table);
 
 		app.stage.on('pointermove', (e) => {
 			previewer.updatePointer(e.global.x, e.global.y);
@@ -933,6 +1037,17 @@
 					drag.clickThreshold
 			) {
 				drag.hasMoved = true;
+				if (drag.grabbed) {
+					// Start the drag at the travelling card, not the layout position
+					// behind it. A click without motion lets the flight finish.
+					const { item, pose } = drag.grabbed;
+					animations.cancel(item.id);
+					const target = animations.pose(item);
+					if (target) {
+						drag.startGlobalX += target.x - pose.x;
+						drag.startGlobalY += target.y - pose.y;
+					}
+				}
 				if (drag.dragType === 'selection') {
 					prepareSelectionForBoardDrag();
 				}
@@ -943,6 +1058,7 @@
 				const height = e.global.y - drag.startGlobalY + e.globalY - marquee.y;
 				marquee.resize(width, height);
 			} else if (drag.dragType == 'selection') {
+				if (!drag.hasMoved) return;
 				for (const boardItem of selectionManager.values()) {
 					if (boardItem.clientPosition) {
 						const pointer = boardContainer.toLocal(e.global);
@@ -963,6 +1079,7 @@
 					}
 				}
 			} else if (drag.dragType == 'handToBoard') {
+				if (!drag.hasMoved) return;
 				for (const boardItem of selectionManager.values()) {
 					if (handContainer.hasItem(boardItem)) {
 						const deltaX = e.global.x - drag.startGlobalX;
@@ -978,17 +1095,24 @@
 
 							const pointerRatio =
 								drag.visualPointerRatios?.get(boardItem.id) ??
-								visualPointerRatio(app, boardItem, e.global);
-							const liftedFromHand = e.global.y < drag.originGlobalY - drag.clickThreshold;
+								visualPointerRatio(animations.pose(boardItem), e.global);
+							const liftedFromHand =
+								e.global.y < drag.originGlobalY - drag.clickThreshold ||
+								(drag.grabbed &&
+									!handContainer.container.getBounds().containsPoint(e.global.x, e.global.y));
 
 							if (liftedFromHand) {
-								handContainer.removeItem(boardItem);
+								const from =
+									drag.grabbed?.item === boardItem ? drag.grabbed.pose : animations.pose(boardItem);
+								animations.reflow(handContainer.boardGameItems, () =>
+									handContainer.removeItem(boardItem)
+								);
 								boardContainer.addChild(boardItem);
 								movingCardLayer?.attach(boardItem);
 								boardItem.rotation = 0;
 								boardItem.pivot.set(0, 0);
 								boardItem.alpha = 1.0;
-								setTableItemRotation(boardItem, normalizeRotation(-cameraRotationValue));
+								setTableItemRotation(boardItem, normalizeRotation(-cameraRotation));
 								configureTableItem(boardItem);
 
 								drag.startGlobalX = e.global.x;
@@ -1000,12 +1124,19 @@
 									pointer: e.global,
 									ratio: pointerRatio
 								});
+								if (from)
+									animations.animate(boardItem, {
+										from,
+										grip: pointerRatio,
+										lift: 6,
+										duration: 100
+									});
 							}
 						}
 					} else {
 						const pointerRatio =
 							drag.visualPointerRatios?.get(boardItem.id) ??
-							visualPointerRatio(app, boardItem, e.global);
+							visualPointerRatio(animations.pose(boardItem), e.global);
 						setTableItemVisualPointUnderPointer({
 							boardContainer,
 							table: tableForPlay(),
@@ -1017,11 +1148,12 @@
 				}
 			}
 			const stackPreview =
+				!rulesLayout &&
 				(drag.dragType === 'selection' || drag.dragType === 'handToBoard') &&
 				updateStackDropPreview(e.global);
 			if (!stackPreview) {
 				const previewItem = selectionManager.values().next().value as BoardGameItemNew | undefined;
-				if (previewItem && !handContainer.hasItem(previewItem)) {
+				if (previewItem && (rulesLayout || !handContainer.hasItem(previewItem))) {
 					const previewPoint =
 						drag.dragType === 'handToBoard'
 							? boardContainer.toLocal(e.global)
@@ -1040,6 +1172,39 @@
 		app.stage.on('pointerupoutside', endDrag);
 		app.stage.on('pointerdown', (e) => {
 			const boardItem = findTopLevelItem(e.target);
+			if (rulesLayout) {
+				if (pending || drag || e.button !== 0) return;
+				if (!boardItem || !handContainer.hasItem(boardItem)) {
+					if (firstCard || offered.some((choice) => choice.cardIds?.length)) {
+						const matches = offered.filter(
+							(choice) => boardItem && choice.cardIds?.[firstCard ? 1 : 0] === boardItem.id
+						);
+						const match = matches[0];
+						if (!boardItem || !match) {
+							resetRulesSelection();
+							return;
+						}
+						if (!firstCard && match.cardIds?.length === 2) {
+							firstCard = boardItem.id;
+							selectionManager.selectOnly(boardItem);
+							return;
+						}
+						if (matches.length === 1) submitChoice(match);
+						return;
+					}
+					const source = selectionManager.values().next().value;
+					if (source) playAt(source, boardContainer.toLocal(e.global));
+					return;
+				}
+				if (!playChoice(boardItem)) {
+					resetRulesSelection();
+					return;
+				}
+				drawTableDropPreview(boardItem);
+			}
+			const moving = animations.target(e.target);
+			const grabbed = moving && animations.pose(moving);
+			if (boardItem && !grabbed) animations.cancel(boardItem.id);
 			if (e.button === 2) {
 				if (boardItem) handleRightClick(e);
 				return;
@@ -1079,7 +1244,7 @@
 			selectedStrokeId = null;
 
 			if (boardItem) {
-				if (e.ctrlKey) {
+				if (!rulesLayout && e.ctrlKey) {
 					if (selectionManager.has(boardItem) && e.button === 1) {
 						selectionManager.deselect(boardItem);
 					} else {
@@ -1101,6 +1266,7 @@
 			}
 
 			drag = {
+				grabbed: moving && grabbed ? { item: moving, pose: grabbed } : undefined,
 				originGlobalX: e.global.x,
 				originGlobalY: e.global.y,
 				startGlobalX: e.global.x,
@@ -1117,7 +1283,7 @@
 				visualPointerRatios: new Map(
 					[...selectionManager.values()].map((item) => [
 						item.id,
-						visualPointerRatio(app, item, e.global)
+						visualPointerRatio(animations.pose(item), e.global)
 					])
 				)
 			};
@@ -1136,6 +1302,15 @@
 	}
 
 	async function createRoom() {
+		if (rulesLayout) {
+			assert(
+				roomConnection.kind === 'privatePlaytest' && roomConnection.room,
+				'Rules require a playtest room'
+			);
+			connectSurface(roomConnection.room, new Map());
+			return roomConnection.room;
+		}
+		assert(cardLoader, 'Missing card loader');
 		const tableDeckNames = tableReferencedDeckNames(localTable.table);
 		const loadedDecks: LoadedDeck[] = await Promise.all(
 			Array.from(tableDeckNames)
@@ -1149,7 +1324,6 @@
 			loadedDecks.flatMap((deck) => deck.cards.map((card) => [card.id, card] as const))
 		);
 		const tablePlayPlan = buildTablePlayPlan(localTable.table, loadedDecks);
-		tableItemMetadata = new SvelteMap(tableItemMetadataById(tablePlayPlan));
 		const privatePlaytest = roomConnection.kind === 'privatePlaytest' ? roomConnection : null;
 		let room: PlayRoom | null = null;
 		if (!privatePlaytest) {
@@ -1181,8 +1355,15 @@
 				room.reconnectionToken
 			);
 		}
-		let s = getStateCallbacks(room);
-		strokeLayer.connect(room, s);
+		connectSurface(room, cards);
+		sendCmd(room, 'init', buildTableInitPayload(tablePlayPlan));
+		return room;
+	}
+
+	function connectSurface(room: PlayRoom, cards: Map<string, ParsedSvg>) {
+		const s = rulesLayout ? undefined : getStateCallbacks(room);
+		if (s) strokeLayer.connect(room, s);
+		animations = createCardAnimations(app, cards, animator);
 
 		function refreshTableItemPlacement(componentId: string) {
 			const boardItem = boardGameItems.get(componentId);
@@ -1200,7 +1381,7 @@
 			});
 		}
 
-		s(room.state).components.onAdd((component, _index) => {
+		function add(component: Component, state: BoardGameRoomState) {
 			initComponent(
 				{
 					boardContainer,
@@ -1209,19 +1390,23 @@
 				},
 				cards,
 				component,
-				room.state,
+				state,
 				s,
 				room
 			);
-			boardGameItems.get(component.id)?.clientPosition?.onPositionChanged.subscribe(() => {
-				if (!drag) refreshTableItemPlacement(component.id);
+			const item = boardGameItems.get(component.id);
+			item?.clientPosition?.onPositionChanged.subscribe(() => {
+				if (!drag || !selectionManager.has(item)) refreshTableItemPlacement(component.id);
 			});
+			item?.clientPosition?.onLeavingPlacement.subscribe(() => transitions?.remember(item));
 			refreshTableItemPlacement(component.id);
 			strokeLayer.refreshAll();
-		});
-		s(room.state).components.onRemove((component, _key) => {
+		}
+		function remove(component: Component) {
 			const boardItem = boardGameItems.get(component.id);
 			if (!boardItem) return;
+			transitions?.remember(boardItem);
+			animations.cancel(component.id);
 			selectionManager.setHover(null);
 			selectionManager.deselect(boardItem);
 			fixedSlotLayout?.forgetItem(boardItem);
@@ -1229,21 +1414,82 @@
 			boardItem.destroy({ children: true });
 			boardGameItems.delete(component.id);
 			strokeLayer.refreshAll();
+		}
+		const shared = {
+			animations,
+			items: boardGameItems,
+			hand: handContainer,
+			marker: playerAnchor,
+			refreshPlayers() {
+				if (roomConnection.kind !== 'privatePlaytest') return;
+				const members = room.state.players;
+				for (const id of players.keys()) {
+					if (!members.has(id)) players.delete(id);
+				}
+				for (const [id, player] of members) {
+					if (id === room.sessionId) continue;
+					const current = players.get(id);
+					if (current?.count === player.hand.size && current.name === player.name) continue;
+					players.set(id, {
+						name: player.name,
+						color: playerColor(player.colorIndex),
+						count: player.hand.size
+					});
+				}
+			},
+			beforeDraw(item: BoardGameItemNew) {
+				selectionManager.deselect(item);
+				fixedSlotLayout?.forgetItem(item);
+			}
+		};
+		if (!s) {
+			transitions = connectRules({
+				...shared,
+				room,
+				cards,
+				add,
+				remove,
+				view(view) {
+					// A new view can arrive while a card is lifted out of its hand wrapper.
+					const lifted = drag?.hasMoved && selectionManager.values().next().value;
+					if (lifted) {
+						const stillHeld = Object.values(view.table.nodes).some(
+							(node) =>
+								node.hand?.owner === view.seat && node.container?.children.includes(lifted.id)
+						);
+						if (stillHeld) returnTableCardToHand(lifted);
+					}
+					resetRulesSelection();
+					selectionManager.setHover(null);
+					hoverItem = null;
+					previewer.hidePreview();
+					rulesView = view;
+					pending = false;
+				}
+			});
+			return;
+		}
+		s(room.state).components.onAdd((component) => add(component, room.state));
+		s(room.state).components.onRemove(remove);
+		transitions = connectRoomAnimations(room, {
+			...shared,
+			refreshStrokes: () => strokeLayer.refreshAll()
 		});
-		sendCmd(room, 'init', buildTableInitPayload(tablePlayPlan));
-		return room;
 	}
 
 	let localTable: LocalTable;
 	let room: PlayRoom;
 
 	async function loadTable() {
+		if (rulesLayout) return { data: rulesLayout, error: null };
 		const source = projectSource();
 		return 'rootUrl' in source
 			? loadRequiredTableSnapshot(source)
 			: loadRequiredTable({ fileSystem: source, projectName });
 	}
-	const cardLoader = untrack(() => createCardLoader(projectName, projectSource()));
+	const cardLoader = untrack(() =>
+		rulesLayout ? null : createCardLoader(projectName, projectSource())
+	);
 	const [loadedTable, application] = await Promise.all([loadTable(), initApp()]);
 	const tableData = loadedTable.data;
 	const tableBlockMessage = loadedTable.error?.message;
@@ -1272,16 +1518,31 @@
 			app.canvas.style.height = '100%';
 			app.resizeTo = resizeTarget;
 			app.resize();
+			const disconnectCursors =
+				!rulesLayout && roomConnection.kind === 'privatePlaytest'
+					? connectPlayCursors(room, app, boardContainer, handContainer.container, cursors)
+					: null;
+			const disconnectSelections =
+				!rulesLayout && roomConnection.kind === 'privatePlaytest'
+					? connectPlaySelections(
+							room,
+							app,
+							boardGameItems,
+							selectionManager,
+							animations.flightPose
+						)
+					: null;
 			if (isE2EMode() && !playE2EBridge) {
 				playE2EBridge = installPlayE2EBridge(
 					app,
 					boardGameItems,
 					handContainer,
 					strokeLayer,
+					selectionManager,
 					viewport,
 					localTable.table,
 					(point) => boardContainer?.toGlobal(new Point(point.x, point.y)) ?? null,
-					() => cameraRotationValue
+					() => normalizeRotation(boardContainer.angle)
 				);
 			}
 			const resizeObserver = new ResizeObserver(() => {
@@ -1289,6 +1550,10 @@
 			});
 			resizeObserver.observe(resizeTarget);
 			return () => {
+				disconnectCursors?.();
+				disconnectSelections?.();
+				transitions?.destroy();
+				animator.destroy();
 				resizeObserver.disconnect();
 				playE2EBridge?.clear();
 				playE2EBridge = null;
@@ -1322,7 +1587,7 @@
 			rotateCamera(90);
 		} else if (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0') {
 			e.preventDefault();
-			resetCameraRotation();
+			rotateCamera(0);
 		}
 	}
 
@@ -1334,7 +1599,7 @@
 	onDestroy(() => {
 		document.removeEventListener('contextmenu', blockNativeContextMenu);
 		window.removeEventListener('keydown', handleCameraShortcut);
-		cardLoader.destroy();
+		cardLoader?.destroy();
 		room?.leave();
 	});
 
@@ -1363,33 +1628,11 @@
 
 		selectionManager.clear();
 		for (const item of selectedItems) {
-			handleDrawCard(item);
+			if (!handContainer.hasItem(item)) sendCmd(room, 'draw', { cardId: item.id });
 		}
 		for (const item of nextSelection) {
 			if (!item.destroyed && !handContainer.hasItem(item)) selectionManager.select(item);
 		}
-	}
-
-	function handleDrawCard(item: BoardGameItemNew) {
-		const stack = item.clientStack;
-		const ogId = item.id;
-		if (stack) {
-			const flippable = item.clientFlippable;
-			let id = stack.clientStackState.componentIds[stack.clientStackState.componentIds.length - 1];
-			if (flippable && flippable.clientFlippableState.isFaceUp) {
-				id = stack.clientStackState.componentIds[0];
-			}
-			const newItem = boardGameItems.get(id);
-			assert(newItem, 'item is empty');
-			newItem.visible = true;
-			newItem.renderable = true;
-			item = newItem;
-		} else {
-			fixedSlotLayout?.forgetItem(item);
-		}
-		handContainer.addItem(item);
-		sendCmd(room, 'draw', { cardId: ogId });
-		strokeLayer.refreshAll();
 	}
 
 	function handleShuffleStack(item: BoardGameItemNew) {
@@ -1431,63 +1674,137 @@
 			{@attach attachApp(app)}
 		></div>
 
+		{#if rulesView}
+			<div
+				class="bg-background/90 absolute top-3 right-3 flex max-h-[75dvh] max-w-xs flex-wrap items-center gap-2 overflow-auto rounded-md border px-3 py-2 text-sm shadow-sm"
+			>
+				<span role="status" aria-label="Game status">{rulesView.status}</span>
+				{#if firstCard}
+					<button type="button" class="underline" onclick={resetRulesSelection}
+						>Cancel selection</button
+					>
+				{/if}
+				{#each offered as choice (choice.id)}
+					<button
+						type="button"
+						class="bg-primary text-primary-foreground rounded-sm px-3 py-1 disabled:opacity-50"
+						disabled={pending}
+						onclick={() => submitChoice(choice)}>{choice.label}</button
+					>
+				{/each}
+			</div>
+		{/if}
+
+		{#if players.size}
+			<div
+				class="pointer-events-none absolute top-16 right-3 left-3 flex flex-wrap gap-2 lg:top-3 lg:right-auto lg:max-w-[calc(50%-11rem)]"
+			>
+				{#each players as [id, player] (id)}
+					<div
+						class="bg-background/90 flex items-center gap-2 rounded-md border px-2 py-1 text-sm shadow-sm"
+						{@attach (node) => {
+							markers.set(id, node);
+							return () => {
+								markers.delete(id);
+							};
+						}}
+					>
+						<MousePointer2Icon
+							class="size-4 shrink-0"
+							color={player.color}
+							fill={player.color}
+							aria-hidden="true"
+						/>
+						<span class="max-w-32 truncate">{player.name}</span>
+						{#if !rulesLayout}
+							<span
+								class="rounded-sm border px-1 text-xs font-medium tabular-nums"
+								style:border-color={player.color}
+								aria-label={`${player.name} hand`}
+								role="status">{player.count}</span
+							>
+						{/if}
+					</div>
+				{/each}
+			</div>
+		{/if}
+
+		{#if cursors.size}
+			<div class="pointer-events-none absolute inset-0 overflow-hidden">
+				{#each cursors as [id, cursor] (id)}
+					{#if cursor.transform}
+						<div
+							class="absolute top-0 left-0"
+							style:transform={cursor.transform}
+							role="img"
+							aria-label={`${cursor.name} cursor`}
+						>
+							<CursorMarker name={cursor.name} color={cursor.color} />
+						</div>
+					{/if}
+				{/each}
+			</div>
+		{/if}
+
 		<div
 			class="bg-background/90 absolute top-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-md border p-1 shadow-sm backdrop-blur"
 			role="toolbar"
 			aria-label="Play tools"
 		>
-			<button
-				type="button"
-				aria-label="Select tool"
-				aria-pressed={activeTool === 'select'}
-				title="Select"
-				class="text-foreground hover:bg-accent aria-pressed:bg-primary aria-pressed:text-primary-foreground rounded-sm p-2 aria-pressed:shadow-sm"
-				onclick={() => selectTool('select')}
-			>
-				<MousePointer2Icon class="size-4" />
-			</button>
-			<div class="relative flex items-center">
+			{#if !rulesLayout}
 				<button
 					type="button"
-					aria-label="Pen tool"
-					aria-pressed={activeTool === 'pen'}
-					title="Pen"
+					aria-label="Select tool"
+					aria-pressed={activeTool === 'select'}
+					title="Select"
 					class="text-foreground hover:bg-accent aria-pressed:bg-primary aria-pressed:text-primary-foreground rounded-sm p-2 aria-pressed:shadow-sm"
-					onclick={() => selectTool('pen')}
+					onclick={() => selectTool('select')}
 				>
-					<PenLineIcon class="size-4" />
+					<MousePointer2Icon class="size-4" />
 				</button>
-				{#if activeTool === 'pen'}
-					<div
-						class="bg-background/95 absolute top-full left-1/2 mt-2 flex -translate-x-1/2 items-center gap-2 rounded-md border px-3 py-2 shadow-sm backdrop-blur"
+				<div class="relative flex items-center">
+					<button
+						type="button"
+						aria-label="Pen tool"
+						aria-pressed={activeTool === 'pen'}
+						title="Pen"
+						class="text-foreground hover:bg-accent aria-pressed:bg-primary aria-pressed:text-primary-foreground rounded-sm p-2 aria-pressed:shadow-sm"
+						onclick={() => selectTool('pen')}
 					>
-						<input
-							type="range"
-							aria-label="Pen width"
-							min={penWidthMin}
-							max={penWidthMax}
-							step={penWidthStep}
-							value={penWidth}
-							class="accent-primary h-4 w-28"
-							oninput={handlePenWidthInput}
-						/>
-						<span class="text-muted-foreground min-w-8 text-right text-xs tabular-nums"
-							>{penWidth}px</span
+						<PenLineIcon class="size-4" />
+					</button>
+					{#if activeTool === 'pen'}
+						<div
+							class="bg-background/95 absolute top-full left-1/2 mt-2 flex -translate-x-1/2 items-center gap-2 rounded-md border px-3 py-2 shadow-sm backdrop-blur"
 						>
-					</div>
-				{/if}
-			</div>
-			<button
-				type="button"
-				aria-label="Delete selected stroke"
-				title="Delete stroke"
-				disabled={!selectedStrokeId}
-				class="text-foreground hover:bg-accent rounded-sm p-2 disabled:pointer-events-none disabled:opacity-40"
-				onclick={deleteSelectedStroke}
-			>
-				<Trash2Icon class="size-4" />
-			</button>
-			<div class="bg-border mx-1 h-6 w-px" aria-hidden="true"></div>
+							<input
+								type="range"
+								aria-label="Pen width"
+								min={penWidthMin}
+								max={penWidthMax}
+								step={penWidthStep}
+								value={penWidth}
+								class="accent-primary h-4 w-28"
+								oninput={handlePenWidthInput}
+							/>
+							<span class="text-muted-foreground min-w-8 text-right text-xs tabular-nums"
+								>{penWidth}px</span
+							>
+						</div>
+					{/if}
+				</div>
+				<button
+					type="button"
+					aria-label="Delete selected stroke"
+					title="Delete stroke"
+					disabled={!selectedStrokeId}
+					class="text-foreground hover:bg-accent rounded-sm p-2 disabled:pointer-events-none disabled:opacity-40"
+					onclick={deleteSelectedStroke}
+				>
+					<Trash2Icon class="size-4" />
+				</button>
+				<div class="bg-border mx-1 h-6 w-px" aria-hidden="true"></div>
+			{/if}
 			<button
 				type="button"
 				aria-label="Rotate camera left"
@@ -1502,7 +1819,7 @@
 				aria-label="Reset camera rotation"
 				title="Reset camera rotation (0)"
 				class="text-foreground hover:bg-accent min-w-9 rounded-sm px-2 py-1 text-xs font-medium"
-				onclick={resetCameraRotation}
+				onclick={() => rotateCamera(0)}
 			>
 				{cameraRotation}°
 			</button>
@@ -1548,36 +1865,38 @@
 			{/await}
 		{/if}
 
-		<ContextMenu.Root bind:open={showContextMenu}>
-			<ContextMenu.Trigger
-				style="left:{contextMenuPosition.x}px; top: {contextMenuPosition.y}px;"
-				class="z-10"
-			>
-				<div
-					class="absolute h-1 w-1"
-					style="left: {contextMenuPosition.x}px; top: {contextMenuPosition.y}px"
-					aria-hidden="true"
-				></div>
-			</ContextMenu.Trigger>
-			<ContextMenu.Content
-				strategy="absolute"
-				style="top: {contextMenuPosition.y}px; z-index: 1000;"
-			>
-				<!-- TODO properly expose functionalities of an item. E.g should only have draw if drawable etc. -->
-				<ContextMenu.Item onclick={() => selectionManager.forEach((item) => handleFlipCard(item))}
-					>Flip Card
-					<ContextMenu.Shortcut>F</ContextMenu.Shortcut>
-				</ContextMenu.Item>
-				<ContextMenu.Item onclick={handleDrawSelection}
-					>Draw Card
-					<ContextMenu.Shortcut>D</ContextMenu.Shortcut>
-				</ContextMenu.Item>
-				<ContextMenu.Item
-					onclick={() => selectionManager.forEach((item) => handleShuffleStack(item))}
-					>Shuffle Stack
-					<ContextMenu.Shortcut>S</ContextMenu.Shortcut>
-				</ContextMenu.Item>
-			</ContextMenu.Content>
-		</ContextMenu.Root>
+		{#if !rulesLayout}
+			<ContextMenu.Root bind:open={showContextMenu}>
+				<ContextMenu.Trigger
+					style="left:{contextMenuPosition.x}px; top: {contextMenuPosition.y}px;"
+					class="z-10"
+				>
+					<div
+						class="absolute h-1 w-1"
+						style="left: {contextMenuPosition.x}px; top: {contextMenuPosition.y}px"
+						aria-hidden="true"
+					></div>
+				</ContextMenu.Trigger>
+				<ContextMenu.Content
+					strategy="absolute"
+					style="top: {contextMenuPosition.y}px; z-index: 1000;"
+				>
+					<!-- TODO properly expose functionalities of an item. E.g should only have draw if drawable etc. -->
+					<ContextMenu.Item onclick={() => selectionManager.forEach((item) => handleFlipCard(item))}
+						>Flip Card
+						<ContextMenu.Shortcut>F</ContextMenu.Shortcut>
+					</ContextMenu.Item>
+					<ContextMenu.Item onclick={handleDrawSelection}
+						>Draw Card
+						<ContextMenu.Shortcut>D</ContextMenu.Shortcut>
+					</ContextMenu.Item>
+					<ContextMenu.Item
+						onclick={() => selectionManager.forEach((item) => handleShuffleStack(item))}
+						>Shuffle Stack
+						<ContextMenu.Shortcut>S</ContextMenu.Shortcut>
+					</ContextMenu.Item>
+				</ContextMenu.Content>
+			</ContextMenu.Root>
+		{/if}
 	{/if}
 </div>

@@ -1,5 +1,6 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
+import type { RulesSetup } from '@svg-table/table/rules';
 
 import { db } from './client';
 import { privateRoomMembers, privateRooms } from './schema';
@@ -33,23 +34,18 @@ export async function createPrivateRoom(input: {
 	ownerUserId: string;
 	inviteCode?: string | null;
 	password?: string | null;
+	rules?: RulesSetup;
 }) {
 	const password = normalizePassword(input.password);
 	const [room] = await db
 		.insert(privateRooms)
-		.values(
-			password
-				? {
-						ownerUserId: input.ownerUserId,
-						inviteCode: input.inviteCode ?? null,
-						passwordHash: hashPassword(password)
-					}
-				: {
-						ownerUserId: input.ownerUserId,
-						inviteCode: input.inviteCode ?? null
-					}
-		)
-		.returning();
+		.values({
+			ownerUserId: input.ownerUserId,
+			inviteCode: input.inviteCode,
+			passwordHash: password ? hashPassword(password) : null,
+			rules: input.rules
+		})
+		.returning({ id: privateRooms.id, inviteCode: privateRooms.inviteCode });
 
 	if (!room) {
 		throw new Error('Could not create private room');
@@ -80,12 +76,26 @@ export async function addPrivateRoomMember(input: {
 
 export async function getPrivateRoomByInviteCode(inviteCode: string) {
 	const [room] = await db
-		.select()
+		.select({
+			id: privateRooms.id,
+			passwordHash: privateRooms.passwordHash,
+			gameId: sql<
+				string | null
+			>`case when ${privateRooms.rules} is not null then coalesce(${privateRooms.rules}->>'gameId', '') end`
+		})
 		.from(privateRooms)
 		.where(eq(privateRooms.inviteCode, inviteCode))
 		.limit(1);
 
 	return room ?? null;
+}
+
+export async function getPlaytestSetup(inviteCode: string, privateRoomId: string) {
+	const [room] = await db
+		.select({ rules: privateRooms.rules })
+		.from(privateRooms)
+		.where(and(eq(privateRooms.inviteCode, inviteCode), eq(privateRooms.id, privateRoomId)));
+	return room;
 }
 
 export async function verifyPrivateRoomPassword(input: {

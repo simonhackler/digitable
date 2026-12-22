@@ -1,8 +1,10 @@
 import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
-import { hasHeads } from '@automerge/automerge';
+import { hasHeads, view } from '@automerge/automerge';
 import { decodeHeads, type Repo } from '@automerge/automerge-repo';
 import { Ok, trySync } from 'wellcrafted/result';
-import { hashBytes, snapshotFile, writeFile } from './filesystem';
+import { TABLE_SVG_PATH } from '../../routes/games/[gameName]/setup/table';
+import { decodeText, hashBytes, snapshotFile, writeFile } from './filesystem';
+import { isTextFileDocument } from './model';
 import { verifiedAsset } from './project-assets';
 import {
 	materializedStatesEqual,
@@ -15,7 +17,7 @@ import {
 import { projectIndex, sameHeads, type ProjectGraph } from './project-graph';
 import { isRequiredProjectMember } from './project-files';
 import { projectMemberCodec } from './project-member-codec';
-import { preserveFile } from './project-projection';
+import { preserveFile, projectSetup } from './project-projection';
 
 export type ReconciliationStatus =
 	| { state: 'idle' }
@@ -40,6 +42,11 @@ export async function reconcileProjectFiles(
 	config = { ...config, projections: { ...config.projections } };
 
 	async function reconcile(path: string) {
+		await reconcileMember(path);
+		if (path === TABLE_SVG_PATH) await projectSetup(fs);
+	}
+
+	async function reconcileMember(path: string) {
 		const id = index.get(path);
 		const handle = id && graph.memberHandles.get(id);
 		if (!id || !handle) {
@@ -96,7 +103,39 @@ export async function reconcileProjectFiles(
 		if (projection.materializeOnly && actual && hash !== projection.hash)
 			await preserveFile(fs, id, path, actual);
 
-		if (!projection.materializeOnly && hash !== projection.hash) {
+		// Two clients can import the same save at the same base revision.
+		// Automerge then interleaves identical JSON insertions character by character.
+		// Only repair when every independent version agrees on the exact valid text.
+		if (member.kind === 'feedback-registry' && handle.heads().length > 1) {
+			const versions = decodeHeads(handle.heads()).map((head) => view(handle.fullDoc(), [head]));
+			const first = versions[0];
+			const merged = handle.doc();
+			if (
+				isTextFileDocument(first) &&
+				isTextFileDocument(merged) &&
+				merged.content !== first.content &&
+				versions.every(
+					(version) => isTextFileDocument(version) && version.content === first.content
+				)
+			) {
+				codec.serialize(first);
+				handle.change(
+					(draft) => {
+						// Replace atomically so concurrent repairs cannot duplicate the text again.
+						if (isTextFileDocument(draft)) draft.content = first.content;
+					},
+					{ message: 'Reconcile identical playtest registry saves' }
+				);
+			}
+		}
+
+		// The file may have been written by a peer before its projection was persisted.
+		// In that case only advance the projection, without replaying the edit.
+		const external = !projection.materializeOnly && hash !== projection.hash;
+		const live = external && actual ? handle.doc() : undefined;
+		const alreadyApplied =
+			actual && isTextFileDocument(live) && live.content === decodeText(actual.bytes);
+		if (external && !alreadyApplied) {
 			// Inventory owns deletions and immutable replacements. Never recreate
 			// a removed file just because a document edit was queued first.
 			if (!codec.mutable || (!actual && !isRequiredProjectMember(member.kind))) {
@@ -130,6 +169,7 @@ export async function reconcileProjectFiles(
 		} else if (
 			codec.mutable &&
 			!projection.materializeOnly &&
+			hash === projection.hash &&
 			sameHeads(handle.heads(), projection.heads)
 		) {
 			return;

@@ -64,17 +64,19 @@ export const load: PageServerLoad = async ({ cookies, locals, params, url }) => 
 		});
 	}
 
-	const playerLimits = playtestPlayerLimitsFromFiles(playtest.files);
+	const playerLimits = playtestPlayerLimitsFromFiles(playtest.files, room.gameId);
 	if (playerLimits.error) {
 		error(400, playerLimits.error.message);
 	}
+	if (room.gameId && !playtest.metadata.rulesLayout) error(500, 'Missing rules layout');
 
 	return {
 		playtestId: playtest.metadata.id,
 		roomId,
 		projectName: playtest.metadata.projectName,
 		privateRoomId: playtest.metadata.privateRoomId,
-		files: playtest.files,
+		files: room.gameId ? [] : playtest.files,
+		rulesLayout: playtest.metadata.rulesLayout ?? null,
 		...playerLimits.data
 	};
 };

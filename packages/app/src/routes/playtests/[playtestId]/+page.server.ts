@@ -60,7 +60,7 @@ export const load: PageServerLoad = async ({ cookies, locals, params, url }) => 
 		});
 	}
 
-	const playerLimits = playtestPlayerLimitsFromFiles(playtest.files);
+	const playerLimits = playtestPlayerLimitsFromFiles(playtest.files, room.gameId);
 	if (playerLimits.error) {
 		error(400, playerLimits.error.message);
 	}

@@ -1,7 +1,11 @@
 import { expect, test, type Page, type Request, type Response } from '@playwright/test';
+import { Client } from '../packages/game-server/node_modules/@colyseus/sdk/build/index.mjs';
+import type { BoardGameRoomState } from '../packages/game-server/src/rooms/schema/MyRoomState';
+import type { RulesView } from '../packages/table/src/rules';
 import { signUp as createUser } from './helpers/auth';
 import {
 	openOpfsSeedPage,
+	readOpfsText,
 	saveOpfsStoragePreference,
 	seedProjectFiles,
 	writeBufferToOPFS,
@@ -701,6 +705,33 @@ test.describe('setup-play-smoke local setup play project', () => {
 		});
 	});
 
+	test('local play draws the dropped card first from a new face-up stack', async ({ page }) => {
+		const sourceCardId = setupPlayCards.rotationTable;
+		const targetCardId = setupPlayCards.flipTable;
+		await openSetupPlayProject(page);
+		await expect
+			.poll(async () => (await pixiState(page)).visibleBoardCardIds, { timeout: 20_000 })
+			.toEqual(expect.arrayContaining([sourceCardId, targetCardId]));
+
+		await pixiDragTo(page, sourceCardId, await pixiPoint(page, targetCardId), { key: 'Shift' });
+		let stackId: string | undefined;
+		await expect
+			.poll(async () => {
+				stackId = Object.entries((await pixiState(page)).stackComponentIds).find(
+					([, cards]) => cards.includes(sourceCardId) && cards.includes(targetCardId)
+				)?.[0];
+				return stackId;
+			})
+			.toBeDefined();
+
+		await pixiClick(page, stackId!);
+		await page.keyboard.press('d');
+		await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([sourceCardId]);
+		await expect
+			.poll(async () => (await pixiState(page)).visibleBoardCardIds)
+			.toContain(targetCardId);
+	});
+
 	test('local play hand journey accepts, returns, drags and rejects cards', async ({ page }) => {
 		test.setTimeout(60_000);
 		await openSetupPlayProject(page);
@@ -721,32 +752,44 @@ test.describe('setup-play-smoke local setup play project', () => {
 				.toContain(drawCardId);
 		});
 
-		await test.step('local setup can stack a hand card back onto its deck', async () => {
-			const drawCardId = setupPlayCards.stackDraw;
+		await test.step('local setup returns cards to the top of face-down and face-up decks', async () => {
+			const deckId = 'stack-back-deck';
+			const { stackDraw: drawCardId, stackFillerOne, stackFillerTwo } = setupPlayCards;
 			await expect
 				.poll(async () => (await pixiState(page)).visibleStackIds, { timeout: 20_000 })
-				.toContain('stack-back-deck');
-			await pixiClick(page, 'stack-back-deck');
+				.toContain(deckId);
+			await pixiClick(page, deckId);
 			await page.keyboard.press('d');
 
 			await expect.poll(async () => (await pixiState(page)).handCardIds).toContain(drawCardId);
 			const handContentBounds = await pixiContentBounds(page, drawCardId);
 			expect(handContentBounds.width).toBeGreaterThan(70);
 			expect(handContentBounds.height).toBeGreaterThan(100);
-			await pixiDragTo(page, drawCardId, await pixiPoint(page, 'stack-back-deck'));
+			await pixiDragTo(page, drawCardId, await pixiPoint(page, deckId));
 			await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([]);
 			await expect
 				.poll(async () => (await pixiState(page)).visibleBoardCardIds)
 				.toContain(drawCardId);
-			await pixiDragTo(page, drawCardId, await pixiPoint(page, 'stack-back-deck'), {
-				key: 'Shift'
-			});
+			await pixiDragTo(page, drawCardId, await pixiPoint(page, deckId), { key: 'Shift' });
 			await expect
-				.poll(async () => (await pixiState(page)).visibleStackIds)
-				.toContain('stack-back-deck');
+				.poll(async () => (await pixiState(page)).stackComponentIds[deckId])
+				.toEqual([stackFillerOne, stackFillerTwo, drawCardId]);
 			await expect
 				.poll(async () => (await pixiState(page)).visibleBoardCardIds)
 				.not.toContain(drawCardId);
+
+			await pixiClick(page, deckId);
+			await page.keyboard.press('f');
+			await page.keyboard.press('d');
+			await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([stackFillerOne]);
+			await expect
+				.poll(async () => (await pixiState(page)).stackComponentIds[deckId])
+				.toEqual([stackFillerTwo, drawCardId]);
+			await pixiDragTo(page, stackFillerOne, await pixiPoint(page, deckId), { key: 'Shift' });
+			await expect
+				.poll(async () => (await pixiState(page)).stackComponentIds[deckId])
+				.toEqual([stackFillerOne, stackFillerTwo, drawCardId]);
+			await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([]);
 		});
 
 		await test.step('local setup hand cards stay in hand on horizontal drags and enter slots on upward drags', async () => {
@@ -944,19 +987,26 @@ async function signUp(page: Page) {
 	await createUser(page.request, 'Playtest E2E', playtestAppOrigin);
 }
 
-async function startPlaytestAndGetInvite(page: Page, projectSlug: string, password = '') {
+async function startPlaytestAndGetInvite(
+	page: Page,
+	projectSlug: string,
+	password = '',
+	rules: boolean | string = false
+) {
 	await page.goto(appPath(`/games/${projectSlug}/playtests`));
 	await expect(page).toHaveURL(new RegExp(`/app/games/${projectSlug}/playtests`));
-	await expect(page.getByRole('heading', { name: 'Playtests' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Playtests' })).toBeVisible({ timeout: 45_000 });
 	await page.getByRole('button', { name: 'Create Playtest' }).click();
 	const dialog = page.getByRole('dialog');
 	await dialog.getByLabel('Name').fill('E2E playtest');
+	if (rules) await dialog.getByLabel('Play mode').selectOption('rules');
+	if (typeof rules === 'string') await dialog.getByLabel('Rules game').selectOption(rules);
 	if (password) {
 		await dialog.getByLabel('Password').fill(password);
 	}
 	await dialog.getByRole('button', { name: 'Create Playtest' }).click();
-	const inviteInput = page.getByLabel('Playtest invite link');
-	await expect(inviteInput).toHaveValue(/\/app\/playtests\/[0-9a-f-]+/);
+	const inviteInput = page.getByLabel('Playtest invite link').first();
+	await expect(inviteInput).toHaveValue(/\/app\/playtests\/[0-9a-f-]+/, { timeout: 30_000 });
 	await expect(page.getByRole('link', { name: 'Open' }).first()).toHaveAttribute(
 		'href',
 		/\/app\/playtests\/[0-9a-f-]+$/
@@ -1190,6 +1240,70 @@ test('single-card source opens as a loose board card', async ({ page }) => {
 			visibleBoardCards: 1,
 			handCards: 0
 		});
+});
+
+test('a rejoining player can draw a card just played by another player', async ({
+	page,
+	browser
+}) => {
+	test.setTimeout(120_000);
+	const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
+	const deck = 'stack-back-deck';
+	const { stackDraw: first, stackFillerTwo: second, stackFillerOne: third } = setupPlayCards;
+	try {
+		await signUp(page);
+		await writeSharedSetupPlayProject(page);
+		const invite = await startPlaytestAndGetInvite(page, setupPlayProjectSlug);
+		await createPlaytestRoom(page, invite, 'Play room');
+		await signUp(guest);
+		await joinPlaytestRoom(guest, invite, 'Play room');
+		await page.getByRole('button', { name: 'Ready' }).click();
+		await readyAndWaitForPixi(guest);
+		await waitForPixi(page);
+		const hostHand = guest.getByLabel('Playtest E2E hand');
+		await expect.poll(async () => (await pixiState(page)).visibleStackIds).toContain(deck);
+		await pixiClick(page, deck);
+		await page.keyboard.press('d');
+		await expect(hostHand).toHaveText('1');
+		await page.keyboard.press('d');
+		await expect(hostHand).toHaveText('2');
+		await expect.poll(async () => (await pixiState(page)).texturedIds).toContain(second);
+		await pixiDragTo(page, first, { x: 620, y: 220 });
+		await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([second]);
+		await expect(hostHand).toHaveText('1');
+
+		// Rejoin after the first hand entry has been removed.
+		await guest.reload();
+		await waitForPixi(guest);
+		await expect(hostHand).toHaveText('1');
+		await pixiDragTo(page, second, { x: 720, y: 380 });
+		await expect.poll(async () => (await pixiState(guest)).visibleBoardCardIds).toContain(second);
+		await expect(hostHand).toHaveText('0');
+		await pixiClick(page, third);
+		await page.keyboard.press('d');
+		await expect(hostHand).toHaveText('1');
+
+		await pixiClick(guest, second);
+		await guest.keyboard.press('d');
+		await expect.poll(async () => (await pixiState(guest)).handCardIds).toEqual([second]);
+		await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([third]);
+	} finally {
+		await guest.close();
+	}
+});
+
+test('rapid draws from a three-card stack give two distinct playable cards', async ({ page }) => {
+	await openPixiProject(page, 'pixi-play-three-card');
+	await expect.poll(async () => (await pixiState(page)).visibleStackIds).toHaveLength(1);
+	const [deck] = (await pixiState(page)).visibleStackIds;
+	await pixiClick(page, deck);
+	await page.keyboard.press('d');
+	await page.keyboard.press('d');
+	await expect.poll(async () => (await pixiState(page)).handCardIds).toHaveLength(2);
+	const [first, second] = (await pixiState(page)).handCardIds;
+	await pixiDragTo(page, first, { x: 640, y: 220 });
+	await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([second]);
+	await expect.poll(async () => (await pixiState(page)).visibleBoardCardIds).toContain(first);
 });
 
 test('drawing from a 3-card stack keeps the remaining deck visible', async ({ page }) => {
@@ -1576,7 +1690,14 @@ test('playtest room lets known players rejoin after start but rejects new player
 
 		const inviteUrl = await startPlaytestAndGetInvite(page, 'pixi-play-smoke');
 		const roomUrl = await createPlaytestRoom(page, inviteUrl, 'Rejoin room');
+		await page.emulateMedia({ reducedMotion: 'reduce' });
 		await readyAndWaitForPixi(page);
+		await expect.poll(async () => (await pixiState(page)).visibleStackIds).toHaveLength(1);
+		const [deck] = (await pixiState(page)).visibleStackIds;
+		await pixiClick(page, deck);
+		await page.keyboard.press('d');
+		await expect.poll(async () => (await pixiState(page)).handCardIds).toHaveLength(1);
+		const [drawn] = (await pixiState(page)).handCardIds;
 
 		await page.evaluate(() => sessionStorage.clear());
 		await page.goto(appPath('/games'));
@@ -1585,12 +1706,482 @@ test('playtest room lets known players rejoin after start but rejects new player
 		await page.goto(roomUrl);
 		await waitForPixi(page);
 		await expect(page.getByRole('alert')).toHaveCount(0);
+		await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([drawn]);
+		await pixiDragTo(page, drawn, { x: 640, y: 220 });
+		await expect.poll(async () => (await pixiState(page)).visibleBoardCardIds).toContain(drawn);
 
 		await openAnonymousPlaytestInvite(unknownPage, inviteUrl, 'Late Playtester');
 		await unknownPage.goto(roomUrl);
 		await expect(unknownPage.getByRole('alert')).toContainText('Playtest already started');
 	} finally {
 		await unknownContext.close();
+	}
+});
+
+test('Code Flow preserves handwritten rules when editing and reopening game.ts', async ({
+	page
+}) => {
+	test.setTimeout(90_000);
+	await seedPixiProject(page, 'pixi-play-smoke');
+	const path = '/pixi-play-smoke/game.ts';
+	const implementation = `function initialState() { return { score: 17 }; }`;
+	await writeOpfsText(
+		page,
+		path,
+		`${implementation}
+export const game = {
+  setup: initialState,
+  phases: { round: { start: true, turn: {}, moves: {} } }
+};`
+	);
+	await page.goto('/app/games/pixi-play-smoke/code-flow');
+	const setup = page.getByRole('button', { name: /Game setup/ });
+	await setup.click({ timeout: 25_000 });
+	await page.getByRole('textbox', { name: 'Game setup' }).fill('Give each player a head start.');
+	await page.getByRole('button', { name: 'Save rule' }).click();
+	await expect(setup).toContainText('Needs review');
+	await page.getByRole('button', { name: /Open round/i }).click();
+	await page.getByRole('button', { name: 'New move' }).click();
+	await page.getByRole('textbox', { name: 'Name' }).fill('collect');
+	await page.getByRole('dialog').getByRole('button', { name: 'Add move' }).click();
+	await expect(page.getByRole('textbox', { name: 'Label', exact: true })).toHaveValue('collect');
+	await page.getByRole('button', { name: 'Undo', exact: true }).click();
+	await page.getByRole('button', { name: 'Redo', exact: true }).click();
+	await expect.poll(() => readOpfsText(page, path)).toContain('collect');
+	const saved = await readOpfsText(page, path);
+	expect(saved).toContain(implementation);
+	expect(saved).toContain('setup: initialState');
+	expect(saved).toContain('Unimplemented move');
+	await page.reload();
+	await expect(setup).toContainText('Give each player a head start.', { timeout: 20_000 });
+	await page.getByRole('button', { name: 'Check game' }).click();
+	await expect(page.getByRole('button', { name: /collect.*Needs implementation/i })).toBeVisible();
+	await page.getByRole('button', { name: 'Game source' }).click();
+	await page
+		.getByRole('textbox', { name: 'game.ts' })
+		.fill(
+			saved.replace(
+				"() => { throw new Error('Unimplemented move'); }",
+				'({ G }: { G: ReturnType<typeof initialState> }) => { G.score += 2; }'
+			)
+		);
+	await page.getByRole('button', { name: 'Apply source' }).click();
+	await page.getByRole('button', { name: 'Preview', exact: true }).click();
+	const preview = page.getByRole('dialog');
+	await expect(preview).toContainText('"score": 17', { timeout: 15_000 });
+	await preview.getByRole('button', { name: 'collect' }).click();
+	await expect(preview).toContainText('"score": 19');
+});
+
+test('Code Flow checks and previews Western Cards through a shootout', async ({ page }) => {
+	test.setTimeout(120_000);
+	await seedPixiProject(page, 'western-cards');
+	await page.goto('/app/games/western-cards');
+	await page.getByRole('link', { name: 'Code Flow' }).click({ timeout: 25_000 });
+	await expect(page.getByRole('button', { name: 'Open Draft cards' })).toBeVisible({
+		timeout: 25_000
+	});
+	await page.getByRole('button', { name: 'Setup references' }).click();
+	await expect(page.getByText('setup.drawPile')).toBeVisible();
+	await page.getByRole('button', { name: 'Check game' }).click();
+	await expect(page.getByText('Game file checks passed.')).toBeVisible({ timeout: 15_000 });
+	await page.getByRole('button', { name: 'Preview', exact: true }).click();
+	await page.getByRole('button', { name: /Show seat/ }).click({ timeout: 20_000 });
+	const picks = page.getByRole('button', { name: /Take a card/ });
+	await expect(picks).toHaveCount(3);
+	await picks.first().click();
+	await page.getByRole('button', { name: /Show seat/ }).click();
+	await expect(picks).toHaveCount(2);
+	const handoff = page.getByRole('button', { name: /Show seat/ });
+	for (let i = 1; i < 6; i++) {
+		await picks.first().click();
+		if (i < 5) await handoff.click();
+	}
+	const bomb = page.getByRole('button', { name: /Place bomb.*Position 1/ });
+	await expect(bomb.or(handoff)).toBeVisible();
+	if (await handoff.isVisible()) await handoff.click();
+	await bomb.click();
+	await handoff.click();
+	await bomb.click();
+	const look = page.getByRole('button', { name: 'Look at my cards' });
+	for (let i = 0; i < 2; i++) {
+		await expect(look.or(handoff)).toBeVisible();
+		if (await handoff.isVisible()) await handoff.click();
+		await look.click();
+		await expect(page.getByRole('dialog')).toContainText('BOMB');
+		await page.getByRole('button', { name: 'Hide my cards' }).click();
+	}
+	const shot = page.getByRole('button', { name: /Shoot.*Position 1/ });
+	await expect(shot.or(handoff)).toBeVisible();
+	if (await handoff.isVisible()) await handoff.click();
+	await shot.click();
+	await expect(page.getByRole('heading', { name: 'Game over' })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await page.getByRole('button', { name: 'Game source' }).click();
+	const editor = page.getByRole('textbox', { name: 'game.ts' });
+	await editor.fill((await editor.inputValue()).replace('setup.drawPile', 'setup.unknownPile'));
+	await page.getByRole('button', { name: 'Apply source' }).click();
+	await page.getByRole('button', { name: 'Check game' }).click();
+	await expect(page.getByText(/TS2339.*unknownPile/)).toBeVisible();
+});
+
+test('Western retaliations pass control back and forth without spending a normal shot', async ({
+	page
+}) => {
+	test.setTimeout(90_000);
+	await seedPixiProject(page, 'western-cards');
+	const path = '/western-cards/components/western/data.csv';
+	const csv = await readOpfsText(page, path);
+	// All targets fire back. A single die definition forces a reshuffle mid-chain.
+	await writeOpfsText(
+		page,
+		path,
+		csv.replace(
+			/dice_(\d)\.png,,(Peek|Switch|Shoot|DIE),/g,
+			(_, value, effect) => `dice_1.png,,${effect === 'DIE' && value === '1' ? 'DIE' : 'Shoot'},`
+		)
+	);
+	await page.goto('/app/games/western-cards/code-flow');
+	await page.getByRole('button', { name: 'Preview', exact: true }).click({ timeout: 25_000 });
+	const dialog = page.getByRole('dialog');
+	const button = (name: string | RegExp) => dialog.getByRole('button', { name });
+	await button(/Show seat/).click({ timeout: 20_000 });
+	await dialog.getByLabel('Hide between seats').click();
+	for (let i = 0; i < 6; i++)
+		await button(/Take a card/)
+			.first()
+			.click();
+	for (let i = 0; i < 2; i++) await button(/Place bomb.*Position 4/).click();
+	for (let i = 0; i < 2; i++) {
+		await button('Look at my cards').click();
+		await button('Hide my cards').click();
+	}
+	await button(/Shoot.*Position 1/).click();
+	await expect(dialog).toContainText('Shots: 0/3');
+	await button(/Fire back.*Position 1/).click();
+	await expect(dialog).toContainText('Shots: 1/3');
+	await button(/Fire back.*Position 2/).click();
+	await expect(dialog).toContainText('Shots: 0/3');
+	await expect(dialog).toContainText('Trophies: 1');
+	await button(/Fire back.*Position 4/).click();
+	await expect(dialog).toContainText('Game over');
+});
+
+for (const effect of ['Peek', 'Switch']) {
+	test(`Western shootout resolves ${effect} on the table and awards the shooter a trophy`, async ({
+		page,
+		browser
+	}) => {
+		test.setTimeout(120_000);
+		const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
+		try {
+			await signUp(page);
+			await seedPixiProject(page, 'western-cards');
+			// Control the deck, not the shuffle, so every shot at a normal card hits.
+			const path = '/western-cards/components/western/data.csv';
+			const csv = await readOpfsText(page, path);
+			await writeOpfsText(
+				page,
+				path,
+				csv.replace(
+					/dice_\d\.png,,(Peek|Switch|Shoot|DIE),/g,
+					(_, kind) => `dice_1.png,,${kind === 'DIE' ? 'DIE' : effect},`
+				)
+			);
+			const invite = await startPlaytestAndGetInvite(page, 'western-cards', '', 'western-cards');
+			await createPlaytestRoom(page, invite, 'Shootout');
+			await openAnonymousPlaytestInvite(guest, invite);
+			await joinPlaytestRoom(guest, invite, 'Shootout');
+			for (const seat of [page, guest]) await seat.getByRole('button', { name: 'Ready' }).click();
+			for (const seat of [page, guest]) await expect(seat.getByLabel('Game status')).toBeVisible();
+			const first = (await pixiState(page)).handCardIds.length ? page : guest;
+			const second = first === page ? guest : page;
+			const row = (seat: Page) =>
+				seat === page ? '6e3c4115-3758-4a4b-a775-4a90e68172bb' : 'svg_22';
+			const select = async (viewer: Page, owner: Page, position: number) => {
+				const state = await pixiState(viewer);
+				const card = state.visibleBoardCardIds.find(
+					(id) => state.parentIds[id] === `${row(owner)}:cell:${position - 1}`
+				);
+				await pixiClick(viewer, card!);
+			};
+			for (let i = 0; i < 6; i++) {
+				const actor = i % 2 ? second : first;
+				await expect
+					.poll(async () => (await pixiState(actor)).handCardIds.length)
+					.toBe(3 - (i % 2));
+				await pixiDragTo(
+					actor,
+					(await pixiState(actor)).handCardIds[0],
+					await pixiSlotPoint(actor, row(actor), 1)
+				);
+			}
+			const bombPosition = effect === 'Switch' ? 2 : 4;
+			for (const [actor, observer, position] of [
+				[first, second, bombPosition],
+				[second, first, 4]
+			] as const) {
+				await expect.poll(async () => (await pixiState(actor)).handCardIds.length).toBe(1);
+				const [bomb] = (await pixiState(actor)).handCardIds;
+				const target = await pixiSlotPoint(actor, row(actor), position - 1);
+				if (actor === first) {
+					await pixiDragTo(actor, bomb, target);
+				} else {
+					await pixiClick(actor, bomb);
+					await actor.locator('canvas').click({ position: target });
+				}
+				await expect
+					.poll(async () => {
+						const state = await pixiState(observer);
+						return state.visibleBoardCardIds
+							.filter(
+								(id) => state.cardFaces[id].isFaceUp && state.parentIds[id].startsWith(row(actor))
+							)
+							.map((id) => state.parentIds[id]);
+					})
+					.toEqual([`${row(actor)}:cell:${position - 1}`]);
+			}
+			for (const actor of [first, second]) {
+				await actor.getByRole('button', { name: 'Look at my cards' }).click();
+				await actor.getByRole('button', { name: 'Hide my cards' }).click();
+			}
+			await expect(second.getByRole('button', { name: 'Shoot · Position 1' })).toBeVisible();
+			for (const viewer of [first, second]) {
+				await expect
+					.poll(async () => {
+						const state = await pixiState(viewer);
+						return state.visibleBoardCardIds.filter(
+							(id) => state.parentIds[id].includes(':cell:') && !state.cardFaces[id].isFaceUp
+						).length;
+					})
+					.toBe(8);
+			}
+			await select(second, first, 1);
+			if (effect === 'Switch') {
+				await expect(first.getByLabel('Game status')).toContainText('Choose your card');
+				await select(first, first, bombPosition);
+				await expect(first.getByRole('button', { name: 'Cancel selection' })).toBeVisible();
+				await select(first, second, 2);
+				await expect(second.getByLabel('Game status')).toContainText('Trophies: 1');
+				await first.getByRole('button', { name: 'Shoot · Position 2' }).click();
+				await expect(second.getByLabel('Game status')).toContainText('You win');
+				await expect(first.getByLabel('Game status')).toContainText('You lose');
+				return;
+			}
+			const faces = async (seat: Page) => {
+				const state = await pixiState(seat);
+				return state.visibleBoardCardIds.filter((id) => state.cardFaces[id].frontRenderable).length;
+			};
+			await first.getByRole('button', { name: 'Peek · Position 4' }).click();
+			await expect.poll(() => faces(first)).toBe(2);
+			await expect.poll(() => faces(second)).toBe(1);
+			await first.getByRole('button', { name: 'Hide peek' }).click();
+			await expect(second.getByLabel('Game status')).toContainText('Trophies: 1');
+			for (const [i, position] of [1, 2, 2, 3, 3].entries()) {
+				const [shooter, target] = i % 2 ? [second, first] : [first, second];
+				await shooter.getByRole('button', { name: `Shoot · Position ${position}` }).click();
+				await target.getByRole('button', { name: 'Peek · Position 4' }).click();
+				await target.getByRole('button', { name: 'Hide peek' }).click();
+			}
+			await expect(second.getByLabel('Game status')).toContainText('Round 2');
+			await second.getByRole('button', { name: 'Explode' }).click();
+			await expect(second.getByLabel('Game status')).toContainText('You win');
+			await expect(first.getByLabel('Game status')).toContainText('You lose');
+		} finally {
+			await guest.close();
+		}
+	});
+}
+
+test('Western Cards rules draft passes the packet and permits one private inspection', async ({
+	page,
+	browser
+}) => {
+	test.setTimeout(120_000);
+	const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
+	try {
+		await signUp(page);
+		await seedPixiProject(page, 'western-cards');
+		// Seat ownership follows authored variables, even when document order
+		// and the discard ID differ from the trusted game project's defaults.
+		const path = '/western-cards/setup/table.svg';
+		const svg = await readOpfsText(page, path);
+		await writeOpfsText(
+			page,
+			path,
+			svg
+				.replace(
+					/data-variable="tableau([12])"/g,
+					(_, seat) => `data-variable="tableau${3 - Number(seat)}"`
+				)
+				.replace('id="western-discard"', 'id="custom-discard"')
+		);
+		const invite = await startPlaytestAndGetInvite(page, 'western-cards', '', true);
+		await createPlaytestRoom(page, invite, 'Draft table');
+		await openAnonymousPlaytestInvite(guest, invite);
+		await joinPlaytestRoom(guest, invite, 'Draft table');
+		for (const seat of [page, guest]) await seat.getByRole('button', { name: 'Ready' }).click();
+		for (const seat of [page, guest]) await expect(seat.getByLabel('Game status')).toBeVisible();
+		const first = (await pixiState(page)).handCardIds.length ? page : guest;
+		const second = first === page ? guest : page;
+		const rows = ['svg_22', '6e3c4115-3758-4a4b-a775-4a90e68172bb'];
+		const revealed = async (seat: Page) => {
+			const state = await pixiState(seat);
+			return state.visibleBoardCardIds
+				.filter((id) => state.cardFaces[id].frontRenderable)
+				.sort((a, b) => state.parentIds[a].localeCompare(state.parentIds[b]))
+				.map((id) => state.cardFaces[id].frontSource);
+		};
+		const picked = new Map([
+			[first, [] as string[]],
+			[second, [] as string[]]
+		]);
+		for (let i = 0; i < 8; i++) {
+			const [actor, waiting] = i % 2 === 0 ? [first, second] : [second, first];
+			await expect.poll(async () => (await pixiState(actor)).handCardIds.length).toBe(3 - (i % 2));
+			expect((await pixiState(waiting)).handCardIds).toEqual([]);
+			const card = (await pixiState(actor)).handCardIds[0];
+			await expect
+				.poll(async () => Boolean((await pixiState(actor)).cardFaces[card]?.frontSource))
+				.toBe(true);
+			picked.get(actor)!.push((await pixiState(actor)).cardFaces[card].frontSource!);
+			const target = await pixiSlotPoint(actor, rows[actor === page ? 0 : 1], 1);
+			if (i === 0) {
+				await pixiDragTo(actor, card, await pixiSlotPoint(actor, rows[actor === page ? 1 : 0], 1));
+				expect((await pixiState(actor)).handCardIds).toHaveLength(3);
+			}
+			if (i % 2 === 0) {
+				await pixiDragTo(actor, card, target);
+			} else {
+				await pixiClick(actor, card);
+				await actor.locator('canvas').click({ position: target });
+			}
+			for (const seat of [actor, waiting]) {
+				await expect
+					.poll(async () => {
+						const state = await pixiState(seat);
+						return state.visibleBoardCardIds.filter(
+							(id) => state.cardFaces[id].backRenderable && state.texturedIds.includes(id)
+						).length;
+					})
+					.toBe(i + 1);
+			}
+		}
+		for (const seat of [first, second]) {
+			const stacks = (await pixiState(seat)).stackComponentIds;
+			expect(stacks['custom-discard']).toHaveLength(4);
+			expect(stacks['a9f2faa1-b308-4cea-9e48-20c1de3215aa']).toHaveLength(13);
+			await seat.getByRole('button', { name: 'Look at my cards' }).click();
+			await expect.poll(() => revealed(seat)).toEqual(picked.get(seat));
+			if (seat === first) {
+				expect(await revealed(second)).toEqual([]);
+				await first.reload();
+				await expect.poll(() => revealed(first)).toEqual(picked.get(first));
+			}
+		}
+		for (const seat of [first, second]) {
+			await expect.poll(() => revealed(seat)).toEqual(picked.get(seat));
+			await seat.getByRole('button', { name: 'Hide my cards' }).click();
+			await expect.poll(() => revealed(seat)).toEqual([]);
+			if (seat === first) {
+				await seat.reload();
+				await expect(seat.getByLabel('Game status')).toContainText('Waiting');
+				await expect(seat.getByRole('button', { name: 'Look at my cards' })).toHaveCount(0);
+			}
+		}
+		for (const seat of [page, guest])
+			await expect(seat.getByLabel('Game status')).toContainText('Draft complete');
+	} finally {
+		await guest.close();
+	}
+});
+
+test('draft rooms reject foreign choices, duplicate picks and freeform initialization', async ({
+	page,
+	browser
+}) => {
+	test.setTimeout(120_000);
+	const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
+	await signUp(page);
+	await seedPixiProject(page, 'western-cards');
+	const publication = page.waitForResponse('**/api/playtests');
+	const invite = await startPlaytestAndGetInvite(page, 'western-cards', '', true);
+	const { privateRoomId, playtestId } = await (await publication).json();
+	const lobby = guest.waitForRequest(/\/matchmake\/joinOrCreate\/lobby/);
+	await openAnonymousPlaytestInvite(guest, invite);
+	const endpoint = new URL((await lobby).url()).origin;
+	async function clientFor(p: Page) {
+		const response = await p.request.post(appPath('/api/game-ticket'), { data: { privateRoomId } });
+		await expect(response).toBeOK();
+		const client = new Client(endpoint);
+		client.auth.token = (await response.json()).ticket;
+		return client;
+	}
+	const host = await (
+		await clientFor(page)
+	).create<BoardGameRoomState>('private_room', {
+		privateRoomId,
+		playtestId,
+		roomName: 'Second table',
+		minPlayers: 1,
+		maxPlayers: 6
+	});
+	const peer = await (
+		await clientFor(guest)
+	).joinById<BoardGameRoomState>(host.roomId, { privateRoomId });
+	try {
+		const views = new Map<string, RulesView>();
+		for (const room of [host, peer]) {
+			room.onMessage<RulesView>('rules:view', (view) => views.set(room.sessionId, view));
+			room.send('cmd', { commandType: 'ready', payload: {} });
+		}
+		await expect.poll(() => peer.state.phase).toBe('playing');
+		expect(peer.state.maxPlayers).toBe(2);
+		for (const room of [host, peer]) room.send('rules:sync');
+		await expect.poll(() => views.size).toBe(2);
+		const [picker, waiting] = views.get(host.sessionId)!.choices.length
+			? [host, peer]
+			: [peer, host];
+		const packet = views.get(picker.sessionId)!;
+		const other = () => views.get(waiting.sessionId)!;
+		expect(other().choices).toEqual([]);
+		expect(Object.values(other().art).some((art) => art.front !== undefined)).toBe(false);
+		expect(Object.values(other().table.nodes).some((node) => node.card?.definitionId)).toBe(false);
+		expect(packet.choices).toHaveLength(3);
+		for (const choice of packet.choices) {
+			if (choice.type !== 'play') throw new Error('Expected three playable cards');
+			const face = packet.images[packet.art[choice.cardId].front!];
+			expect(face).toBeTruthy();
+			expect(JSON.stringify(other()).includes(face)).toBe(false);
+			expect(other().table.nodes[choice.cardId]).toBeUndefined();
+		}
+		const pick = { revision: packet.revision, id: packet.choices[0].id };
+		waiting.send('cmd', {
+			commandType: 'init',
+			payload: { tableItems: [{ id: 'a', type: 'card', componentIds: ['a'], x: 0, y: 0 }] }
+		});
+		waiting.send('rules:move', pick);
+		await expect.poll(() => other().rejected).toBe(true);
+		expect(other().revision).toBe(packet.revision);
+		picker.send('rules:move', pick);
+		picker.send('rules:move', pick);
+		await expect.poll(() => views.get(picker.sessionId)?.rejected).toBe(true);
+		await expect.poll(() => other().choices.length).toBe(2);
+		expect(other().revision).toBe(packet.revision + 1);
+		const occupied = Object.values(other().table.nodes).filter(
+			(node) => node.slot && node.container?.capacity === 1 && node.container.children.length
+		);
+		expect(occupied).toHaveLength(1);
+		const cardId = occupied[0].container!.children[0];
+		expect(other().play).toEqual({ playerId: picker.sessionId, cardId });
+		expect(other().art[cardId].front).toBeUndefined();
+		expect(packet.table.nodes[cardId]).toBeUndefined();
+		waiting.send('rules:sync');
+		await expect.poll(() => other().play).toBeUndefined();
+		expect(other().revision).toBe(packet.revision + 1);
+		expect(peer.state.components.size).toBe(0);
+	} finally {
+		await Promise.all([host.leave(), peer.leave(), guest.close()]);
 	}
 });
 
@@ -1648,6 +2239,12 @@ test('playtest invitees share private room state', async ({ page, browser }) => 
 			.toBe(1);
 
 		expect(handCardId).toBeTruthy();
+		const hostHand = secondPage.getByLabel('Playtest E2E hand');
+		await expect(hostHand).toHaveText('1');
+		const hostCursor = secondPage.getByRole('img', { name: 'Playtest E2E cursor' });
+		await expect(hostCursor).toBeVisible();
+		await page.locator('canvas').hover({ position: await pixiPoint(page, handCardId!) });
+		await expect(hostCursor).toHaveCount(0);
 		await pixiDragTo(page, handCardId!, { x: 640, y: 220 });
 
 		await expect
@@ -1665,8 +2262,169 @@ test('playtest invitees share private room state', async ({ page, browser }) => 
 				playedCardIsVisible: true,
 				handCardIds: []
 			});
+
+		await expect(hostHand).toHaveText('0');
+		await test.step('follow the guest cursor to the same card after rotating the camera', async () => {
+			const guestCursor = page.getByRole('img', { name: 'Anonymous Playtester cursor' });
+			await secondPage
+				.locator('canvas')
+				.hover({ position: await pixiPoint(secondPage, handCardId!) });
+			await expect(guestCursor).toBeVisible();
+			await expect(
+				secondPage.getByRole('img', { name: 'Anonymous Playtester cursor' })
+			).toHaveCount(0);
+			await page.keyboard.press(']');
+			await expect.poll(async () => (await pixiState(page)).cameraRotation).toBe(90);
+			await guestCursor.scrollIntoViewIfNeeded();
+			const tip = await guestCursor.boundingBox();
+			if (!tip) throw new Error('Guest cursor was not visible');
+			await page.mouse.click(tip.x, tip.y);
+			await page.keyboard.press('d');
+			await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([handCardId]);
+
+			await secondPage.close();
+			await expect(guestCursor).toHaveCount(0);
+		});
 	} finally {
 		await secondContext.close();
+	}
+});
+
+test('playtest card rotations sync on the first press and after dragging and zooming', async ({
+	page,
+	browser
+}) => {
+	test.setTimeout(120_000);
+	const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
+	const card = setupPlayCards.rotationTable;
+	try {
+		await guest.emulateMedia({ reducedMotion: 'reduce' });
+		await signUp(page);
+		await writeSharedSetupPlayProject(page);
+		const invite = await startPlaytestAndGetInvite(page, setupPlayProjectSlug);
+		await createPlaytestRoom(page, invite, 'Rotation room');
+		await signUp(guest);
+		await joinPlaytestRoom(guest, invite, 'Rotation room');
+		await page.getByRole('button', { name: 'Ready' }).click();
+		await readyAndWaitForPixi(guest);
+		await waitForPixi(page);
+		await expect.poll(async () => (await pixiState(page)).visibleBoardCardIds).toContain(card);
+
+		await pixiClick(page, card);
+		await expect.poll(async () => (await pixiState(guest)).remoteSelectionIds).toEqual([card]);
+		const center = await pixiPoint(guest, card);
+		await page.keyboard.press('e');
+		await expect.poll(async () => (await pixiState(guest)).rotations[card].state).toBe(90);
+
+		// The other player can still pick up the card at its original center.
+		await guest.locator('canvas').click({ position: center });
+		await expect.poll(async () => (await pixiState(page)).remoteSelectionIds).toEqual([card]);
+
+		await pixiDragTo(page, card, { x: 619, y: 234 });
+		await page.mouse.wheel(0, -150);
+		await page.keyboard.press('e');
+		await page.keyboard.press('e');
+		await expect.poll(async () => (await pixiState(guest)).rotations[card].state).toBe(270);
+
+		await guest.keyboard.press('q');
+		await expect.poll(async () => (await pixiState(page)).rotations[card].state).toBe(180);
+	} finally {
+		await guest.close();
+	}
+});
+
+test('playtest selections are shared on the table and private in hand', async ({
+	page,
+	browser
+}) => {
+	test.setTimeout(120_000);
+	const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
+	const card = setupPlayCards.flipTable;
+	const deck = 'stack-back-deck';
+	try {
+		await signUp(page);
+		await writeSharedSetupPlayProject(page);
+		const invite = await startPlaytestAndGetInvite(page, setupPlayProjectSlug);
+		await createPlaytestRoom(page, invite, 'Selection room');
+		await signUp(guest);
+		await joinPlaytestRoom(guest, invite, 'Selection room');
+		await page.getByRole('button', { name: 'Ready' }).click();
+		await readyAndWaitForPixi(guest);
+		await waitForPixi(page);
+		await expect.poll(async () => (await pixiState(page)).visibleBoardCardIds).toContain(card);
+
+		await pixiClick(page, card);
+		await expect.poll(async () => (await pixiState(guest)).remoteSelectionIds).toEqual([card]);
+		await guest.keyboard.down('Control');
+		await pixiClick(guest, deck);
+		await pixiClick(guest, card);
+		await guest.keyboard.up('Control');
+		await expect
+			.poll(async () => (await pixiState(page)).remoteSelectionIds.sort())
+			.toEqual([card, deck].sort());
+
+		// A shared selection does not prevent the other player from drawing.
+		await page.keyboard.press('d');
+		await expect.poll(async () => (await pixiState(page)).handCardIds).toEqual([card]);
+		await expect.poll(async () => (await pixiState(page)).remoteSelectionIds).toEqual([deck]);
+		await expect.poll(async () => (await pixiState(guest)).remoteSelectionIds).toEqual([]);
+		await pixiClick(page, card);
+		await page.keyboard.down('Control');
+		await pixiClick(page, deck);
+		await page.keyboard.up('Control');
+		await expect.poll(async () => (await pixiState(guest)).remoteSelectionIds).toEqual([deck]);
+
+		await guest.close();
+		await expect.poll(async () => (await pixiState(page)).remoteSelectionIds).toEqual([]);
+	} finally {
+		await guest.close();
+	}
+});
+
+test('slight pointer movement during a click does not lock the deck for other players', async ({
+	page,
+	browser
+}) => {
+	test.setTimeout(120_000);
+	const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
+	const deck = 'stack-back-deck';
+	const { stackDraw, stackFillerOne, stackFillerTwo } = setupPlayCards;
+
+	try {
+		await signUp(page);
+		await writeSharedSetupPlayProject(page);
+		const invite = await startPlaytestAndGetInvite(page, setupPlayProjectSlug);
+		await createPlaytestRoom(page, invite, 'Draw room');
+		await signUp(guest);
+		await joinPlaytestRoom(guest, invite, 'Draw room');
+		await page.getByRole('button', { name: 'Ready' }).click();
+		await readyAndWaitForPixi(guest);
+		await waitForPixi(page);
+
+		await expect.poll(async () => (await pixiState(page)).visibleStackIds).toContain(deck);
+		const point = await pixiPoint(page, deck);
+		await pixiDragTo(page, deck, { x: point.x + 4, y: point.y });
+		await page.keyboard.press('d');
+		await expect
+			.poll(async () => (await pixiState(guest)).stackComponentIds[deck])
+			.toEqual([stackFillerOne, stackFillerTwo]);
+
+		await pixiClick(guest, deck);
+		await guest.keyboard.press('d');
+		await expect
+			.poll(async () => (await pixiState(guest)).visibleBoardCardIds)
+			.toContain(stackFillerOne);
+		await expect
+			.poll(async () => (await pixiState(page)).visibleBoardCardIds)
+			.toContain(stackFillerOne);
+		await guest.keyboard.press('d');
+		await expect
+			.poll(async () => (await pixiState(page)).visibleBoardCardIds)
+			.not.toContain(stackFillerOne);
+		expect((await pixiState(page)).handCardIds).toEqual([stackDraw]);
+		expect((await pixiState(guest)).handCardIds.sort()).toEqual([stackFillerOne, stackFillerTwo]);
+	} finally {
+		await guest.close();
 	}
 });
 

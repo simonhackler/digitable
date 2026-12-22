@@ -151,6 +151,26 @@ in {
     playwright-driver.browsers
   ];
 
+  scripts.multiplayer = {
+    description = "Open two Chromium players, optionally at a local playtest invite";
+    exec = ''
+      invite=""
+      if [[ $# -eq 1 && $1 =~ ^"$WEB_ORIGIN/app/playtests/"([a-f0-9-]+)/?([?#].*)?$ ]]; then
+        invite="&playtest=''${BASH_REMATCH[1]}"
+      elif [[ $# -ne 0 ]]; then
+        echo "Usage: multiplayer [$WEB_ORIGIN/app/playtests/<id>]" >&2
+        exit 1
+      fi
+
+      for player in 1 2; do
+        ${playwrightChromium} --user-data-dir="$DEVENV_STATE/multiplayer/player-$player" \
+          --no-first-run --no-default-browser-check --new-window \
+          "$WEB_ORIGIN/app?player=$player$invite" &
+      done
+      wait
+    '';
+  };
+
   env = {
     PORT = toString sitePort;
     DATABASE_URL = databaseUrl;
@@ -232,6 +252,12 @@ in {
     before = ["devenv:enterShell"];
   };
 
+  tasks."engine:build" = {
+    exec = "bun run build:engine";
+    showOutput = true;
+    before = ["devenv:processes:app" "devenv:processes:game-server"];
+  };
+
   tasks."svgcanvas:build" = {
     exec = ''
       cd svgedit
@@ -309,6 +335,8 @@ in {
     studio = {
       ports.http.allocate = 5174;
       exec = "bun run --filter=studio dev -- --host 127.0.0.1 --port ${toString studioPort} --strictPort";
+      # Vite's dev client and SvelteKit's server must use the same bootstrap key.
+      env.NODE_ENV = "development";
       env.ORIGIN = studioOrigin;
       env.PUBLIC_DOCS_URL = docsOrigin;
     };
@@ -323,6 +351,7 @@ in {
       env.PORT = toString appPort;
       env.DEV_PROJECTS_ROOT = "${worktreePath}/projects";
       env.PUBLIC_DEV_PROJECTS = "true";
+      env.NODE_ENV = "development";
       env.ORIGIN = studioOrigin;
       env.PUBLIC_GAME_SERVER_URL = "ws://localhost:${toString serverPort}";
     };

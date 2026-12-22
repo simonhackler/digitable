@@ -105,6 +105,7 @@ export function classifyProjectFile(path: string):
 	| undefined {
 	if (path === 'game.json') return { kind: 'game-metadata' };
 	if (path === 'rules.md') return { kind: 'rules' };
+	if (path === 'game.ts') return { kind: 'code-flow' };
 	if (path === 'setup/table.svg') return { kind: 'table-setup' };
 	if (path === 'feedback/playtests.json') return { kind: 'feedback-registry' };
 	if (/^feedback\/.+\.md$/i.test(path)) return { kind: 'feedback-markdown' };

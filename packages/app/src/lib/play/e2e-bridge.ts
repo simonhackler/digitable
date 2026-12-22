@@ -2,6 +2,7 @@ import { Sprite, Texture, type Application, type Container, type PointData } fro
 import type { Viewport } from 'pixi-viewport';
 import { CardContainer, type BoardGameItemNew } from '$lib/pixi/item';
 import type { HandContainer } from './HandContainer';
+import type { SelectionManager } from './SelectionManager';
 import type { StrokeLayer } from './strokes';
 import type { StrokeFace } from 'boardgame-server/src/rooms/schema/stroke-schema';
 import type { Table } from '../../routes/games/[gameName]/setup/table';
@@ -13,6 +14,7 @@ export interface PlayE2EState {
 	stackComponentIds: Record<string, string[]>;
 	visibleBoardCardIds: string[];
 	handCardIds: string[];
+	remoteSelectionIds: string[];
 	parentIds: Record<string, string>;
 	cameraRotation: number;
 	rotations: Record<string, { state: number; visual: number }>;
@@ -21,6 +23,7 @@ export interface PlayE2EState {
 		{
 			isFaceUp: boolean;
 			frontVisible: boolean;
+			frontSource?: string;
 			frontRenderable: boolean;
 			backVisible: boolean;
 			backRenderable: boolean;
@@ -120,8 +123,14 @@ function cardFaceSnapshot(item: BoardGameItemNew) {
 
 	const backBounds = item.itemContainer.backSprite.getLocalBounds();
 	const backRect = 'rectangle' in backBounds ? backBounds.rectangle : backBounds;
+	const front = item.itemContainer.frontSprite.children[0];
+	const source =
+		front instanceof Sprite && front.visible && item.itemContainer.frontSprite.renderable
+			? front.texture.source.resource
+			: null;
 
 	return {
+		frontSource: source instanceof HTMLImageElement ? source.src : undefined,
 		isFaceUp: item.clientFlippable?.clientFlippableState.isFaceUp ?? true,
 		frontVisible: item.itemContainer.frontSprite.visible,
 		frontRenderable: item.itemContainer.frontSprite.renderable,
@@ -152,6 +161,7 @@ export function installPlayE2EBridge(
 	boardGameItems: Map<string, BoardGameItemNew>,
 	handContainer: HandContainer,
 	strokeLayer: StrokeLayer,
+	selection: SelectionManager,
 	viewport: Viewport | null = null,
 	table: Table | null = null,
 	tablePointToGlobal: (point: { x: number; y: number }) => PointData | null = (point) =>
@@ -204,6 +214,7 @@ export function installPlayE2EBridge(
 				stackComponentIds,
 				visibleBoardCardIds,
 				handCardIds,
+				remoteSelectionIds: selection.remoteSelectionIds,
 				parentIds,
 				cameraRotation: cameraRotation(),
 				rotations,

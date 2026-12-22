@@ -33,6 +33,9 @@ test('duplicated table slots are saved and available in local play', async ({ pa
 	await page.getByLabel('Slot layout').selectOption('grid');
 	await page.getByLabel('Slot grid rows').fill('4');
 	await page.getByLabel('Slot grid columns').fill('1');
+	const variable = page.getByLabel('Variable name');
+	await variable.fill('originalRow');
+	await variable.blur();
 	await expect(page.getByRole('status')).toContainText('Autosaved');
 
 	const slotIds = () =>
@@ -51,6 +54,12 @@ test('duplicated table slots are saved and available in local play', async ({ pa
 	expect(duplicate).toBeTruthy();
 	await expect(page.getByLabel('Slot layout')).toHaveValue('grid');
 	await expect(page.getByLabel('Slot grid rows')).toHaveValue('4');
+	await expect(variable).toHaveValue('');
+	await variable.fill('copiedRow');
+	await variable.blur();
+	await expect
+		.poll(() => readOpfsText(page, '/western-cards/setup/setup.generated.ts'))
+		.toMatch(/originalRow: .*'grid'[\s\S]+copiedRow: .*'grid'/);
 	await expect(page.getByRole('status')).toContainText('Autosaved');
 
 	await expect

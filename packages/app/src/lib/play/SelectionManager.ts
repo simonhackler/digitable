@@ -1,5 +1,6 @@
-import { Graphics } from 'pixi.js';
-import { BoardGameItemNew } from '$lib/pixi/item';
+import { Container, Graphics } from 'pixi.js';
+import type { BoardGameItemNew, VisualRect } from '$lib/pixi/item';
+import { screenPose, type VisualPose } from './animations/visual-pose';
 
 type BorderStyle = {
 	alpha: number;
@@ -23,16 +24,34 @@ const selectionBorderStyle: BorderStyle = {
 };
 
 export class SelectionManager {
+	readonly remoteLayer = new Container({ label: 'Remote selections', eventMode: 'none' });
+	private remoteBorders = new Map<
+		BoardGameItemNew,
+		{ colors: string[]; border: Graphics; bounds: VisualRect }
+	>();
+	onChange?: () => void;
 	private selectedItems = new Set<BoardGameItemNew>();
 	private selectionBorders = new Map<BoardGameItemNew, Graphics>();
 	private hoveredItem: BoardGameItemNew | null = null;
 	private hoverBorder: Graphics | null = null;
+
+	highlightTargets(items: BoardGameItemNew[]) {
+		const borders = Array.from(new Set(items), (item) =>
+			this.createBorder(item, { alpha: 0.9, color: 0x14b8a6, width: 3, zIndex: 9997 })
+		);
+		return () => {
+			for (const border of borders) {
+				if (!border.destroyed) this.destroyBorder(border);
+			}
+		};
+	}
 
 	select(item: BoardGameItemNew) {
 		if (this.selectedItems.has(item)) return;
 		this.selectedItems.add(item);
 		this.syncHoverBorder();
 		this.selectionBorders.set(item, this.createBorder(item, selectionBorderStyle));
+		this.onChange?.();
 	}
 
 	deselect(item: BoardGameItemNew) {
@@ -42,6 +61,7 @@ export class SelectionManager {
 		this.destroyBorder(border);
 		this.selectionBorders.delete(item);
 		this.syncHoverBorder();
+		this.onChange?.();
 	}
 
 	selectOnly(item: BoardGameItemNew) {
@@ -67,6 +87,50 @@ export class SelectionManager {
 
 	get size(): number {
 		return this.selectedItems.size;
+	}
+
+	get remoteSelectionIds() {
+		return Array.from(this.remoteBorders.keys(), (item) => item.id);
+	}
+
+	setRemoteSelections(next: Map<BoardGameItemNew, string[]>) {
+		for (const [item, { border }] of this.remoteBorders) {
+			if (next.has(item)) continue;
+			this.destroyBorder(border);
+			this.remoteBorders.delete(item);
+		}
+		for (const [item, colors] of next) {
+			const current = this.remoteBorders.get(item);
+			if (
+				current?.colors.length === colors.length &&
+				colors.every((color, i) => current.colors[i] === color)
+			)
+				continue;
+			const border = current?.border.clear() ?? this.remoteLayer.addChild(new Graphics());
+			const bounds = item.contentLocalBounds();
+			// Leave room for the local selection and hover outlines inside these rings.
+			colors.forEach((color, index) => {
+				const pad = 8 + index * 4;
+				const width = bounds.width + 2 * pad;
+				const height = bounds.height + 2 * pad;
+				border
+					.roundRect(-width / 2, -height / 2, width, height, pad + 4)
+					.stroke({ color, width: 3 });
+			});
+			this.remoteBorders.set(item, { colors, border, bounds });
+		}
+	}
+
+	// Follow the displayed pose even while the actual item is hidden by a flight.
+	positionRemoteSelections(flightPose: (id: string) => VisualPose | undefined) {
+		for (const [item, { border, bounds }] of this.remoteBorders) {
+			border.visible = !item.destroyed && item.visible && !item.isInHand;
+			if (!border.visible) continue;
+			const current = flightPose(item.id) ?? screenPose(item.itemContainer, bounds);
+			border.position.set(current.x, current.y);
+			border.rotation = current.rotation;
+			border.scale.set(current.width / bounds.width, current.height / bounds.height);
+		}
 	}
 
 	setHover(item: BoardGameItemNew | null) {

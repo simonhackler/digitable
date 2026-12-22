@@ -1,79 +1,47 @@
 <script lang="ts">
-	/* eslint-disable svelte/no-navigation-without-resolve -- projectViewHref preserves query parameters on resolved paths. */
 	import { resolve } from '$app/paths';
 	import * as Sidebar from '$lib/components/ui/sidebar/index.js';
 	import ClipboardList from '@lucide/svelte/icons/clipboard-list';
 	import Play from '@lucide/svelte/icons/play';
+	import Workflow from '@lucide/svelte/icons/workflow';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import type { Game } from './types.js';
 	import { peersOnProjectPages, type RemotePresenceState } from '$lib/collaboration';
 	import SidebarPresenceAvatars from './sidebar-presence-avatars.svelte';
 	import { page } from '$app/state';
-	import { projectViewHref } from './project-view-url';
+	import { projectViewSearch } from './project-view-url';
 
 	let { activeGame, peers }: { activeGame: Game | null; peers: RemotePresenceState[] } = $props();
 
-	function pagePeers(routeId: string): RemotePresenceState[] {
-		return peersOnProjectPages(peers, routeId, { gameName: activeGame?.name });
-	}
+	const links = [
+		{ path: 'setup', label: 'Setup', icon: SlidersHorizontal },
+		{ path: 'code-flow', label: 'Code Flow', icon: Workflow },
+		{ path: 'play', label: 'Local Test', icon: Play },
+		{ path: 'playtests', label: 'Playtests', icon: ClipboardList }
+	] as const;
+	const search = $derived(projectViewSearch(page.url));
 </script>
 
 <Sidebar.Group>
 	<Sidebar.GroupLabel>Play</Sidebar.GroupLabel>
 	<Sidebar.Menu>
-		<Sidebar.MenuItem>
-			<Sidebar.MenuButton tooltipContent="Setup">
-				{#snippet child({ props })}
-					<a
-						href={projectViewHref(resolve(`/games/${activeGame?.name}/setup`), page.url)}
-						{...props}
-					>
-						<SlidersHorizontal />
-						<span>Setup</span>
-						<SidebarPresenceAvatars
-							peers={pagePeers('/games/[gameName]/setup')}
-							pageLabel="Setup"
-							class="ml-auto"
-						/>
-					</a>
-				{/snippet}
-			</Sidebar.MenuButton>
-		</Sidebar.MenuItem>
-		<Sidebar.MenuItem>
-			<Sidebar.MenuButton tooltipContent="Local test">
-				{#snippet child({ props })}
-					<a
-						href={projectViewHref(resolve(`/games/${activeGame?.name}/play`), page.url)}
-						{...props}
-					>
-						<Play />
-						<span>Local Test</span>
-						<SidebarPresenceAvatars
-							peers={pagePeers('/games/[gameName]/play')}
-							pageLabel="Local Test"
-							class="ml-auto"
-						/>
-					</a>
-				{/snippet}
-			</Sidebar.MenuButton>
-		</Sidebar.MenuItem>
-		<Sidebar.MenuItem>
-			<Sidebar.MenuButton tooltipContent="Playtests">
-				{#snippet child({ props })}
-					<a
-						href={projectViewHref(resolve(`/games/${activeGame?.name}/playtests`), page.url)}
-						{...props}
-					>
-						<ClipboardList />
-						<span>Playtests</span>
-						<SidebarPresenceAvatars
-							peers={pagePeers('/games/[gameName]/playtests')}
-							pageLabel="Playtests"
-							class="ml-auto"
-						/>
-					</a>
-				{/snippet}
-			</Sidebar.MenuButton>
-		</Sidebar.MenuItem>
+		{#each links as { path, label, icon: Icon } (path)}
+			{@const route = `/games/[gameName]/${path}`}
+			<Sidebar.MenuItem>
+				<Sidebar.MenuButton tooltipContent={label} isActive={page.route.id === route}>
+					{#snippet child({ props })}
+						<a href="{resolve(`/games/${activeGame?.name}/${path}`)}{search}" {...props}>
+							<Icon />
+							<span>{label}</span>
+							<SidebarPresenceAvatars
+								peers={peersOnProjectPages(peers, route, { gameName: activeGame?.name })}
+								pageLabel={label}
+								class="ml-auto"
+							/>
+						</a>
+					{/snippet}
+				</Sidebar.MenuButton>
+			</Sidebar.MenuItem>
+		{/each}
 	</Sidebar.Menu>
 </Sidebar.Group>
