@@ -3,6 +3,7 @@ import { verifyAndConsumeGameTicket } from '@svg-table/db/tickets';
 import { getPlaytestSetup } from '@svg-table/db/private-rooms';
 
 import { games } from '@svg-table/table/games';
+import type { RulesView } from '@svg-table/table/rules';
 import type { createRules } from '../rules/index.mjs';
 import { CommandRoom } from './command-room';
 import { isFiniteCoordinate } from './layout-state';
@@ -133,11 +134,16 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 			this.onMessage('rules:move', (client, request: unknown) => {
 				const seat = this.seatFor(client);
 				if (!this.rules || !seat) return;
-				if (!this.rules.submit(seat, request)) {
+				const result = this.rules.submit(seat, request);
+				if (!result) {
 					this.sendView(client, true);
 					return;
 				}
-				for (const peer of this.clients) this.sendView(peer);
+				const play = result.playedCard
+					? { playerId: client.sessionId, cardId: result.playedCard }
+					: undefined;
+				for (const peer of this.clients)
+					this.sendView(peer, false, peer === client ? undefined : play);
 			});
 			return this.updateListingMetadata();
 		}
@@ -184,9 +190,9 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 		if (player && player.userId === client.auth.userId) return this.seats.get(player.userId);
 	}
 
-	private sendView(client: PrivateCommandRoomClient, rejected = false) {
+	private sendView(client: PrivateCommandRoomClient, rejected = false, play?: RulesView['play']) {
 		const seat = this.seatFor(client);
-		if (this.rules && seat) client.send('rules:view', { ...this.rules.view(seat), rejected });
+		if (this.rules && seat) client.send('rules:view', { ...this.rules.view(seat, play), rejected });
 	}
 
 	// Draws, stacks and removals must clear everyone's selection in the same patch.

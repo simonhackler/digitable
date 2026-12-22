@@ -6,8 +6,10 @@ Open Western Cards → Playtests → Create Playtest → **Rules-based** →
 **Western Cards — Shootout**. Start a new room and ready both seats. The
 four-card draft is still available separately for existing invitations.
 
-Draft three ordinary cards, pick a private insertion position for your bomb,
-then inspect your row once. The last player to place a bomb shoots first in
+Draft three ordinary cards, then play the bomb from your hand into any of the
+four spaces in your row. Cards slide over to make room. Both players see the
+bombs face up until both finish their private inspection, then the bombs turn
+face down. The last player to place a bomb shoots first in
 the opening tie. Click a highlighted card or use a position button. For Switch,
 choose your own card first and then an opponent's; for Peek, hide the card
 when finished. Shoot effects pass control back to the target without consuming
@@ -26,14 +28,11 @@ number in `dice_image` when the value is blank. The supplied deck produces
 
 ## Try the original draft
 
-Use the Digitable `feature/western-draft` worktree under `digitable/.worktrees/`.
-It starts from `game-qol` (`a87ddae`) including its in-progress play changes.
 The rules adapt `boardgameio-graphs/src/lib/code-flow/examples/draft.ts`
-(`draft → inspect → ready`) and use the built `boardgamesio-private` fork.
+(`draft → inspect → ready`) and use the pinned `boardgame.io` workspace.
 
-1. Build the engine in the sibling `boardgamesio-private` checkout with Bun if
-   `dist/esm` and `dist/types` are absent. Run `devenv shell -- bun install`
-   here, then `devenv up app game-server proxy`. The stack migrates its own DB.
+1. Follow the [development setup](../README.md#developing), then run
+   `devenv up app game-server`. The stack builds the engine and migrates its own DB.
 2. The supplied Western Cards setup already has the four named objects below.
    For an older local copy, assign the names in the setup editor first.
    Open Western Cards → Playtests → Create Playtest. Choose **Rules-based** and
@@ -138,7 +137,9 @@ start from the Western draft, or import a single TypeScript game. An existing
   An authorized player can retain anything already seen.
 - Both modes use PlaySurface's Pixi cards, HandContainer, SelectionManager,
   FixedSlotLayout, drop previews and animations. Private snapshots are reconciled
-  locally; freeform changes arrive as public patches. When a private hand becomes
+  locally; freeform changes arrive as public patches. Live plays include the
+  acting player's session and the recipient's card alias so the opponent sees
+  the card fly from the player marker. Syncs omit this cue. When a private hand becomes
   visible without a public source, it is restored directly. The UI accepts legal
   `play` targets, status text, metadata-labeled buttons and `select` offers with
   a label and zero, one or two ordered card IDs. The server maps those IDs to

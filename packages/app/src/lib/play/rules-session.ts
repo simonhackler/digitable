@@ -41,6 +41,7 @@ export function connectRules(options: Options) {
 
 	const unsubscribe = room.onMessage<RulesView>('rules:view', (view) => {
 		if (view.revision < revision) return;
+		const play = view.revision === revision + 1 ? view.play : undefined;
 		revision = view.revision;
 		options.view(view);
 		for (const node of Object.values(view.table.nodes)) {
@@ -62,9 +63,12 @@ export function connectRules(options: Options) {
 		// Lazy textures: a concealed card can be revealed later without replacing
 		// its Pixi object. Resolve only artwork actually present in this view.
 		for (const [id, art] of Object.entries(view.art)) {
-			const front = () => texture(view.images[art.front ?? art.back]);
-			const back = () => texture(view.images[art.back]);
 			const card = cards.get(id);
+			const backUrl = view.images[art.back];
+			const frontUrl = view.images[art.front ?? art.back];
+			const back = () => texture(backUrl);
+			// The flip to the back still needs the previously visible face.
+			const front = art.front === undefined && card ? card.front : () => texture(frontUrl);
 			if (card) Object.assign(card, { front, back });
 			else cards.set(id, { id, width: art.width, height: art.height, front, back });
 		}
@@ -78,7 +82,7 @@ export function connectRules(options: Options) {
 			item.clientFlippable?.sync(state.flippable.get(id)!);
 			item.clientPosition?.sync(state.positions.get(id)!);
 		}
-		transitions.update();
+		transitions.update(play);
 	});
 
 	const sync = () => room.send('rules:sync');

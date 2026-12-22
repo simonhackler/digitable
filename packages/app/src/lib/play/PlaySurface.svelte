@@ -355,9 +355,18 @@
 
 	function playAt(item: BoardGameItemNew, point: Point) {
 		const slot = findTableSlotAtPoint(tableForPlay(), point);
-		const choice = slot && playChoice(item, slot.id);
-		if (choice) submitChoice(choice);
-		else resetRulesSelection();
+		const cell = slot && tableSlotCellIndexAtPoint(slot, point);
+		const choice =
+			slot &&
+			((cell !== null && playChoice(item, tableSlotTargetId(slot, cell))) ||
+				playChoice(item, slot.id));
+		if (!choice) {
+			resetRulesSelection();
+			return false;
+		}
+		transitions.remember(item);
+		submitChoice(choice);
+		return true;
 	}
 
 	function tableForPlay(): Table {
@@ -452,16 +461,28 @@
 		tableDropPreviewLayer.clear();
 		const slot = point && findTableSlotAtPoint(table, point);
 		if (rulesLayout) {
-			for (const target of table.slots) {
-				const legal = !!playChoice(item, target.id);
-				if (legal || target === slot) {
-					drawPreviewRect(
-						tableDropPreviewLayer,
-						{ ...target, rotation: target.rotation ?? 0 },
-						legal
-					);
-				}
+			const hovered = slot && point ? tableSlotCellIndexAtPoint(slot, point) : null;
+			const cellId = slot && hovered !== null ? tableSlotTargetId(slot, hovered) : undefined;
+			const active = cellId && playChoice(item, cellId);
+			for (const choice of rulesView?.choices ?? []) {
+				if (choice.type !== 'play' || choice.cardId !== item.id) continue;
+				if (active && choice !== active) continue;
+				const target = tableSlotTargetInfo(table, choice.targetNodeId);
+				if (!target) continue;
+				const rect =
+					target.cellIndex === null
+						? { ...target.slot, rotation: target.slot.rotation ?? 0 }
+						: tableSlotCellRect(target.slot, target.cellIndex);
+				drawPreviewRect(tableDropPreviewLayer, rect, true);
 			}
+			if (slot && !active && !playChoice(item, slot.id))
+				drawPreviewRect(
+					tableDropPreviewLayer,
+					hovered === null
+						? { ...slot, rotation: slot.rotation ?? 0 }
+						: tableSlotCellRect(slot, hovered),
+					false
+				);
 			return;
 		}
 		if (!slot || !point) return;
@@ -949,8 +970,11 @@
 					for (const c of selectionManager.values()) {
 						const from = animations.pose(c);
 						if (rulesLayout) {
+							if (playAt(c, dropPoint)) {
+								c.cursor = 'pointer';
+								continue;
+							}
 							returnTableCardToHand(c);
-							playAt(c, dropPoint);
 						} else if (handContainer.hasItem(c)) {
 							c.x = 0;
 							c.y = 0;
@@ -1678,6 +1702,12 @@
 				{#each players as [id, player] (id)}
 					<div
 						class="bg-background/90 flex items-center gap-2 rounded-md border px-2 py-1 text-sm shadow-sm"
+						{@attach (node) => {
+							markers.set(id, node);
+							return () => {
+								markers.delete(id);
+							};
+						}}
 					>
 						<MousePointer2Icon
 							class="size-4 shrink-0"
@@ -1691,13 +1721,7 @@
 								class="rounded-sm border px-1 text-xs font-medium tabular-nums"
 								style:border-color={player.color}
 								aria-label={`${player.name} hand`}
-								role="status"
-								{@attach (node) => {
-									markers.set(id, node);
-									return () => {
-										markers.delete(id);
-									};
-								}}>{player.count}</span
+								role="status">{player.count}</span
 							>
 						{/if}
 					</div>

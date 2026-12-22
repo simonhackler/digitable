@@ -1,4 +1,5 @@
 import type { BoardGameItemNew } from '$lib/pixi/item';
+import type { RulesView } from '@svg-table/table/rules';
 import type { HandContainer } from '../HandContainer';
 import type { PlayRoom } from '../room-types';
 import type { BoardGameRoomState } from 'boardgame-server/src/rooms/schema/MyRoomState';
@@ -79,7 +80,13 @@ export function connectRoomAnimations(
 				const local = action.playerId === room.sessionId;
 				if (local && !projection) continue;
 				const from = local ? origins.get(item.id) : marker(action.playerId);
-				if (from) animations.animate(item, { from, duration: 200, previousFace: false, arc: 14 });
+				if (from)
+					animations.animate(item, {
+						from,
+						duration: !local && projection ? 420 : 200,
+						previousFace: local,
+						arc: !local && projection ? 34 : 14
+					});
 				continue;
 			}
 			if (action.type === 'stack') {
@@ -143,7 +150,13 @@ export function connectRoomAnimations(
 	}
 	room.onDrop(reset);
 	return {
-		update,
+		update(play?: RulesView['play']) {
+			// A rules snapshot omits other hands. Restore only the origin of
+			// the single card that just became public, never the hand itself.
+			if (play && previous && !previous.table.has(play.cardId))
+				previous.hands.set(play.cardId, play.playerId);
+			update();
+		},
 		remember,
 		// Record already presented changes so their acknowledgement is a no-op.
 		predict(item: BoardGameItemNew) {

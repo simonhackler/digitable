@@ -59,8 +59,14 @@ export function run(
 			typeof arg === 'object' &&
 			'cardId' in arg &&
 			typeof arg.cardId === 'string'
-		)
-			return describe(arg.cardId);
+		) {
+			const label = describe(arg.cardId);
+			const cell =
+				'targetNodeId' in arg && typeof arg.targetNodeId === 'string'
+					? arg.targetNodeId.match(/:cell:(\d+)$/)
+					: null;
+			return cell ? `${label} · Position ${Number(cell[1]) + 1}` : label;
+		}
 		return JSON.stringify(arg);
 	}
 

@@ -1916,17 +1916,50 @@ for (const effect of ['Peek', 'Switch']) {
 					await pixiSlotPoint(actor, row(actor), 1)
 				);
 			}
-			const place = (seat: Page) => seat.getByRole('button', { name: 'Place bomb · Position 4' });
-			for (const actor of [first, second]) await place(actor).click();
+			const bombPosition = effect === 'Switch' ? 2 : 4;
+			for (const [actor, observer, position] of [
+				[first, second, bombPosition],
+				[second, first, 4]
+			] as const) {
+				await expect.poll(async () => (await pixiState(actor)).handCardIds.length).toBe(1);
+				const [bomb] = (await pixiState(actor)).handCardIds;
+				const target = await pixiSlotPoint(actor, row(actor), position - 1);
+				if (actor === first) {
+					await pixiDragTo(actor, bomb, target);
+				} else {
+					await pixiClick(actor, bomb);
+					await actor.locator('canvas').click({ position: target });
+				}
+				await expect
+					.poll(async () => {
+						const state = await pixiState(observer);
+						return state.visibleBoardCardIds
+							.filter(
+								(id) => state.cardFaces[id].isFaceUp && state.parentIds[id].startsWith(row(actor))
+							)
+							.map((id) => state.parentIds[id]);
+					})
+					.toEqual([`${row(actor)}:cell:${position - 1}`]);
+			}
 			for (const actor of [first, second]) {
 				await actor.getByRole('button', { name: 'Look at my cards' }).click();
 				await actor.getByRole('button', { name: 'Hide my cards' }).click();
 			}
 			await expect(second.getByRole('button', { name: 'Shoot · Position 1' })).toBeVisible();
+			for (const viewer of [first, second]) {
+				await expect
+					.poll(async () => {
+						const state = await pixiState(viewer);
+						return state.visibleBoardCardIds.filter(
+							(id) => state.parentIds[id].includes(':cell:') && !state.cardFaces[id].isFaceUp
+						).length;
+					})
+					.toBe(8);
+			}
 			await select(second, first, 1);
 			if (effect === 'Switch') {
 				await expect(first.getByLabel('Game status')).toContainText('Choose your card');
-				await select(first, first, 4);
+				await select(first, first, bombPosition);
 				await expect(first.getByRole('button', { name: 'Cancel selection' })).toBeVisible();
 				await select(first, second, 2);
 				await expect(second.getByLabel('Game status')).toContainText('Trophies: 1');
@@ -2135,11 +2168,17 @@ test('draft rooms reject foreign choices, duplicate picks and freeform initializ
 		await expect.poll(() => views.get(picker.sessionId)?.rejected).toBe(true);
 		await expect.poll(() => other().choices.length).toBe(2);
 		expect(other().revision).toBe(packet.revision + 1);
-		expect(
-			Object.values(other().table.nodes).filter(
-				(node) => node.slot && node.container?.capacity === 1 && node.container.children.length
-			)
-		).toHaveLength(1);
+		const occupied = Object.values(other().table.nodes).filter(
+			(node) => node.slot && node.container?.capacity === 1 && node.container.children.length
+		);
+		expect(occupied).toHaveLength(1);
+		const cardId = occupied[0].container!.children[0];
+		expect(other().play).toEqual({ playerId: picker.sessionId, cardId });
+		expect(other().art[cardId].front).toBeUndefined();
+		expect(packet.table.nodes[cardId]).toBeUndefined();
+		waiting.send('rules:sync');
+		await expect.poll(() => other().play).toBeUndefined();
+		expect(other().revision).toBe(packet.revision + 1);
 		expect(peer.state.components.size).toBe(0);
 	} finally {
 		await Promise.all([host.leave(), peer.leave(), guest.close()]);

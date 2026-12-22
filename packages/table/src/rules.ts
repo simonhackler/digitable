@@ -21,6 +21,8 @@ export type RulesView = {
 	images: string[];
 	choices: RulesChoice[];
 	status: string;
+	// Live play only: the player's public session and the viewer's card alias.
+	play?: { playerId: string; cardId: string };
 	rejected?: boolean;
 };
 export type RulesRequest = { revision: number; id: string };

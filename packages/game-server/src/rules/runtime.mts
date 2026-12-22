@@ -49,22 +49,18 @@ function project(
 	}
 
 	// Traverse from the root, so omitted hands cannot leave orphan card nodes or art.
-	function visit(id: string, cell?: string): string[] {
+	function visit(id: string): string[] {
 		const node = source.nodes[id];
 		if (node.hand && node.hand.owner !== seat) return [];
 		const { x, y, width, height, rotation, visible, locked } = node;
 		const placement = { x, y, width, height, rotation, visible, locked };
 		if (node.card) {
 			const faceUp = visible !== false && (revealed.has(id) || node.faceUp === true);
-			// A private insertion must not disclose which back is new. Track
-			// opponents' backs by cell, but revealed faces by card so a later
-			// reveal after a swap cannot reuse the previous card's texture.
+			// Track public movement and flips, but never link an opponent's
+			// played card to a face previously offered in my private hand.
 			const other = node.owner && node.owner !== seat;
-			// A later blind swap into my row must not reconnect this card to
-			// a face I was offered during the private draft.
 			if (other) aliases.delete(`card:${id}`);
-			const identity = other ? `other:${id}` : `card:${id}`;
-			const key = alias(other && cell && !faceUp ? `cell:${cell}` : identity);
+			const key = alias(other ? `other:${id}` : `card:${id}`);
 			cards.set(id, key);
 			table.nodes[key] = { ...placement, id: key, card: {}, faceUp };
 			art[key] = artwork(setup.art[node.card.definitionId], faceUp);
@@ -82,8 +78,7 @@ function project(
 		table.nodes[id] = projected;
 		if (!node.container) return [id];
 		if (!node.stack) {
-			const cell = node.slot && node.container.capacity === 1 ? id : undefined;
-			projected.container.children = node.container.children.flatMap((child) => visit(child, cell));
+			projected.container.children = node.container.children.flatMap(visit);
 			return [id];
 		}
 		// Slots in a hidden pile have identities, actual cards do not. Use the
@@ -133,7 +128,7 @@ export function register<G extends TableGameState>(game: TableGame<G>) {
 		const aliases = new Map(state.ctx.playOrder.map((seat) => [seat, new Map<string, string>()]));
 		const offers = new Map<string, Map<string, LegalAction>>();
 
-		function view(seat: string): RulesView {
+		function view(seat: string, play?: RulesView['play']): RulesView {
 			const ids = aliases.get(seat);
 			if (!ids) throw new Error('Invalid seat');
 			const { G, ctx } = state;
@@ -182,10 +177,20 @@ export function register<G extends TableGameState>(game: TableGame<G>) {
 				}
 				throw new Error(`Unsupported legal action: ${move}`);
 			});
-			return { revision: state._stateID, seat, table, art, images, choices, status };
+			const cardId = play && cards.get(play.cardId);
+			return {
+				revision: state._stateID,
+				seat,
+				table,
+				art,
+				images,
+				choices,
+				status,
+				...(play && cardId && { play: { playerId: play.playerId, cardId } })
+			};
 		}
 
-		function submit(seat: string, request: unknown): boolean {
+		function submit(seat: string, request: unknown): false | { playedCard?: string } {
 			if (
 				!request ||
 				typeof request !== 'object' ||
@@ -205,7 +210,8 @@ export function register<G extends TableGameState>(game: TableGame<G>) {
 			if (next.transients?.error || next._stateID !== state._stateID + 1) return false;
 			state = next;
 			offers.clear();
-			return true;
+			const [option] = action.args;
+			return isPlay(option) ? { playedCard: option.cardId } : {};
 		}
 		return { view, submit };
 	};

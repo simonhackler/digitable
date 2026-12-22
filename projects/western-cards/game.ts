@@ -12,7 +12,6 @@ import { draw, grid, stack } from '@svg-table/table/setup';
 import { setup } from './setup/setup.generated';
 import type { TableGame } from 'boardgame-server/src/rules/contract';
 
-type BombPlacement = SelectAction & { position: number };
 type G = {
 	startingPosition: number;
 	table: TableState;
@@ -257,7 +256,7 @@ export const game = {
 				text: 'Set aside the bombs and shuffle the die cards separately. Shuffle the ordinary cards and choose a random starting player.'
 			},
 			playerView: {
-				text: 'Only the active player sees the packet. Inspect your own cards once. Die cards and hits are public; only the player using Peek sees its target.'
+				text: 'Only the active player sees the packet. Placed bombs are public until the shootout. Inspect your own cards once. Die cards and hits are public; only the player using Peek sees its target.'
 			},
 			endIf: { text: 'Only one player is left standing. A player with no cards is out.' }
 		}
@@ -314,21 +313,24 @@ export const game = {
 			};
 		if (ctx.phase === 'draft' && ctx.currentPlayer === playerID)
 			return { status: 'Choose a card for your tableau', faceUp: children(G.table, packet) };
-		if (ctx.phase === 'Place bomb' && ctx.currentPlayer === playerID)
-			return {
-				status: 'Choose where to insert your bomb. The other cards keep their order.',
-				faceUp: []
-			};
-		if (ctx.phase === 'inspect' && playerID !== null) {
-			const stage = ctx.activePlayers?.[playerID];
-			if (stage === 'waiting') return { status: 'Inspect your cards', faceUp: [] };
-			if (stage === 'looking')
-				return {
-					status: 'Looking at your cards',
-					faceUp: children(G.table, G.rows[Number(playerID)]).flatMap((cell) =>
-						children(G.table, cell)
+		if (ctx.phase === 'Place bomb' || ctx.phase === 'inspect') {
+			const stage = playerID === null ? undefined : ctx.activePlayers?.[playerID];
+			const faceUp = ctx.playOrder.flatMap((seat) =>
+				tableau(G, seat)
+					.filter(
+						({ id }) =>
+							(seat === playerID && stage === 'looking') || face(G.table, id).effect === 'BOMB'
 					)
+					.map(({ id }) => id)
+			);
+			if (ctx.phase === 'Place bomb' && ctx.currentPlayer === playerID)
+				return {
+					status: 'Place your bomb face up anywhere in your row. Cards slide over to make room.',
+					faceUp: [...faceUp, ...children(G.table, packet)]
 				};
+			if (stage === 'waiting') return { status: 'Inspect your cards', faceUp };
+			if (stage === 'looking') return { status: 'Looking at your cards', faceUp };
+			return { status: 'Waiting for the other player', faceUp };
 		}
 		if (ctx.phase === 'ready' && playerID !== null) {
 			const hit = G.hit;
@@ -422,7 +424,14 @@ export const game = {
 		'Place bomb': {
 			metadata: { rules: { endIf: { text: 'Every player has placed their bomb' } } },
 			turn: {
+				metadata: { rules: { onBegin: { text: 'Give the current player one bomb in hand.' } } },
 				order: { first: ({ G }) => G.startingPosition, next: ({ ctx }) => 1 - ctx.playOrderPos },
+				onBegin: ({ G, ctx }) => {
+					const bomb = G.bombs.pop();
+					if (!bomb || children(G.table, packet).length) throw new Error('Cannot deal a bomb');
+					G.table.nodes[packet].hand!.owner = ctx.currentPlayer;
+					children(G.table, packet).push(bomb);
+				},
 				minMoves: 1,
 				maxMoves: 1
 			},
@@ -432,27 +441,38 @@ export const game = {
 						label: 'Place bomb',
 						rules: {
 							move: {
-								text: 'Privately insert your bomb anywhere in your row. Keep the other cards in order.'
-							}
+								text: 'Insert your bomb face up anywhere in your row. Slide the remaining cards along without changing their order. Turn the bombs face down when everyone has finished inspecting.'
+							},
+							enumerate: { text: 'Offer all four spaces in your row, including occupied spaces.' }
 						}
 					},
 					redact: true,
 					client: false,
-					enumerate: (): [BombPlacement][] =>
-						[1, 2, 3, 4].map((position) => [
-							{ type: 'select', label: `Position ${position}`, cardIds: [] as string[], position }
-						]),
-					move: ({ G, playerID }, action: BombPlacement) => {
-						const position = action?.position;
-						const cards = tableau(G, playerID).map((card) => card.id);
-						if (cards.length !== 3 || !Number.isInteger(position) || position < 1 || position > 4)
+					enumerate: ({ G, playerID }): [PlayAction][] => {
+						const [cardId] = children(G.table, packet);
+						if (!cardId || G.table.nodes[packet].hand!.owner !== playerID) return [];
+						return children(G.table, G.rows[Number(playerID)]).map((targetNodeId) => [
+							{ type: 'play', cardId, targetNodeId }
+						]);
+					},
+					move: ({ G, playerID }, action: PlayAction) => {
+						const cells = children(G.table, G.rows[Number(playerID)]);
+						const index = cells.indexOf(action?.targetNodeId);
+						if (
+							action?.type !== 'play' ||
+							index < 0 ||
+							G.table.nodes[packet].hand!.owner !== playerID ||
+							children(G.table, packet)[0] !== action.cardId ||
+							tableau(G, playerID).length !== 3
+						)
 							return INVALID_MOVE;
-						const bomb = G.bombs.pop()!;
-						G.table.nodes[bomb].owner = playerID;
-						cards.splice(position - 1, 0, bomb);
-						children(G.table, G.rows[Number(playerID)]).forEach((cell, i) => {
-							children(G.table, cell)[0] = cards[i];
-						});
+						for (let i = cells.length - 1; i > index; i--) {
+							const from = cells[i - 1];
+							if (!transfer(G.table, children(G.table, from)[0], from, cells[i]))
+								return INVALID_MOVE;
+						}
+						if (!play(G.table, packet, action)) return INVALID_MOVE;
+						G.table.nodes[action.cardId].owner = playerID;
 						G.lastPlaced = Number(playerID);
 					}
 				}

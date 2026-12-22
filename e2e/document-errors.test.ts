@@ -102,6 +102,33 @@ test('an absent optional SVG becomes a live document when the file is created', 
 	).toBeVisible();
 });
 
+test('a stale projection does not import the same playtest twice', async ({ page }) => {
+	const registry = '/western-cards/feedback/playtests.json';
+	const config = '/western-cards/.automerge/config.json';
+	const route = '/app/games/western-cards/playtests';
+	const heading = page.getByRole('heading', { name: 'Playtests', exact: true });
+	await writeOpfsText(page, registry, '{"version":1,"playtests":[]}');
+	await page.goto(route);
+	await expect(heading).toBeVisible();
+	const before = await readOpfsText(page, config);
+	const records = JSON.parse(await readOpfsText(page, registry));
+	records.playtests.push({
+		playtestId: '01234567-1234-4123-a123-123456789abc',
+		name: 'One shared playtest',
+		createdAt: new Date().toISOString(),
+		importedFeedbackIds: []
+	});
+	await writeOpfsText(page, registry, JSON.stringify(records, null, 2));
+	await expect(page.getByText('One shared playtest')).toBeVisible();
+	await page.goto('/app/games');
+	// Another client observes the saved file before receiving its updated projection.
+	await writeOpfsText(page, config, before);
+	await page.goto(route);
+	await expect(heading).toBeVisible();
+	await expect(page.getByText('One shared playtest')).toHaveCount(1);
+	expect(JSON.parse(await readOpfsText(page, registry))).toEqual(records);
+});
+
 test('text-backed feedback JSON validates its schema and recovers without a storage migration', async ({
 	page
 }) => {
