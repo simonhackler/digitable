@@ -661,7 +661,8 @@
         for packageDir in ${lib.escapeShellArgs workspacePackageDirs}; do
           if [ -d "${runtimeBunDependencies}/$packageDir/node_modules" ]; then
             mkdir -p "$out/$packageDir"
-            cp -as "${runtimeBunDependencies}/$packageDir/node_modules" "$out/$packageDir/node_modules"
+            # Keep Bun's relative links pointing at the packaged workspaces.
+            cp -a "${runtimeBunDependencies}/$packageDir/node_modules" "$out/$packageDir/node_modules"
             find "$out/$packageDir/node_modules" -type d -exec chmod u+w {} +
           fi
         done
