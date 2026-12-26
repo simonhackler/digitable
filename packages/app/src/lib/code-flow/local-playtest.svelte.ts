@@ -1,5 +1,5 @@
 import type { ProjectSnapshot } from '$lib/collaboration';
-import type { TableConnection } from '$lib/play/room-types';
+import type { TablePlayback } from '$lib/play/playback';
 import type { RulesLayout } from '@svg-table/table/rules';
 import type { worker } from './sandbox';
 import { tryAsync } from 'wellcrafted/result';
@@ -12,10 +12,10 @@ function version(snapshot: ProjectSnapshot) {
 	return JSON.stringify(members.sort(([a], [b]) => String(a).localeCompare(String(b))));
 }
 
-// Owned by the open project. A renderer leases a single decoder; returning
-// to play gets a fresh snapshot from the same authoritative worker.
+// The open project owns the worker and playback cursors. The play route
+// attaches a renderer only while the table is on screen.
 export class LocalPlaytestSession {
-	connection = $state.raw<TableConnection>();
+	connection = $state.raw<TablePlayback>();
 	layout = $state.raw<RulesLayout>();
 	mode = $state<'auto' | 'manual' | 'private'>('auto');
 	handoff = $state('');
@@ -39,6 +39,7 @@ export class LocalPlaytestSession {
 		this.runtime = undefined;
 		this.running = false;
 		this.busy = false;
+		this.connection?.close();
 		this.connection = undefined;
 		this.layout = undefined;
 		this.active = [];
@@ -48,23 +49,31 @@ export class LocalPlaytestSession {
 		this.revision = -1;
 	}
 
-	switchTo(seat: string) {
-		if (!this.runtime || this.busy) return;
+	async switchTo(seat: string) {
+		const connection = this.connection;
+		if (!connection || this.busy || this.handoff) return;
 		this.busy = true;
-		this.handoff = '';
-		this.connection = undefined;
+		await connection.leave();
+		if (this.connection !== connection || !this.runtime) return;
+		if (this.mode === 'private') {
+			this.handoff = seat;
+			this.busy = false;
+			return;
+		}
 		this.runtime.send({ seat });
+	}
+
+	confirm() {
+		const seat = this.handoff;
+		if (!seat || this.busy || !this.runtime || !this.connection) return;
+		this.busy = true;
+		this.runtime.send({ seat, cursor: this.connection.cursor(seat) });
 	}
 
 	followTurn() {
 		const next = this.active[0];
 		if (!next || this.active.includes(this.seat) || this.mode === 'manual') return;
-		if (this.mode === 'private') {
-			this.connection = undefined;
-			this.handoff = next;
-			return;
-		}
-		this.switchTo(next);
+		void this.switchTo(next);
 	}
 
 	async start(snapshot: ProjectSnapshot, project: string, playerCount?: number) {
@@ -85,17 +94,13 @@ export class LocalPlaytestSession {
 					{ renderRules },
 					{ compileTable, setupReferences },
 					{ tableLayout, cardArtwork },
-					{ Decoder, getDecoderStateCallbacks },
-					{ BoardGameRoomState },
-					{ z }
+					{ TablePlayback, batch }
 				] = await Promise.all([
 					import('./sandbox'),
 					import('$lib/playtests/render-rules'),
 					import('@svg-table/table/setup'),
 					import('@svg-table/table/rules'),
-					import('@colyseus/schema'),
-					import('boardgame-server/src/sync/schema/MyRoomState'),
-					import('zod')
+					import('$lib/play/playback')
 				]);
 				const code = compile(source);
 				const { rules } = await renderRules(project, snapshot, project);
@@ -105,15 +110,35 @@ export class LocalPlaytestSession {
 				const setupData = compileTable(table, decks);
 				this.layout = tableLayout(table, background);
 				this.implementation = version(snapshot);
-				const frame = z.object({
-					full: z.boolean(),
-					bytes: z.instanceof(Uint8Array),
-					seat: z.string(),
-					active: z.array(z.string())
+				const connection = new TablePlayback((type, payload) => {
+					if (type !== 'rules:move' || this.connection !== connection || this.busy || this.handoff)
+						return;
+					this.busy = true;
+					this.runtime?.send(payload);
 				});
-				let decoder: InstanceType<typeof Decoder<InstanceType<typeof BoardGameRoomState>>>;
-				let update: (() => void) | undefined;
-				let reject: (() => void) | undefined;
+				const present = async (data: ReturnType<typeof batch.parse>) => {
+					const { seat, active } = data;
+					const completed = await connection.present(
+						data,
+						(revision) => {
+							this.revision = revision;
+							this.seat = seat;
+						},
+						() => {
+							this.handoff = '';
+						}
+					);
+					if (generation !== this.generation) return;
+					this.connection = connection;
+					this.running = true;
+					this.busy = false;
+					if (!completed) {
+						this.handoff = seat;
+						return;
+					}
+					this.active = connection.state.seats.get(seat)!.finished ? [] : active;
+					this.followTurn();
+				};
 				this.runtime = worker(
 					{
 						code,
@@ -127,55 +152,14 @@ export class LocalPlaytestSession {
 					},
 					(data) => {
 						if (generation !== this.generation) return true;
-						this.busy = false;
 						if (data && typeof data === 'object' && 'rejected' in data) {
-							reject?.();
+							this.busy = false;
+							connection.reject();
 							return true;
 						}
-						const parsed = frame.safeParse(data);
+						const parsed = batch.safeParse(data);
 						if (!parsed.success) return false;
-						const { full, bytes, seat, active } = parsed.data;
-						if (full) decoder = new Decoder(new BoardGameRoomState());
-						decoder.decode(bytes);
-						const state = decoder.state;
-						const record = state.seats.get(seat);
-						if (!record || state.seats.size !== 1) return false;
-						this.running = true;
-						this.revision = record.revision;
-						this.seat = seat;
-						this.active = record.finished ? [] : active;
-						this.followTurn();
-						if (this.handoff || this.busy) return true;
-						if (!full) {
-							update?.();
-							return true;
-						}
-						const connection: TableConnection = {
-							state,
-							sessionId: seat,
-							callbacks: getDecoderStateCallbacks(decoder),
-							send: (type, payload) => {
-								if (type !== 'rules:move' || this.connection !== connection || this.busy) return;
-								this.busy = true;
-								this.runtime?.send(payload);
-							},
-							subscribe(change) {
-								update = change;
-								return () => {
-									if (update === change) update = undefined;
-								};
-							},
-							onRejected(handler) {
-								reject = handler;
-								return () => {
-									if (reject === handler) reject = undefined;
-								};
-							},
-							destroy: () => {
-								if (this.connection === connection) this.connection = undefined;
-							}
-						};
-						this.connection = connection;
+						void present(parsed.data).catch((cause) => fail(extractErrorMessage(cause)));
 						return true;
 					},
 					fail

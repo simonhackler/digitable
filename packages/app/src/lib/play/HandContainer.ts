@@ -1,6 +1,7 @@
 import { LayoutContainer } from '@pixi/layout/components';
 import { Application, Container, Graphics, type Renderer } from 'pixi.js';
 import { BoardGameItemNew } from '$lib/pixi/item';
+import { easeOutCubic, type Animator } from './animations/animator';
 
 export class HandContainer {
 	container: LayoutContainer;
@@ -13,6 +14,20 @@ export class HandContainer {
 	private cardsContainer: LayoutContainer;
 	private itemWrappers: WeakMap<BoardGameItemNew, LayoutContainer>;
 	boardGameItems: Set<BoardGameItemNew>;
+	private readonly motion = Symbol('Hand transition');
+
+	transition(animator: Animator, entering: boolean) {
+		const show = (amount: number) => {
+			this.cardsContainer.alpha = amount;
+			this.cardsContainer.pivot.y = (amount - 1) * 90;
+		};
+		animator.start(this.motion, {
+			duration: this.boardGameItems.size ? 200 : 0,
+			frame: (t) => show(entering ? easeOutCubic(t) : 1 - t * t),
+			dispose: () => show(entering ? 1 : 0)
+		});
+		return animator.settled();
+	}
 
 	constructor(app: Application<Renderer>) {
 		this.app = app;

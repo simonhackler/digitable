@@ -8,6 +8,7 @@ import type { Command, Snapshot } from './sandbox';
 import { Encoder } from '@colyseus/schema';
 import { BoardGameRoomState, Player } from 'boardgame-server/src/sync/schema/MyRoomState';
 import { register } from 'boardgame-server/src/sync/runtime';
+import { recordTimeline } from 'boardgame-server/src/sync/timeline';
 import type { TableGame, TableGameState } from 'boardgame-server/src/rules/contract';
 import type { RulesSetup } from '@svg-table/table/rules';
 
@@ -145,31 +146,23 @@ function runTable(game: TableGame<TableGameState>, setup: RulesSetup, count: num
 	for (let i = 0; i < count; i++)
 		room.players.set(String(i), new Player(String(i), `Player ${i + 1}`));
 	const rules = register(game)(setup, count, room);
+	const timeline = recordTimeline(encoder, rules.views);
 	const active = () => [...room.seats.values()].filter((s) => s.active).map((s) => s.seat);
 	let seat = active()[0] ?? '0';
 
-	function publish(full: boolean) {
-		const view = rules.views.get(seat)!;
-		const it = { offset: 0 };
-		if (full) encoder.encodeAll(it);
-		else encoder.encode(it);
-		const bytes = full
-			? encoder.encodeAllView(view, it.offset, it)
-			: encoder.encodeView(view, it.offset, it);
-		// Copy only the encoded range. The encoder reuses its buffer across seats.
-		postMessage({ full, bytes: bytes.slice(), seat, active: active() });
-		encoder.discardChanges();
-		// Inactive perspectives always resume from a fresh full state.
-		for (const perspective of rules.views.values()) perspective.changes.clear();
-	}
 	self.onmessage = ({ data }) => {
 		if ('seat' in data && rules.views.has(data.seat)) {
 			seat = data.seat;
-			publish(true);
+			const batch =
+				data.cursor === undefined
+					? { restore: [timeline.live(seat)], frames: [] }
+					: timeline.since(seat, data.cursor);
+			postMessage({ seat, active: active(), ...batch });
 			return;
 		}
 		if (!rules.submit(seat, data, seat)) return postMessage({ rejected: true });
-		publish(false);
+		timeline.record();
+		postMessage({ seat, active: active(), restore: [], frames: [timeline.latest(seat)] });
 	};
-	publish(true);
+	postMessage({ seat, active: active(), restore: [timeline.latest(seat)], frames: [] });
 }

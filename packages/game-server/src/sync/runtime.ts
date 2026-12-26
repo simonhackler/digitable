@@ -54,7 +54,12 @@ export function register<G extends TableGameState>(game: TableGame<G>) {
 			views.set(seat, view);
 		}
 
-		function synchronize(play?: { actor: string; session: string; card: string }) {
+		function synchronize(move?: {
+			actor: string;
+			session: string;
+			play?: string;
+			draw?: { from: string; card: string };
+		}) {
 			const { G, ctx } = state;
 			const { cards, hands } = project(G.table);
 			for (const [seat, view] of views) {
@@ -139,9 +144,14 @@ export function register<G extends TableGameState>(game: TableGame<G>) {
 					}
 					throw new Error(`Unsupported legal action: ${move}`);
 				});
-				const played = play && play.actor !== seat && known.get(play.card);
+				const played = move?.play && move.actor !== seat && known.get(move.play);
 				record.playedCard = played && room.positions.get(played)?.visible ? played : '';
-				record.playedBy = record.playedCard && play ? play.session : '';
+				record.playedBy = record.playedCard && move ? move.session : '';
+				// Observers see a back leave a public pile, never its new hand alias.
+				record.drawnFrom = move?.draw?.from ?? '';
+				record.drawnBy = move?.draw ? move.session : '';
+				record.drawnCard =
+					move?.draw && move.actor === seat ? (known.get(move.draw.card) ?? '') : '';
 				record.status = policy.status;
 				record.phase = ctx.phase ?? '';
 				record.stage = ctx.activePlayers?.[seat] ?? '';
@@ -174,9 +184,28 @@ export function register<G extends TableGameState>(game: TableGame<G>) {
 				payload: { type: action.move, playerID: seat, args: action.args }
 			});
 			if (next.transients?.error || next._stateID !== state._stateID + 1) return false;
-			state = next;
 			const [option] = action.args;
-			synchronize(isPlay(option) ? { actor: seat, session, card: option.cardId } : undefined);
+			// A concealed pile has anonymous slots. Recognize a single draw
+			// before projection loses the link between the two representations.
+			const table: TableGameState['table'] = next.G.table;
+			const draw = [...room.stacks.keys()].flatMap((from) => {
+				if (!room.positions.get(from)?.visible) return [];
+				const before = state.G.table.nodes[from]?.container?.children ?? [];
+				const after = table.nodes[from]?.container?.children ?? [];
+				if (before.length !== after.length + 1) return [];
+				const card = Object.values(table.nodes)
+					.filter((node) => node.hand?.owner === seat)
+					.flatMap((node) => node.container?.children ?? [])
+					.find((id) => before.includes(id));
+				return card ? [{ from, card }] : [];
+			});
+			state = next;
+			synchronize({
+				actor: seat,
+				session,
+				play: isPlay(option) ? option.cardId : undefined,
+				draw: draw.length === 1 ? draw[0] : undefined
+			});
 			return true;
 		}
 		synchronize();

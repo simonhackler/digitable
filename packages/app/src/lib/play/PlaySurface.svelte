@@ -113,6 +113,7 @@
 		fileSystem = undefined,
 		snapshot = undefined,
 		roomConnection = defaultRoomConnection,
+		locked = false,
 		playtestFeedback = null,
 		e2e = false
 	}: {
@@ -121,6 +122,7 @@
 		fileSystem?: FsDir;
 		snapshot?: ProjectSnapshot;
 		roomConnection?: PlayRoomConnection;
+		locked?: boolean;
 		playtestFeedback?: { playtestId: string } | null;
 		e2e?: boolean;
 	} = $props();
@@ -217,7 +219,7 @@
 	let hoverItem: BoardGameItemNew | null = null;
 	let selectionManager = new SelectionManager();
 	function highlightChoices() {
-		if (!rulesView || pending) return;
+		if (!rulesView || pending || locked) return;
 		const targets: BoardGameItemNew[] = [];
 		for (const choice of offered) {
 			const id = choice.cardIds?.[firstCard ? 1 : 0];
@@ -341,7 +343,7 @@
 	}
 
 	function submitChoice(choice: RulesChoice) {
-		if (pending || !rulesView?.choices.includes(choice)) return;
+		if (pending || locked || !rulesView?.choices.includes(choice)) return;
 		if (drag && choice.type === 'button') return;
 		pending = true;
 		resetRulesSelection();
@@ -1168,7 +1170,7 @@
 		app.stage.on('pointerdown', (e) => {
 			const boardItem = findTopLevelItem(e.target);
 			if (rulesLayout) {
-				if (pending || drag || e.button !== 0) return;
+				if (pending || locked || drag || e.button !== 0) return;
 				if (!boardItem || !handContainer.hasItem(boardItem)) {
 					if (firstCard || offered.some((choice) => choice.cardIds?.length)) {
 						const matches = offered.filter(
@@ -1428,7 +1430,7 @@
 				if (roomConnection.kind === 'localPlay') return;
 				const members = room.state.players;
 				for (const id of players.keys()) {
-					if (!members.has(id)) players.delete(id);
+					if (id === room.sessionId || !members.has(id)) players.delete(id);
 				}
 				for (const [id, player] of members) {
 					if (id === room.sessionId) continue;
@@ -1449,6 +1451,7 @@
 		if (!s) {
 			transitions = connectRules({
 				...shared,
+				animator,
 				room,
 				cards,
 				add,
@@ -1573,6 +1576,7 @@
 
 	// TODO Why is this here and not in the keys stuff?
 	function handleCameraShortcut(e: KeyboardEvent) {
+		if (locked) return;
 		const target = e.target;
 		if (
 			target instanceof HTMLInputElement ||
@@ -1690,7 +1694,7 @@
 					<button
 						type="button"
 						class="bg-primary text-primary-foreground rounded-sm px-3 py-1 disabled:opacity-50"
-						disabled={pending}
+						disabled={pending || locked}
 						onclick={() => submitChoice(choice)}>{choice.label}</button
 					>
 				{/each}

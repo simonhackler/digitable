@@ -65,6 +65,26 @@ export function createCardAnimations(
 		return poses.get(item.id) ?? destination(item);
 	}
 
+	// No destination object exists in this perspective. Animate only a
+	// card back, independent of the lifetime of the source hand or pile.
+	function depart(item: BoardGameItemNew, to?: VisualPose) {
+		const from = pose(item);
+		const card = cards.get(topCard(item, false));
+		if (!from || !card || animator.reduced) return;
+		const end = to ?? { ...from, y: app.screen.height + from.height };
+		const sprite = layer.addChild(face(card, false));
+		animator.start(Symbol('Departing back'), {
+			duration: to ? 300 : 180,
+			frame(progress) {
+				const current = interpolatePose(from, end, easeOutCubic(progress));
+				sprite.position.set(current.x, current.y);
+				sprite.rotation = current.rotation;
+				sprite.setSize(current.width, current.height);
+			},
+			dispose: () => sprite.destroy()
+		});
+	}
+
 	function animate(item: BoardGameItemNew, flight: Flight) {
 		animator.cancel(item.id);
 		if (animator.reduced || item.destroyed) return;
@@ -161,6 +181,7 @@ export function createCardAnimations(
 
 	return {
 		pose,
+		depart,
 		flightPose: (id: string) => poses.get(id),
 		animate,
 		reflow,

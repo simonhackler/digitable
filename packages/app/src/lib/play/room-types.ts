@@ -5,12 +5,18 @@ import type { BoardGameRoomState } from 'boardgame-server/src/sync/schema/MyRoom
 export type PlayRoom = Room<unknown, BoardGameRoomState>;
 export type LobbyRoom = Room<unknown, unknown>;
 
+export interface TablePresenter {
+	settled(): Promise<void>;
+	enter(): Promise<void>;
+	leave(): Promise<void>;
+}
+
 export interface TableConnection {
 	readonly sessionId: string;
 	readonly state: BoardGameRoomState;
 	readonly callbacks: SchemaCallbackProxy<BoardGameRoomState>;
 	send(type: string, payload: unknown): void;
-	subscribe(change: () => void, reset: () => void): () => void;
+	subscribe(change: () => void, reset: () => void, presenter?: TablePresenter): () => void;
 	onRejected(handler: () => void): () => void;
 	destroy(): void;
 }

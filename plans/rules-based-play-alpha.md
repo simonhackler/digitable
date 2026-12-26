@@ -21,6 +21,8 @@ The physical table belongs to game state; a game never edits Colyseus objects.
       working source/setup snapshots. Surface failures in the editor.
 - [x] Exercise Crazy Eights as a local, unregistered project. Test distinct
       hands, public discard, automatic turn following and two to four players.
+- [x] Record seat-filtered local timelines. Finish outgoing animations, keep
+      the Pixi surface mounted across turns and play unseen moves after handoff.
 - [x] Exercise the two SQL migrations against legacy rows in a rolled-back
       PostgreSQL transaction. Verify frozen install and Nix production build.
 - [ ] Verify CI, deploy and smoke-test invited rooms on the deployed stack.
@@ -36,16 +38,27 @@ authorized objects, artwork and revision-bound legal intentions. Never send
 logical card identifiers, secret arguments or shuffled order. Opaque identities
 survive observable moves and flips; break continuity when cards mix secretly.
 Physical orientation and knowledge of a face are independent. Animation hints
-apply only to the next live revision, never to a fresh snapshot.
+apply only to consecutive presented revisions, never to a fresh snapshot.
+
+The local worker records a filtered initial snapshot and one patch per accepted
+move for each seat. Capture all views before discarding the shared encoder's
+changes. Each timeline has its own cursor. Restore a seat by decoding from its
+initial snapshot through the cursor without renderer callbacks. Present the
+remaining patches in order, waiting for the renderer after each. No game code
+runs again during playback. These in-memory recordings are for presentation,
+not authoritative history for undo or branching.
 
 ## Running a project
 
 Open **Code Flow → Play game** to run the project's rules with the current
 setup, spreadsheet and artwork. **Preview** remains available for logic alone.
 **Local Test** opens freeform and can switch to the rules table. Auto switch
-follows the active seat; Designer lets you inspect each seat; Pass and play
-hides the table between players. For games supporting several player counts,
-choose the count before restarting.
+finishes the current move and switches directly to the new seat. Designer
+lets you inspect any seat at the latest revision. Pass and play hides the
+table until **Show my hand**. The incoming player sees the moves they missed
+from their own perspective before acting. The camera stays in place. For
+the final move, select another seat after game over to hand off the result.
+For games supporting several player counts, choose the count before restarting.
 
 The open project owns a single in-memory worker. **Edit rules** and **Resume
 game** preserve it. After edits, continuing keeps the original implementation
@@ -63,4 +76,8 @@ reloading the browser or ending the game stops the worker.
   private inspection, Peek, Switch and the original Western Draft.
 - A local seeded simulation completed 15 Crazy Eights games with per-seat
   decoders, checking hand privacy on all 910 moves, including 45 suit choices
-  and five stock refills.
+  and five stock refills. Incremental decoding matched fresh live snapshots,
+  including after replay from earlier cursors.
+- `devenv tasks run --mode single test:timeline` checks filtered playback
+  against full snapshots and checks raw bytes for unauthorized faces and
+  choices. The local browser scenarios observe card flights on the Pixi stage.

@@ -17,6 +17,8 @@ type Motion = {
 // presentation resources; the game has already applied the target state.
 export function createAnimator(ticker: Ticker) {
 	const active = new Map<MotionId, Motion & { elapsed: number }>();
+	const waiting = new Set<() => void>();
+	let destroyed = false;
 	const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 	function cancel(id: MotionId) {
@@ -27,6 +29,14 @@ export function createAnimator(ticker: Ticker) {
 
 	function clear() {
 		for (const id of active.keys()) cancel(id);
+	}
+
+	// Resolve after Pixi has drawn the destination, not inside cancel(): a
+	// cancelled flight may be replaced by another flight in the same tick.
+	function rendered() {
+		if (active.size) return;
+		for (const resolve of waiting) resolve();
+		waiting.clear();
 	}
 
 	function tick(time: Ticker) {
@@ -41,10 +51,15 @@ export function createAnimator(ticker: Ticker) {
 	}
 
 	ticker.add(tick);
+	ticker.add(rendered, undefined, -100);
 	reduced.addEventListener('change', clear);
 	return {
 		cancel,
 		clear,
+		settled() {
+			if (destroyed) return Promise.resolve();
+			return new Promise<void>((resolve) => waiting.add(resolve));
+		},
 		get reduced() {
 			return reduced.matches;
 		},
@@ -58,8 +73,11 @@ export function createAnimator(ticker: Ticker) {
 			motion.frame(0);
 		},
 		destroy() {
+			destroyed = true;
 			clear();
+			rendered();
 			ticker.remove(tick);
+			ticker.remove(rendered);
 			reduced.removeEventListener('change', clear);
 		}
 	};

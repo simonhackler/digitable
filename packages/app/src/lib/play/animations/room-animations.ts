@@ -33,6 +33,21 @@ export function connectRoomAnimations(room: TableConnection, options: Options, r
 		options.refreshPlayers();
 		const next = snapshot(room.state, room.sessionId);
 		const actions = previous ? detectActions(previous, next) : [];
+		// New public cards without a trackable origin (e.g. a rolled die)
+		// enter in place. Never invent a link to a concealed card.
+		if (previous && rules) {
+			for (const [id, current] of next.table) {
+				if (current.contents || previous.table.has(id) || previous.hands.has(id)) continue;
+				const item = items.get(id);
+				const pose = item && animations.pose(item);
+				if (item && pose)
+					animations.animate(item, {
+						from: { ...pose, y: pose.y - 30, width: pose.width * 0.6, height: pose.height * 0.6 },
+						previousFace: false,
+						duration: 230
+					});
+			}
+		}
 		const restoreHand = !previous || rules;
 		if (!previous) {
 			// Joining or reconnecting: restore the hand without playing old actions.
@@ -143,11 +158,19 @@ export function connectRoomAnimations(room: TableConnection, options: Options, r
 	const unsubscribe = rules ? undefined : room.subscribe(update, reset);
 	return {
 		reset,
-		update(play?: RulesView['play']) {
+		update(play?: RulesView['play'], draw?: { from: string; card: string; player: string }) {
 			// A rules snapshot omits other hands. Restore only the origin of
 			// the single card that just became public, never the hand itself.
 			if (play && previous && !previous.table.has(play.cardId))
 				previous.hands.set(play.cardId, play.playerId);
+			if (previous && draw) {
+				if (draw.card) previous.stacks.set(draw.card, draw.from);
+				else {
+					const pile = items.get(draw.from);
+					const target = marker(draw.player);
+					if (pile && target) animations.depart(pile, target);
+				}
+			}
 			update();
 		},
 		remember,

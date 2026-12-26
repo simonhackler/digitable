@@ -208,6 +208,9 @@ export class Seat extends Schema {
 	@type(['string']) hand = new ArraySchema<string>();
 	@type('string') playedCard = '';
 	@type('string') playedBy = '';
+	@type('string') drawnFrom = '';
+	@type('string') drawnBy = '';
+	@type('string') drawnCard = '';
 }
 
 export class BoardGameRoomState extends Schema {

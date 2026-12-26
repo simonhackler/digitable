@@ -31,7 +31,6 @@
 		untrack(() => {
 			if (playtest.handoff || playtest.busy) return;
 			if (!playtest.running) void playtest.start(snapshot, projectName);
-			else if (!changed) playtest.switchTo(playtest.seat);
 		});
 	});
 </script>
@@ -42,7 +41,7 @@
 			<div class="flex items-center gap-2 overflow-x-auto text-sm whitespace-nowrap">
 				<Button size="sm" variant="outline" href={flow}>Edit rules</Button>
 				<Button size="sm" variant="ghost" href={projectViewHref(table, page.url)}>Freeform</Button>
-				{#if info}
+				{#if info && !playtest.handoff}
 					<span
 						>{info.finished ? 'Game over' : `Turn ${info.turn}`} · {info.phase} {info.stage}</span
 					>
@@ -70,8 +69,9 @@
 							aria-label="Playing as"
 							class="rounded-md border p-1"
 							value={playtest.seat}
-							disabled={playtest.busy || playtest.mode !== 'manual'}
-							onchange={(event) => playtest.switchTo(event.currentTarget.value)}
+							disabled={playtest.busy ||
+								(playtest.mode !== 'manual' && !(info?.finished && playtest.mode === 'private'))}
+							onchange={(event) => void playtest.switchTo(event.currentTarget.value)}
 						>
 							{#each state.players as [id, player] (id)}
 								<option value={id}>{player.name}</option>
@@ -133,26 +133,34 @@
 				<p>
 					The rules or table changed. Continue with the running version or restart with your edits.
 				</p>
-				<Button
-					onclick={() => {
-						continuing = true;
-						if (!playtest.handoff) playtest.switchTo(playtest.seat);
-					}}>Continue game</Button
-				>
-			</div>
-		{:else if playtest.handoff}
-			<div class="flex h-full flex-col items-center justify-center gap-4">
-				<p>Pass the device to Player {Number(playtest.handoff) + 1}</p>
-				<Button onclick={() => playtest.switchTo(playtest.handoff)}>Show my hand</Button>
+				<Button onclick={() => (continuing = true)}>Continue game</Button>
 			</div>
 		{:else if playtest.connection && playtest.layout}
 			{#key playtest.connection}
-				<PlaySurface
-					{projectName}
-					{e2e}
-					rulesLayout={playtest.layout}
-					roomConnection={{ kind: 'localRules', connection: playtest.connection }}
-				/>
+				<!-- Keep WebGL rendering under the opaque cover. Hiding the canvas
+				     stalls the first frame when Chromium makes it visible again. -->
+				<div
+					class="absolute inset-0 isolate"
+					aria-hidden={!!playtest.handoff}
+					inert={!!playtest.handoff || playtest.busy}
+				>
+					<PlaySurface
+						{projectName}
+						{e2e}
+						locked={playtest.busy || !!playtest.handoff}
+						rulesLayout={playtest.layout}
+						roomConnection={{ kind: 'localRules', connection: playtest.connection }}
+					/>
+				</div>
+				{#if playtest.handoff}
+					<div
+						class="bg-background absolute inset-0 z-10 flex flex-col items-center justify-center gap-4"
+					>
+						<p>Pass the device to Player {Number(playtest.handoff) + 1}</p>
+						<Button disabled={playtest.busy} onclick={() => playtest.confirm()}>Show my hand</Button
+						>
+					</div>
+				{/if}
 			{/key}
 		{:else}
 			<p role="status" class="p-6">Preparing table…</p>

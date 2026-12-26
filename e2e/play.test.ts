@@ -1773,7 +1773,24 @@ export const game = {
 	await expect(preview).toContainText('"score": 19');
 });
 
-test('Crazy Eights keeps distinct private hands and a public discard in designer mode', async ({
+// Observe the actual Pixi layer; checking just the decoded destination misses
+// interrupted flights, duplicate playback and whole-canvas replacements.
+async function observeFlights(page: Page) {
+	return page.evaluateHandle(() => {
+		const { app } = (
+			window as Window & { __PIXI_DEVTOOLS__: { app: import('pixi.js').Application } }
+		).__PIXI_DEVTOOLS__;
+		const layer = app.stage.getChildByLabel('Card flights')!;
+		const events: string[] = [];
+		const seat = () =>
+			document.querySelector<HTMLSelectElement>('[aria-label="Playing as"]')?.value;
+		layer.on('childAdded', () => events.push(`start:${seat()}`));
+		layer.on('childRemoved', () => events.push(`end:${seat()}`));
+		return { canvas: app.canvas, events };
+	});
+}
+
+test('Crazy Eights preserves private hands and animates unseen draws in order', async ({
 	page
 }) => {
 	test.setTimeout(90_000);
@@ -1805,9 +1822,47 @@ test('Crazy Eights keeps distinct private hands and a public discard in designer
 	await page.getByLabel('Players on restart').selectOption('4');
 	await page.getByRole('button', { name: 'Restart', exact: true }).click();
 	await expect(page.getByLabel('Playing as').locator('option')).toHaveCount(4, { timeout: 15_000 });
+	await expect(page.getByRole('button', { name: 'Draw a card' })).toBeEnabled();
+	const flights = await observeFlights(page);
+	await page.getByRole('button', { name: 'Rotate camera right' }).click();
+	await expect.poll(async () => (await pixiState(page)).cameraRotation).toBe(90);
 	await page.getByRole('button', { name: 'Draw a card' }).click();
 	await expect(page.getByLabel('Playing as')).toHaveValue('1');
+	await expect(page.getByLabel('Seat mode')).toBeEnabled();
+	expect(await flights.evaluate(({ events }) => events.length)).toBeGreaterThan(0);
+	expect(
+		await flights.evaluate(({ events }) => events.every((event) => event.endsWith(':0')))
+	).toBe(true);
+	expect(await flights.evaluate(({ canvas }) => canvas === document.querySelector('canvas'))).toBe(
+		true
+	);
+	expect((await pixiState(page)).cameraRotation).toBe(90);
 	await expect.poll(async () => (await pixiState(page)).handCardIds.length).toBe(5);
+
+	// Seat 3 hasn't seen any of the three draws. Each anonymous back must
+	// arrive at its player's marker before the next patch is presented.
+	await page.getByLabel('Seat mode').selectOption('private');
+	for (const seat of ['2', '3']) {
+		await page.getByRole('button', { name: 'Draw a card' }).click();
+		await expect(page.getByRole('button', { name: 'Show my hand' })).toBeVisible();
+		await flights.evaluate(({ events }) => events.splice(0));
+		await page.getByRole('button', { name: 'Show my hand' }).click();
+		await expect(page.getByLabel('Playing as')).toHaveValue(seat);
+		await expect(page.getByLabel('Seat mode')).toBeEnabled();
+		expect(await flights.evaluate(({ events }) => events)).toEqual(
+			Array.from({ length: Number(seat) }, () => [`start:${seat}`, `end:${seat}`]).flat()
+		);
+		expect((await pixiState(page)).handCardIds).toHaveLength(5);
+	}
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await flights.evaluate(({ events }) => events.splice(0));
+	await page.getByRole('button', { name: 'Draw a card' }).click();
+	await expect(page.getByRole('button', { name: 'Show my hand' })).toBeVisible();
+	await page.getByRole('button', { name: 'Show my hand' }).click();
+	await expect(page.getByLabel('Playing as')).toHaveValue('0');
+	await expect(page.getByLabel('Seat mode')).toBeEnabled();
+	expect(await flights.evaluate(({ events }) => events)).toEqual([]);
+	expect((await pixiState(page)).handCardIds).toHaveLength(6);
 });
 
 test('local rules table passes the packet privately and resumes after editing', async ({
@@ -1824,10 +1879,23 @@ test('local rules table passes the packet privately and resumes after editing', 
 	const hand = (await pixiState(page)).handCardIds;
 	expect(hand).toHaveLength(3);
 	await page.getByLabel('Seat mode').selectOption('private');
+	const flights = await observeFlights(page);
 	await pixiDragTo(page, hand[0], await pixiSlotPoint(page, row, 1));
-	await expect(page.locator('canvas')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Show my hand' })).toBeVisible();
+	await expect(page.getByRole('status', { name: 'Game status' })).toBeHidden();
+	expect(await flights.evaluate(({ events }) => events.splice(0))).toContain(`end:${first}`);
 	await page.getByRole('button', { name: 'Show my hand' }).click();
 	await expect(seat).not.toHaveValue(first);
+	await expect(page.getByLabel('Seat mode')).toBeEnabled();
+	const incoming = await seat.inputValue();
+	expect(await flights.evaluate(({ events }) => events)).toEqual([
+		`start:${incoming}`,
+		`end:${incoming}`
+	]);
+	expect(await flights.evaluate(({ canvas }) => canvas === document.querySelector('canvas'))).toBe(
+		true
+	);
+	expect((await pixiState(page)).cardFaces[hand[0]].isFaceUp).toBe(false);
 	await expect.poll(async () => (await pixiState(page)).handCardIds.length).toBe(2);
 	const next = (await pixiState(page)).handCardIds;
 	await page.getByRole('link', { name: 'Freeform' }).click();
@@ -1852,6 +1920,64 @@ test('local rules table passes the packet privately and resumes after editing', 
 	});
 	await page.getByRole('link', { name: 'End game' }).click();
 	await expect(page.getByRole('link', { name: 'Play game' })).toBeVisible();
+});
+
+test('local Western Cards replays public bomb placements but not private inspections', async ({
+	page
+}) => {
+	test.setTimeout(90_000);
+	await seedPixiProject(page, 'western-cards');
+	await page.goto('/app/games/western-cards/play?rules=1&e2e=1');
+	const mode = page.getByLabel('Seat mode');
+	const ready = page.getByRole('button', { name: 'Show my hand' });
+	await expect(page.getByLabel('Game status')).toContainText('Choose a card', { timeout: 30_000 });
+	await mode.selectOption('private');
+	const rows = ['6e3c4115-3758-4a4b-a775-4a90e68172bb', 'svg_22'];
+	const bombs: string[] = [];
+	for (let turn = 0; turn < 8; turn++) {
+		const seat = await page.getByLabel('Playing as').inputValue();
+		const card = (await pixiState(page)).handCardIds[0];
+		if (turn >= 6) bombs.push(card);
+		await pixiDragTo(page, card, await pixiSlotPoint(page, rows[Number(seat)], 1));
+		if (turn < 7) {
+			await expect(ready).toBeVisible();
+			await ready.click();
+		}
+		await expect(mode).toBeEnabled();
+		const state = await pixiState(page);
+		expect(state.visibleBoardCardIds).toHaveLength(turn + 1);
+		for (const bomb of bombs) expect(state.cardFaces[bomb].isFaceUp).toBe(true);
+	}
+	await page.getByRole('button', { name: 'Look at my cards' }).click();
+	await page.getByRole('button', { name: 'Hide my cards' }).click();
+	await expect(ready).toBeVisible();
+	const flights = await observeFlights(page);
+	await ready.click();
+	await expect(mode).toBeEnabled();
+	const state = await pixiState(page);
+	expect(state.visibleBoardCardIds.filter((id) => state.cardFaces[id].isFaceUp).sort()).toEqual(
+		[...bombs].sort()
+	);
+	// One bomb and the two cards it displaced. No flips during the other
+	// player's look/hide moves.
+	expect(
+		await flights.evaluate(({ events }) => events.filter((event) => event.startsWith('start:')))
+	).toHaveLength(3);
+	await page.getByRole('button', { name: 'Look at my cards' }).click();
+	await page.getByRole('button', { name: 'Hide my cards' }).click();
+	await expect(ready).toBeVisible();
+	await ready.click();
+	await expect(mode).toBeEnabled();
+	const shootout = await pixiState(page);
+	for (const bomb of bombs) expect(shootout.cardFaces[bomb].isFaceUp).toBe(false);
+	await pixiClick(page, bombs[0]);
+	await expect(page.getByLabel('Game status')).toContainText('You lose');
+	const seat = page.getByLabel('Playing as');
+	await seat.selectOption((await seat.inputValue()) === '0' ? '1' : '0');
+	await ready.click();
+	await expect(page.getByLabel('Game status')).toContainText('You win');
+	await expect(mode).toBeEnabled();
+	expect((await pixiState(page)).cardFaces[bombs[0]].isFaceUp).toBe(true);
 });
 
 test('Code Flow checks and previews Western Cards through a shootout', async ({ page }) => {

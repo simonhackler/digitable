@@ -126,8 +126,7 @@ export class ClientPosition {
 		this.clientPositionState = cloneLayoutNode(position);
 		this.serverPositionState = position;
 
-		sharedValues.room.callbacks(position).onChange(() => {
-			if (!sharedValues.s) return this.sync(position);
+		sharedValues.s?.(position).onChange(() => {
 			this.handleServerPositionChanged();
 		});
 		sharedValues.s?.(sharedValues.component).onChange(() => {
