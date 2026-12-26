@@ -57,6 +57,7 @@
       "packages/db"
       "packages/docs"
       "packages/game-server"
+      "packages/rules-runtime"
       "packages/sync-server"
       "packages/svgeditor"
       "packages/studio"
@@ -132,6 +133,7 @@
       dirs = [
         "packages/auth"
         "packages/db"
+        "packages/rules-runtime"
         "packages/svgeditor"
         "packages/table"
       ];
@@ -156,6 +158,7 @@
       dirs = [
         "packages/db"
         "packages/game-server"
+        "packages/rules-runtime"
         "packages/table"
       ];
       files = rulesFiles ++ [
@@ -183,6 +186,7 @@
         "packages/auth"
         "packages/db"
         "packages/game-server"
+        "packages/rules-runtime"
         "packages/svgeditor"
         "packages/table"
       ];
@@ -230,7 +234,7 @@
       dontFixup = true;
       outputHashAlgo = "sha256";
       outputHashMode = "recursive";
-      outputHash = "sha256-Xmbv7YUG6swjxZdTacglF8cOmS8lX9wrGhko/1d638M=";
+      outputHash = "sha256-RaZOTBNlBGPtM6XQjGSA8beR+UBT6l122mbz3D4s1pY=";
 
       installPhase = ''
         runHook preInstall
@@ -275,7 +279,7 @@
       dontFixup = true;
       outputHashAlgo = "sha256";
       outputHashMode = "recursive";
-      outputHash = "sha256-v/7SmITYJrCPDpF4J0Km/5VFbCS1xGY9920lmXbjWng=";
+      outputHash = "sha256-VKJ09IavmXyR+s4bLK/Myk1HNtjm+JZ+cRduC3VyZQM=";
 
       installPhase = ''
         runHook preInstall
@@ -407,7 +411,7 @@
       '';
     };
 
-    rulesWorkspaceDirs = ["boardgame.io" "packages/table" "projects/western-cards"];
+    rulesWorkspaceDirs = ["boardgame.io" "packages/rules-runtime" "packages/table" "projects/western-cards"];
 
     gameServerPackage = pkgs.stdenv.mkDerivation {
       pname = "digitable-game-server";
@@ -624,6 +628,7 @@
         cp -r ${appPackage}/packages/app/build $out/packages/app/build
         cp -r packages/auth $out/packages/auth
         cp -r packages/db $out/packages/db
+        cp -r packages/rules-runtime $out/packages/rules-runtime
         cp -r packages/table $out/packages/table
         cp -r projects $out/projects
         cp -r ${enginePackage}/boardgame.io $out/boardgame.io

@@ -38,6 +38,7 @@
 		"@colyseus/schema": "^5.0.53",
 		"@colyseus/tools": "^0.18.12",
 		"@colyseus/ws-transport": "^0.18.5",
+		"@digitable/rules-runtime": "workspace:*",
 		"@digitable/western-cards": "workspace:*",
 		"@svg-table/db": "workspace:*",
 		"@svg-table/table": "workspace:*",

@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import contract from 'boardgame-server/src/rules/contract.ts?raw';
+import contract from '@digitable/rules-runtime/contract?raw';
 
 // Keep the declaration libraries out of the editor's initial bundle. Only
 // these modules and the current project's two source strings are resolvable.
@@ -43,7 +43,7 @@ export function checkSource(source: string, setup: string | undefined) {
 			'boardgame.io/*': ['/engine/packages/*.d.ts'],
 			'@svg-table/table': ['/table/index.ts'],
 			'@svg-table/table/*': ['/table/*.ts'],
-			'boardgame-server/src/rules/contract': ['/contract.ts']
+			'@digitable/rules-runtime': ['/contract.ts']
 		}
 	};
 	const game = '/game.ts';
