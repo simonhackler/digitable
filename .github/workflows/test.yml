@@ -36,8 +36,10 @@ jobs:
           devenv up -d
           devenv processes wait --timeout 300
 
-      - name: Test (Oxfmt, Oxlint, Svelte, tsrs, and Playwright)
-        run: devenv test
+      # Use the running stack. `devenv test` would try to start it again
+      # after running the enterTest tasks.
+      - name: Test (Oxfmt, Oxlint, Svelte, tsrs, timeline, and Playwright)
+        run: devenv tasks run devenv:enterTest
 
       - name: Check formatting
         run: git diff --exit-code -- . ':!projects/'
