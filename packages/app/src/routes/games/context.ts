@@ -1,6 +1,7 @@
 import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { getContext, setContext, createContext } from 'svelte';
 import type { Game } from './types';
+import type { LocalPlaytestSession } from '$lib/code-flow/local-playtest.svelte';
 import type { ProjectDependencies, RequiredDocuments } from '$lib/collaboration/dependencies';
 import type {
 	DocumentState,
@@ -30,6 +31,7 @@ export const [getGamesContext, setGamesContext] = createContext<{
 }>();
 
 export type ActiveProject = {
+	playtest: LocalPlaytestSession;
 	key: string;
 	viewKey: string;
 	session: ProjectSession;

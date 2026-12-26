@@ -4,7 +4,7 @@ import { CardContainer, type BoardGameItemNew } from '$lib/pixi/item';
 import type { HandContainer } from './HandContainer';
 import type { SelectionManager } from './SelectionManager';
 import type { StrokeLayer } from './strokes';
-import type { StrokeFace } from 'boardgame-server/src/rooms/schema/stroke-schema';
+import type { StrokeFace } from 'boardgame-server/src/sync/schema/stroke-schema';
 import type { Table } from '../../routes/games/[gameName]/setup/table';
 import { tableSlotCellPose } from './table-geometry';
 

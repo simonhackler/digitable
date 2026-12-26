@@ -5,14 +5,14 @@ import { assert } from '$lib/utils/assert';
 import {
 	type BoardGameRoomState,
 	type Component
-} from 'boardgame-server/src/rooms/schema/MyRoomState';
+} from 'boardgame-server/src/sync/schema/MyRoomState';
 import {
 	ClientFlippable,
 	ClientPosition,
 	ClientStack,
 	type SharedClientValues
 } from './frontend-components/position';
-import type { PlayRoom } from './room-types';
+import type { TableConnection } from './room-types';
 
 export interface ParsedSvg {
 	id: string;
@@ -61,7 +61,7 @@ export function initComponent(
 	component: Component,
 	state: BoardGameRoomState,
 	s: SchemaCallbackProxy<BoardGameRoomState> | undefined,
-	room: PlayRoom
+	room: TableConnection
 ) {
 	const { boardContainer, boardGameItems } = deps;
 

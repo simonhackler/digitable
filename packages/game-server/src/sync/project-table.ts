@@ -1,5 +1,5 @@
 import { parents, type TableState } from '@svg-table/table';
-import type { ArraySchema, MapSchema } from '@colyseus/schema';
+import type { ArraySchema, MapSchema, StateView } from '@colyseus/schema';
 import {
 	type BoardGameRoomState,
 	Component,
@@ -15,7 +15,7 @@ function update<T extends object>(target: T, fields: Partial<T>) {
 	}
 }
 
-function syncList(target: ArraySchema<string>, ids: string[] = []) {
+export function syncList(target: ArraySchema<string>, ids: string[] = []) {
 	while (target.length > ids.length) target.pop();
 	for (let i = 0; i < ids.length; i++) {
 		if (i >= target.length) target.push(ids[i]);
@@ -23,7 +23,7 @@ function syncList(target: ArraySchema<string>, ids: string[] = []) {
 	}
 }
 
-function prune<T>(map: MapSchema<T>, keep: Set<string>) {
+export function prune<T>(map: MapSchema<T>, keep: Set<string>) {
 	for (const id of map.keys()) {
 		if (!keep.has(id)) map.delete(id);
 	}
@@ -31,7 +31,7 @@ function prune<T>(map: MapSchema<T>, keep: Set<string>) {
 
 // Keep schema references stable: both the renderer and Colyseus listen to
 // individual instances, including the lists inside stacks and layouts.
-export function projectTable(table: TableState, state: BoardGameRoomState): void {
+export function projectTable(table: TableState, state: BoardGameRoomState, freeform?: StateView) {
 	const parent = parents(table);
 	const positions = new Set<string>();
 	const components = new Set<string>();
@@ -111,6 +111,10 @@ export function projectTable(table: TableState, state: BoardGameRoomState): void
 	prune(state.components, components);
 	prune(state.flippable, components);
 	prune(state.stacks, stacks);
+	if (!freeform) return hands;
+	for (const map of [state.components, state.positions, state.flippable]) {
+		for (const item of map.values()) if (!freeform.has(item)) freeform.add(item);
+	}
 	for (const [session, player] of state.players) {
 		const cards = hands.get(session) ?? new Set<string>();
 		prune(player.hand, cards);
@@ -118,4 +122,5 @@ export function projectTable(table: TableState, state: BoardGameRoomState): void
 			if (!player.hand.has(id)) player.hand.set(id, true);
 		}
 	}
+	return hands;
 }

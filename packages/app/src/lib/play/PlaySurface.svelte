@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Client, getStateCallbacks } from '@colyseus/sdk';
+	import { Client } from '@colyseus/sdk';
 	import {
 		Application,
 		Container,
@@ -16,10 +16,7 @@
 	import { SvelteMap } from 'svelte/reactivity';
 	import { env } from '$env/dynamic/public';
 	import { createCardLoader } from './pixi-card-loader';
-	import type {
-		BoardGameRoomState,
-		Component
-	} from 'boardgame-server/src/rooms/schema/MyRoomState';
+	import type { BoardGameRoomState, Component } from 'boardgame-server/src/sync/schema/MyRoomState';
 	import CursorMarker from '$lib/collaboration/cursor-marker.svelte';
 	import { playerColor } from './player-color';
 	import { createAnimator, type Animator } from './animations/animator';
@@ -93,12 +90,13 @@
 		getPlaytestReconnectToken,
 		setPlaytestReconnectToken
 	} from './playtest-room-helpers';
-	import type { PlayRoom } from './room-types';
+	import { multiplayer, type PlayRoom, type TableConnection } from './room-types';
 	import type { RulesChoice, RulesLayout, RulesRequest, RulesView } from '@svg-table/table/rules';
 	import { connectRules } from './rules-session';
 
 	type PlayRoomConnection =
 		| { kind: 'localPlay' }
+		| { kind: 'localRules'; connection: TableConnection }
 		| {
 				kind: 'privatePlaytest';
 				privateRoomId: string;
@@ -115,6 +113,7 @@
 		fileSystem = undefined,
 		snapshot = undefined,
 		roomConnection = defaultRoomConnection,
+		locked = false,
 		playtestFeedback = null,
 		e2e = false
 	}: {
@@ -123,6 +122,7 @@
 		fileSystem?: FsDir;
 		snapshot?: ProjectSnapshot;
 		roomConnection?: PlayRoomConnection;
+		locked?: boolean;
 		playtestFeedback?: { playtestId: string } | null;
 		e2e?: boolean;
 	} = $props();
@@ -133,10 +133,7 @@
 	}
 
 	const gameServerUrl = env.PUBLIC_GAME_SERVER_URL;
-	if (!gameServerUrl) {
-		throw new Error('PUBLIC_GAME_SERVER_URL is not configured');
-	}
-	const client = new Client(gameServerUrl);
+	let network: PlayRoom | undefined;
 	let playE2EBridge: ReturnType<typeof installPlayE2EBridge> | null = null;
 
 	function isE2EMode() {
@@ -173,7 +170,7 @@
 		return { x: point.x, y: point.y, width: 15, height: 21, rotation: 0 };
 	}
 
-	function sendCmd<T extends string, P>(room: PlayRoom, commandType: T, payload: P) {
+	function sendCmd<T extends string, P>(room: TableConnection, commandType: T, payload: P) {
 		if (rulesLayout) return;
 		room.send('cmd', { commandType, payload });
 	}
@@ -222,7 +219,7 @@
 	let hoverItem: BoardGameItemNew | null = null;
 	let selectionManager = new SelectionManager();
 	function highlightChoices() {
-		if (!rulesView || pending) return;
+		if (!rulesView || pending || locked) return;
 		const targets: BoardGameItemNew[] = [];
 		for (const choice of offered) {
 			const id = choice.cardIds?.[firstCard ? 1 : 0];
@@ -346,7 +343,7 @@
 	}
 
 	function submitChoice(choice: RulesChoice) {
-		if (pending || !rulesView?.choices.includes(choice)) return;
+		if (pending || locked || !rulesView?.choices.includes(choice)) return;
 		if (drag && choice.type === 'button') return;
 		pending = true;
 		resetRulesSelection();
@@ -1173,7 +1170,7 @@
 		app.stage.on('pointerdown', (e) => {
 			const boardItem = findTopLevelItem(e.target);
 			if (rulesLayout) {
-				if (pending || drag || e.button !== 0) return;
+				if (pending || locked || drag || e.button !== 0) return;
 				if (!boardItem || !handContainer.hasItem(boardItem)) {
 					if (firstCard || offered.some((choice) => choice.cardIds?.length)) {
 						const matches = offered.filter(
@@ -1303,13 +1300,20 @@
 
 	async function createRoom() {
 		if (rulesLayout) {
+			if (roomConnection.kind === 'localRules') {
+				connectSurface(roomConnection.connection, new Map());
+				return roomConnection.connection;
+			}
 			assert(
 				roomConnection.kind === 'privatePlaytest' && roomConnection.room,
 				'Rules require a playtest room'
 			);
-			connectSurface(roomConnection.room, new Map());
-			return roomConnection.room;
+			const connection = multiplayer(roomConnection.room);
+			connectSurface(connection, new Map());
+			return connection;
 		}
+		assert(gameServerUrl, 'PUBLIC_GAME_SERVER_URL is not configured');
+		const client = new Client(gameServerUrl);
 		assert(cardLoader, 'Missing card loader');
 		const tableDeckNames = tableReferencedDeckNames(localTable.table);
 		const loadedDecks: LoadedDeck[] = await Promise.all(
@@ -1355,13 +1359,15 @@
 				room.reconnectionToken
 			);
 		}
-		connectSurface(room, cards);
-		sendCmd(room, 'init', buildTableInitPayload(tablePlayPlan));
-		return room;
+		network = room;
+		const connection = multiplayer(room);
+		connectSurface(connection, cards);
+		sendCmd(connection, 'init', buildTableInitPayload(tablePlayPlan));
+		return connection;
 	}
 
-	function connectSurface(room: PlayRoom, cards: Map<string, ParsedSvg>) {
-		const s = rulesLayout ? undefined : getStateCallbacks(room);
+	function connectSurface(room: TableConnection, cards: Map<string, ParsedSvg>) {
+		const s = rulesLayout ? undefined : room.callbacks;
 		if (s) strokeLayer.connect(room, s);
 		animations = createCardAnimations(app, cards, animator);
 
@@ -1421,10 +1427,10 @@
 			hand: handContainer,
 			marker: playerAnchor,
 			refreshPlayers() {
-				if (roomConnection.kind !== 'privatePlaytest') return;
+				if (roomConnection.kind === 'localPlay') return;
 				const members = room.state.players;
 				for (const id of players.keys()) {
-					if (!members.has(id)) players.delete(id);
+					if (id === room.sessionId || !members.has(id)) players.delete(id);
 				}
 				for (const [id, player] of members) {
 					if (id === room.sessionId) continue;
@@ -1445,18 +1451,17 @@
 		if (!s) {
 			transitions = connectRules({
 				...shared,
+				animator,
 				room,
 				cards,
 				add,
 				remove,
+				refreshTableItemPlacement,
 				view(view) {
 					// A new view can arrive while a card is lifted out of its hand wrapper.
 					const lifted = drag?.hasMoved && selectionManager.values().next().value;
 					if (lifted) {
-						const stillHeld = Object.values(view.table.nodes).some(
-							(node) =>
-								node.hand?.owner === view.seat && node.container?.children.includes(lifted.id)
-						);
+						const stillHeld = view.hand.includes(lifted.id);
 						if (stillHeld) returnTableCardToHand(lifted);
 					}
 					resetRulesSelection();
@@ -1478,7 +1483,7 @@
 	}
 
 	let localTable: LocalTable;
-	let room: PlayRoom;
+	let room: TableConnection;
 
 	async function loadTable() {
 		if (rulesLayout) return { data: rulesLayout, error: null };
@@ -1519,13 +1524,13 @@
 			app.resizeTo = resizeTarget;
 			app.resize();
 			const disconnectCursors =
-				!rulesLayout && roomConnection.kind === 'privatePlaytest'
-					? connectPlayCursors(room, app, boardContainer, handContainer.container, cursors)
+				network && roomConnection.kind === 'privatePlaytest'
+					? connectPlayCursors(network, app, boardContainer, handContainer.container, cursors)
 					: null;
 			const disconnectSelections =
-				!rulesLayout && roomConnection.kind === 'privatePlaytest'
+				network && roomConnection.kind === 'privatePlaytest'
 					? connectPlaySelections(
-							room,
+							network,
 							app,
 							boardGameItems,
 							selectionManager,
@@ -1571,6 +1576,7 @@
 
 	// TODO Why is this here and not in the keys stuff?
 	function handleCameraShortcut(e: KeyboardEvent) {
+		if (locked) return;
 		const target = e.target;
 		if (
 			target instanceof HTMLInputElement ||
@@ -1600,7 +1606,7 @@
 		document.removeEventListener('contextmenu', blockNativeContextMenu);
 		window.removeEventListener('keydown', handleCameraShortcut);
 		cardLoader?.destroy();
-		room?.leave();
+		room?.destroy();
 	});
 
 	function selectionAfterStackDraw(item: BoardGameItemNew): BoardGameItemNew | null {
@@ -1688,7 +1694,7 @@
 					<button
 						type="button"
 						class="bg-primary text-primary-foreground rounded-sm px-3 py-1 disabled:opacity-50"
-						disabled={pending}
+						disabled={pending || locked}
 						onclick={() => submitChoice(choice)}>{choice.label}</button
 					>
 				{/each}

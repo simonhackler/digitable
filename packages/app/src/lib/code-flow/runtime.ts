@@ -5,13 +5,19 @@ import * as table from '@svg-table/table';
 import * as setup from '@svg-table/table/setup';
 import type { PreviewTable } from './preview-table';
 import type { Command, Snapshot } from './sandbox';
+import { Encoder } from '@colyseus/schema';
+import { BoardGameRoomState, Player } from 'boardgame-server/src/sync/schema/MyRoomState';
+import { register } from 'boardgame-server/src/sync/runtime';
+import { recordTimeline } from 'boardgame-server/src/sync/timeline';
+import type { TableGame, TableGameState } from 'boardgame-server/src/rules/contract';
+import type { RulesSetup } from '@svg-table/table/rules';
+
+type Loader = (exports: Record<string, Game>, require: (id: string) => unknown) => void;
+type Options = { preview?: PreviewTable; playerCount?: number; physical?: RulesSetup };
 
 // Runs only inside the disposable worker. Keep the reducer, game functions and
 // enumerated arguments here; the editor gets a player view and labeled options.
-export function run(
-	load: (exports: Record<string, Game>, require: (id: string) => unknown) => void,
-	{ preview, playerCount }: { preview?: PreviewTable; playerCount?: number }
-) {
+export function run(load: Loader, { preview, playerCount, physical }: Options) {
 	const exports: Record<string, Game> = {};
 	load(exports, (id) => {
 		if (id === 'boardgame.io/core') return core;
@@ -34,6 +40,7 @@ export function run(
 	const minPlayers = game.minPlayers ?? 2;
 	const maxPlayers = game.maxPlayers ?? minPlayers;
 	const numPlayers = playerCount ?? minPlayers;
+	if (physical) return runTable(game as TableGame<TableGameState>, physical, numPlayers);
 	const reducer = CreateGameReducer({ game, isClient: false });
 	let state = InitializeGame({ game, numPlayers, setupData: preview?.setupData });
 	let seat = '';
@@ -127,4 +134,35 @@ export function run(
 		update(rejected);
 	};
 	update();
+}
+
+function runTable(game: TableGame<TableGameState>, setup: RulesSetup, count: number) {
+	if (!game.playerView)
+		throw new Error('Add a player view for table play, or use Preview to test the rules alone.');
+	const room = new BoardGameRoomState();
+	room.minPlayers = game.minPlayers ?? count;
+	room.maxPlayers = game.maxPlayers ?? count;
+	const encoder = new Encoder(room);
+	for (let i = 0; i < count; i++)
+		room.players.set(String(i), new Player(String(i), `Player ${i + 1}`));
+	const rules = register(game)(setup, count, room);
+	const timeline = recordTimeline(encoder, rules.views);
+	const active = () => [...room.seats.values()].filter((s) => s.active).map((s) => s.seat);
+	let seat = active()[0] ?? '0';
+
+	self.onmessage = ({ data }) => {
+		if ('seat' in data && rules.views.has(data.seat)) {
+			seat = data.seat;
+			const batch =
+				data.cursor === undefined
+					? { restore: [timeline.live(seat)], frames: [] }
+					: timeline.since(seat, data.cursor);
+			postMessage({ seat, active: active(), ...batch });
+			return;
+		}
+		if (!rules.submit(seat, data, seat)) return postMessage({ rejected: true });
+		timeline.record();
+		postMessage({ seat, active: active(), restore: [], frames: [timeline.latest(seat)] });
+	};
+	postMessage({ seat, active: active(), restore: [timeline.latest(seat)], frames: [] });
 }

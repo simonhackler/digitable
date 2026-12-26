@@ -1,5 +1,5 @@
 import { Point, type Application, type Container } from 'pixi.js';
-import type { CursorMessage } from 'boardgame-server/src/rooms/schema/MyRoomState';
+import type { CursorMessage } from 'boardgame-server/src/sync/schema/MyRoomState';
 import { playerColor } from './player-color';
 import type { PlayRoom } from './room-types';
 

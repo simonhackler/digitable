@@ -1,5 +1,10 @@
 import { setupValidators } from 'boardgame-server/src/rules/setups.mjs';
-import type { RulesLayout, RulesSetup } from '@svg-table/table/rules';
+import {
+	cardArtwork,
+	tableLayout,
+	type RulesLayout,
+	type RulesSetup
+} from '@svg-table/table/rules';
 import { compileTable, tableSlotCellCount } from '@svg-table/table/setup';
 import z from 'zod';
 
@@ -119,40 +124,9 @@ export function publishRules({
 	rules: RulesSetup;
 	rulesLayout: RulesLayout;
 } {
-	const art: RulesSetup['art'] = {};
-	for (const { cards } of decks) {
-		for (const { id, width, height, front, back } of cards) {
-			if (Object.hasOwn(art, id)) throw new Error('Card IDs must be unique across decks.');
-			art[id] = { width, height, front, back };
-		}
-	}
+	const art = cardArtwork(decks);
 	const state = compileTable(table, decks);
 	setupValidators[gameId](state);
 
-	// Only validated pixels and geometry are public. Never embed authored SVG or card references.
-	const { width, height } = table.table;
-	const rulesLayout: RulesLayout = {
-		table: {
-			version: 1,
-			table: table.table,
-			placements: [],
-			slots: table.slots.map(({ id, x, y, width, height, rotation, layout }) => ({
-				id,
-				x,
-				y,
-				width,
-				height,
-				rotation,
-				layout,
-				label: '',
-				acceptedDeckNames: [],
-				acceptedCardIds: [],
-				contents: []
-			}))
-		},
-		customTableSvg: background
-			? `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><image width="${width}" height="${height}" href="${background}"/></svg>`
-			: null
-	};
-	return { rules: { gameId, table: state, art }, rulesLayout };
+	return { rules: { gameId, table: state, art }, rulesLayout: tableLayout(table, background) };
 }

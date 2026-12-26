@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Client } from '../packages/game-server/node_modules/@colyseus/sdk/build/index.mjs';
-import type { BoardGameRoomState } from '../packages/game-server/src/rooms/schema/MyRoomState';
+import type { BoardGameRoomState } from '../packages/game-server/src/sync/schema/MyRoomState';
 
 let server: ChildProcess;
 let endpoint: string;

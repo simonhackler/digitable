@@ -8,6 +8,7 @@ export type TableGame<G extends TableGameState> = Omit<
 > & {
 	playerView(context: { G: G; ctx: Ctx; playerID: string | null }): {
 		status: string;
-		faceUp: string[];
+		faceUp?: string[];
+		hidden?: string[];
 	};
 };

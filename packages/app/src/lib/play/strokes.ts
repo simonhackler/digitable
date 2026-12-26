@@ -1,13 +1,13 @@
 import type { SchemaCallbackProxy } from '@colyseus/schema';
 import { Graphics, Point } from 'pixi.js';
-import type { BoardGameRoomState } from 'boardgame-server/src/rooms/schema/MyRoomState';
+import type { BoardGameRoomState } from 'boardgame-server/src/sync/schema/MyRoomState';
 import type {
 	Stroke as StrokeState,
 	StrokeFace
-} from 'boardgame-server/src/rooms/schema/stroke-schema';
+} from 'boardgame-server/src/sync/schema/stroke-schema';
 import { BoardGameItemNew } from '$lib/pixi/item';
 import type { HandContainer } from './HandContainer';
-import type { PlayRoom } from './room-types';
+import type { TableConnection } from './room-types';
 
 export type PlayTool = 'select' | 'pen';
 
@@ -156,7 +156,7 @@ export class StrokeLayer {
 		this.selection.zIndex = 10000;
 	}
 
-	connect(room: PlayRoom, s: SchemaCallbackProxy<BoardGameRoomState>) {
+	connect(room: TableConnection, s: SchemaCallbackProxy<BoardGameRoomState>) {
 		s(room.state).strokes.onAdd((stroke) => {
 			const view = new StrokeView(stroke);
 			this.views.set(stroke.id, view);

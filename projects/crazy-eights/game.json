@@ -1,0 +1,8 @@
+{
+	"name": "Crazy Eights",
+	"minPlayers": 2,
+	"maxPlayers": 4,
+	"description": "Match suit or rank, or play an eight to change suit. Empty your hand first.",
+	"tags": ["Cards"],
+	"digitableVersion": "0.0.1"
+}

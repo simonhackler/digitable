@@ -6,6 +6,7 @@ import type { LegalAction } from 'boardgame.io';
 import type { ProjectSession } from '$lib/collaboration';
 import prelude from 'virtual:code-runtime';
 import type { PreviewTable } from './preview-table';
+import type { RulesSetup } from '@svg-table/table/rules';
 
 const input = z.object({
 	type: z.enum(['component', 'string', 'integer', 'number', 'boolean', 'select']),
@@ -48,23 +49,28 @@ const PreviewError = defineErrors({
 	})
 });
 
+export function compile(source: string) {
+	const bare = source.trimStart().startsWith('{') && source.trimEnd().endsWith('}');
+	const output = ts.transpileModule(bare ? `export default ${source}` : source, {
+		fileName: 'game.ts',
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+		reportDiagnostics: true
+	});
+	const error = output.diagnostics?.find((d) => d.category === ts.DiagnosticCategory.Error);
+	if (error) throw new Error(ts.flattenDiagnosticMessageText(error.messageText, '\n'));
+	return output.outputText;
+}
+
 export async function prepare(source: string, session: ProjectSession, gameName: string) {
 	return await tryAsync({
 		try: async () => {
-			const bare = source.trimStart().startsWith('{') && source.trimEnd().endsWith('}');
-			const output = ts.transpileModule(bare ? `export default ${source}` : source, {
-				fileName: 'game.ts',
-				compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-				reportDiagnostics: true
-			});
-			const error = output.diagnostics?.find((d) => d.category === ts.DiagnosticCategory.Error);
-			if (error) throw new Error(ts.flattenDiagnosticMessageText(error.messageText, '\n'));
+			const code = compile(source);
 			// Inspect emitted requires so erased type imports don't force a table load.
-			const imports = ts.preProcessFile(output.outputText, true, true).importedFiles;
+			const imports = ts.preProcessFile(code, true, true).importedFiles;
 			if (!imports.some((file) => file.fileName === './setup/setup.generated'))
-				return { code: output.outputText, preview: undefined };
+				return { code, preview: undefined };
 			const { previewTable } = await import('./preview-table');
-			return { code: output.outputText, preview: await previewTable(session, gameName) };
+			return { code, preview: await previewTable(session, gameName) };
 		},
 		catch: (cause) => PreviewError.PreparationFailed({ cause })
 	});
@@ -95,6 +101,26 @@ export function play(
 	fail: (message: string) => void,
 	playerCount?: number
 ) {
+	return worker(
+		{ code, preview, playerCount },
+		(data) => {
+			const parsed = snapshot.safeParse(data);
+			if (!parsed.success) return false;
+			receive(parsed.data);
+			return true;
+		},
+		fail
+	);
+}
+
+export function worker(
+	{
+		code,
+		...options
+	}: { code: string; preview?: PreviewTable; physical?: RulesSetup; playerCount?: number },
+	receive: (data: unknown) => boolean,
+	fail: (message: string) => void
+) {
 	const frame = document.createElement('iframe');
 	const { port1, port2 } = new MessageChannel();
 	let timer: ReturnType<typeof setTimeout>;
@@ -111,8 +137,7 @@ export function play(
 	}
 	port1.onmessage = ({ data }) => {
 		clearTimeout(timer);
-		const parsed = snapshot.safeParse(data);
-		if (parsed.success) return receive(parsed.data);
+		if (receive(data)) return;
 		stop();
 		fail(typeof data?.error === 'string' ? data.error : 'Invalid playtest response.');
 	};
@@ -124,7 +149,7 @@ export function play(
 		frame.contentWindow?.postMessage(
 			{
 				code: `${prelude}\nself.onmessage = ({data}) => CodeFlow.run(function(exports,require){\n${code}\n}, data);`,
-				options: { preview, playerCount }
+				options
 			},
 			'*',
 			[port2]
@@ -134,7 +159,7 @@ export function play(
 	document.body.append(frame);
 	return {
 		stop,
-		send(command: Command) {
+		send(command: unknown) {
 			watch();
 			port1.postMessage(command);
 		}

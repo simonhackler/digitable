@@ -1,5 +1,5 @@
 import type { PlayAction, TableState } from './index';
-import type { Table } from './setup';
+import type { LoadedDeck, Table, TableSlot } from './setup';
 
 export type CardArt<Image = string> = { width: number; height: number; front?: Image; back: Image };
 export type RulesSetup = {
@@ -15,15 +15,50 @@ export type RulesChoice = { id: string } & (
 export type RulesView = {
 	revision: number;
 	seat: string;
-	table: TableState;
-	// Indices are local to this view: repeated backs are sent only once.
-	art: Record<string, CardArt<number>>;
-	images: string[];
+	hand: string[];
 	choices: RulesChoice[];
 	status: string;
-	// Live play only: the player's public session and the viewer's card alias.
+	// Live play only: the player's public session and the visible card alias.
 	play?: { playerId: string; cardId: string };
-	rejected?: boolean;
 };
 export type RulesRequest = { revision: number; id: string };
 export type RulesLayout = { table: Table; customTableSvg: string | null };
+
+export function cardArtwork(decks: LoadedDeck<{ id: string } & Required<CardArt>>[]) {
+	const art: RulesSetup['art'] = Object.create(null);
+	for (const { cards } of decks) {
+		for (const { id, width, height, front, back } of cards) {
+			if (Object.hasOwn(art, id)) throw new Error('Card IDs must be unique across decks.');
+			art[id] = { width, height, front, back };
+		}
+	}
+	return art;
+}
+
+// Only pixels and geometry are public. Never embed authored SVG or card references.
+export function tableLayout(table: Table, background: string | null): RulesLayout {
+	const { width, height } = table.table;
+	return {
+		table: {
+			version: 1,
+			table: table.table,
+			placements: [],
+			slots: table.slots.map(({ id, x, y, width, height, rotation, layout }): TableSlot => ({
+				id,
+				x,
+				y,
+				width,
+				height,
+				rotation,
+				layout,
+				label: '',
+				acceptedDeckNames: [],
+				acceptedCardIds: [],
+				contents: []
+			}))
+		},
+		customTableSvg: background
+			? `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><image width="${width}" height="${height}" href="${background}"/></svg>`
+			: null
+	};
+}

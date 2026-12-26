@@ -3,11 +3,10 @@ import { verifyAndConsumeGameTicket } from '@svg-table/db/tickets';
 import { getPlaytestSetup } from '@svg-table/db/private-rooms';
 
 import { games } from '@svg-table/table/games';
-import type { RulesView } from '@svg-table/table/rules';
 import type { createRules } from '../rules/index.mjs';
 import { CommandRoom } from './command-room';
 import { isFiniteCoordinate } from './layout-state';
-import type { CursorMessage, RoomPhase } from './schema/MyRoomState';
+import type { CursorMessage, RoomPhase } from '../sync/schema/MyRoomState';
 
 const PRIVATE_ROOM_RECONNECTION_SECONDS = 60;
 const MAX_PLAYERS = 20;
@@ -125,25 +124,19 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 		this.state.maxPlayers = maxPlayers;
 		if (rules) {
 			const { createRules } = await import('../rules/index.mjs');
-			this.startRules = (numPlayers) => createRules(rules, numPlayers);
+			this.startRules = (numPlayers) => createRules(rules, numPlayers, this.state);
 			// Only the lobby command is shared. In particular, never accept client init.
 			for (const key of this.roomCommands.keys()) {
 				if (key !== 'ready') this.roomCommands.delete(key);
 			}
-			this.onMessage('rules:sync', (client) => this.sendView(client));
 			this.onMessage('rules:move', (client, request: unknown) => {
 				const seat = this.seatFor(client);
 				if (!this.rules || !seat) return;
-				const result = this.rules.submit(seat, request);
-				if (!result) {
-					this.sendView(client, true);
+				if (!this.rules.submit(seat, request, client.sessionId)) {
+					client.send('rules:rejected');
 					return;
 				}
-				const play = result.playedCard
-					? { playerId: client.sessionId, cardId: result.playedCard }
-					: undefined;
-				for (const peer of this.clients)
-					this.sendView(peer, false, peer === client ? undefined : play);
+				this.broadcastPatch();
 			});
 			return this.updateListingMetadata();
 		}
@@ -190,9 +183,15 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 		if (player && player.userId === client.auth.userId) return this.seats.get(player.userId);
 	}
 
-	private sendView(client: PrivateCommandRoomClient, rejected = false, play?: RulesView['play']) {
+	private assignView(client: PrivateCommandRoomClient) {
 		const seat = this.seatFor(client);
-		if (this.rules && seat) client.send('rules:view', { ...this.rules.view(seat, play), rejected });
+		client.view = seat && this.rules?.views.get(seat);
+	}
+
+	onReconnect(client: PrivateCommandRoomClient) {
+		if (!this.rules) return;
+		this.assignView(client);
+		if (!client.view) throw new ServerError(403, 'Seat has been replaced');
 	}
 
 	// Draws, stacks and removals must clear everyone's selection in the same patch.
@@ -229,9 +228,15 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 
 		client.auth = auth;
 		if (previousSessionId && previousSessionId !== client.sessionId) {
+			const previous = this.clients.find((peer) => peer.sessionId === previousSessionId);
+			if (previous) {
+				previous.view = undefined;
+				previous.leave();
+			}
 			this.movePlayerSession(previousSessionId, client.sessionId);
 		}
 		super.onJoin(client, options);
+		if (this.startRules) this.assignView(client);
 	}
 
 	onLeave(client: PrivateCommandRoomClient) {
@@ -263,6 +268,7 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 				const players = Array.from(this.state.players.values());
 				this.seats = new Map(players.map((player, index) => [player.userId, String(index)]));
 				this.rules = this.startRules(players.length);
+				for (const client of this.clients) this.assignView(client);
 			}
 			// Participant access is enforced by userId after start; extra transport seats allow rejoin
 			// to replace stale sessions or reconnection reservations.

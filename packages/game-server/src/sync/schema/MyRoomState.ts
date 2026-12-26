@@ -1,4 +1,4 @@
-import { ArraySchema, MapSchema, Schema, type } from '@colyseus/schema';
+import { ArraySchema, MapSchema, Schema, type, view } from '@colyseus/schema';
 import { Stroke } from './stroke-schema';
 import type { LayoutMode, LayoutNodeKind } from '@svg-table/table/setup';
 export type {
@@ -93,6 +93,7 @@ export class Component extends Schema {
 	@type('string') owner: string;
 	@type('string') type: 'card' | 'stack';
 	@type('string') componentName: string;
+	@type('string') backId?: string;
 
 	constructor(id: string, owner: string, type: 'card' | 'stack', componentName = '') {
 		super();
@@ -184,16 +185,45 @@ export class Player extends Schema {
 	}
 }
 
-// Will this have to become reworked into a GameObject type schema?
-// We will also need a data option to describe the cards and everything
+export class Artwork extends Schema {
+	@type('string') url: string;
+	constructor(url = '') {
+		super();
+		this.url = url;
+	}
+}
+
+// Filter the whole record, including primitive hand membership. A choice set
+// is replaced atomically because every offer expires with the revision.
+export class Seat extends Schema {
+	@type('string') seat = '';
+	@type('number') revision = 0;
+	@type('string') status = '';
+	@type('string') phase = '';
+	@type('string') stage = '';
+	@type('number') turn = 0;
+	@type('boolean') active = false;
+	@type('boolean') finished = false;
+	@type('string') choices = '[]';
+	@type(['string']) hand = new ArraySchema<string>();
+	@type('string') playedCard = '';
+	@type('string') playedBy = '';
+	@type('string') drawnFrom = '';
+	@type('string') drawnBy = '';
+	@type('string') drawnCard = '';
+}
+
 export class BoardGameRoomState extends Schema {
 	@type('string') phase: RoomPhase;
 	@type('string') roomName: string;
 	@type('number') minPlayers: number;
 	@type('number') maxPlayers: number;
-	@type({ map: Component }) components: MapSchema<Component>;
-	@type({ map: LayoutNode }) positions: MapSchema<LayoutNode>;
-	@type({ map: Flippable }) flippable: MapSchema<Flippable>;
+	@view() @type({ map: Component }) components: MapSchema<Component>;
+	@view() @type({ map: LayoutNode }) positions: MapSchema<LayoutNode>;
+	@view() @type({ map: Flippable }) flippable: MapSchema<Flippable>;
+	@view() @type({ map: Seat }) seats = new MapSchema<Seat>();
+	@view() @type({ map: Artwork }) faces = new MapSchema<Artwork>();
+	@view() @type({ map: Artwork }) backs = new MapSchema<Artwork>();
 	@type({ map: Stack }) stacks: MapSchema<Stack>;
 	@type({ map: Player }) players: MapSchema<Player>;
 	@type({ map: Stroke }) strokes: MapSchema<Stroke>;
