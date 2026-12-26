@@ -8,10 +8,8 @@
 		"./setup": "./setup/setup.generated.ts"
 	},
 	"dependencies": {
+		"@digitable/rules-runtime": "workspace:*",
 		"@svg-table/table": "workspace:*",
 		"boardgame.io": "workspace:*"
-	},
-	"devDependencies": {
-		"boardgame-server": "workspace:*"
 	}
 }
