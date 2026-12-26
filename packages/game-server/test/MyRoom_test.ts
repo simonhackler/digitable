@@ -2,7 +2,7 @@ import assert from 'assert';
 import { ColyseusTestServer, boot } from '@colyseus/testing';
 
 import appConfig from '../src/app.config';
-import { BoardGameRoomState } from '../src/rooms/schema/MyRoomState';
+import { BoardGameRoomState } from '../src/sync/schema/MyRoomState';
 
 describe('testing your Colyseus app', () => {
 	let colyseus: ColyseusTestServer;

@@ -976,6 +976,9 @@ export async function openProjectSession(
 							graph.projectHandle,
 							graph.memberHandles
 						);
+					// Sync can replace the immutable document wrapper during flush
+					// without changing membership. Guard the version we validated.
+					const membership = graph.projectHandle.heads();
 					const current = projectIndex(graph.project);
 					const observedComponents = new Map(
 						Object.entries(observed.components).map(([id, component]) => [component.name, id])
@@ -1070,7 +1073,7 @@ export async function openProjectSession(
 
 					await projectRepo.flush(Array.from(changedIds, (id) => handles.get(id)!.documentId));
 					if (!additions.size && !replacements.size) return;
-					if (graph.project !== graph.projectHandle.doc())
+					if (!sameHeads(membership, graph.projectHandle.heads()))
 						throw new Error('Project membership changed while saving. Please retry.');
 					graph.memberHandles = handles;
 					graph.projectHandle.change(

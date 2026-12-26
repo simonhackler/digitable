@@ -4,9 +4,9 @@ import {
 	type Component,
 	Flippable,
 	Stack
-} from 'boardgame-server/src/rooms/schema/MyRoomState';
+} from 'boardgame-server/src/sync/schema/MyRoomState';
 import { type SchemaCallbackProxy } from '@colyseus/schema';
-import type { PlayRoom } from '../room-types';
+import type { TableConnection } from '../room-types';
 
 type Handler<T> = (payload: T) => void;
 
@@ -105,10 +105,9 @@ export class Event<T> {
 
 export interface SharedClientValues {
 	component: Component;
-	room: PlayRoom;
+	room: TableConnection;
 	sessionId: string;
-	// Freeform arrives via Colyseus patches. Private table views are applied
-	// explicitly at the end of one server transaction.
+	// Only freeform permits optimistic moves.
 	s?: SchemaCallbackProxy<BoardGameRoomState>;
 }
 
@@ -127,7 +126,8 @@ export class ClientPosition {
 		this.clientPositionState = cloneLayoutNode(position);
 		this.serverPositionState = position;
 
-		sharedValues.s?.(position).onChange(() => {
+		sharedValues.room.callbacks(position).onChange(() => {
+			if (!sharedValues.s) return this.sync(position);
 			this.handleServerPositionChanged();
 		});
 		sharedValues.s?.(sharedValues.component).onChange(() => {
@@ -311,15 +311,19 @@ export class ClientFlippable {
 
 	constructor(sharedValues: SharedClientValues, flippable: Flippable) {
 		this.sharedValues = sharedValues;
-		this.clientFlippableState = new Flippable(flippable.isFaceUp);
+		this.clientFlippableState = new Flippable(
+			sharedValues.s
+				? flippable.isFaceUp
+				: !!sharedValues.room.state.faces?.has(sharedValues.component.id)
+		);
 
 		sharedValues.s?.(flippable).onChange(() => this.sync(flippable));
 	}
 
-	sync(flippable: Flippable) {
+	sync(flippable: Pick<Flippable, 'isFaceUp'>) {
 		if (this.clientFlippableState.isFaceUp === flippable.isFaceUp) return;
 		this.clientFlippableState.isFaceUp = flippable.isFaceUp;
-		this.onFlipped.emit(flippable);
+		this.onFlipped.emit(this.clientFlippableState);
 	}
 	// IDEA: Refactor these functions into the commands itself. A command should then handle execution on the server and the client
 	// Or I will need a frontend command or something like that?

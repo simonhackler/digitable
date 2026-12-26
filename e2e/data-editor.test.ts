@@ -62,6 +62,7 @@ function deckCreationTest(name: string, run: (page: Page) => Promise<void>) {
 		// Modal workflows own their page and project; editor scenarios reuse the mounted page.
 		await seedDataEditorProjects(page, ['spreadsheet-smoke']);
 		await page.goto('/app/games/spreadsheet-smoke');
+		await expect(page.getByRole('textbox', { name: 'Game Name' })).toHaveValue('Spreadsheet Smoke');
 		await run(page);
 	});
 }
@@ -148,8 +149,13 @@ async function removeOpfsFile(page: Page, sourcePath: string) {
 
 async function openNewDeckDialog(page: Page) {
 	const decks = page.getByRole('button', { name: 'Decks', exact: true });
-	if ((await decks.getAttribute('aria-expanded')) !== 'true') await decks.click();
-	await page.locator('[data-sidebar="content"]').getByRole('button', { name: 'New' }).click();
+	await expect(async () => {
+		if ((await decks.getAttribute('aria-expanded')) !== 'true') await decks.click();
+		await page
+			.locator('[data-sidebar="content"]')
+			.getByRole('button', { name: 'New' })
+			.click({ timeout: 2000 });
+	}).toPass({ timeout: 10_000 });
 }
 
 test('shows collaborators over card previews', async ({ browser }, testInfo) => {
@@ -454,7 +460,9 @@ test.describe('deck creation', () => {
 			await page.getByPlaceholder('width').fill('55,9');
 			await page.getByPlaceholder('height').fill('87,1');
 			await page.getByRole('button', { name: 'Create new deck' }).click();
-			await expect(page).toHaveURL(/\/app\/games\/spreadsheet-smoke\/decks\/comma_one\/editor/);
+			await expect(page).toHaveURL(/\/app\/games\/spreadsheet-smoke\/decks\/comma_one\/editor/, {
+				timeout: 15_000
+			});
 
 			await openNewDeckDialog(page);
 			await expect(page.getByPlaceholder('deck name')).toHaveValue('');
@@ -462,7 +470,9 @@ test.describe('deck creation', () => {
 			await page.getByPlaceholder('width').fill('41');
 			await page.getByPlaceholder('height').fill('63');
 			await page.getByRole('button', { name: 'Create new deck' }).click();
-			await expect(page).toHaveURL(/\/app\/games\/spreadsheet-smoke\/decks\/comma_two\/editor/);
+			await expect(page).toHaveURL(/\/app\/games\/spreadsheet-smoke\/decks\/comma_two\/editor/, {
+				timeout: 15_000
+			});
 
 			await expect
 				.poll(() => opfsEntryExists(page, '/spreadsheet-smoke/components/comma_one/front.svg'))

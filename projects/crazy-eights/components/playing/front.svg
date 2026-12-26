@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="63mm" height="88mm" viewBox="0 0 63 88">
+  <rect x="1" y="1" width="61" height="86" rx="5" fill="#fffdf3" stroke="#243150" stroke-width="1.5"/>
+  <g font-family="sans-serif" font-weight="bold" fill="#243150" text-anchor="middle">
+    <text id="rank" x="31.5" y="34" font-size="24">A</text>
+    <text id="symbol" x="31.5" y="59" font-size="23" fill="#b13a28">♥</text>
+    <text id="suit" x="31.5" y="75" font-size="7">Hearts</text>
+  </g>
+</svg>

@@ -1,4 +1,4 @@
-import type { BoardGameRoomState } from 'boardgame-server/src/rooms/schema/MyRoomState';
+import type { BoardGameRoomState } from 'boardgame-server/src/sync/schema/MyRoomState';
 
 type TableObject = {
 	faceUp: boolean;
@@ -9,13 +9,15 @@ type TableObject = {
 
 // Colyseus mutates the schema in place. Copy only the values needed to
 // distinguish discrete actions; continuous x/y updates use ClientPosition.
-export function snapshot(state: BoardGameRoomState) {
+export function snapshot(state: BoardGameRoomState, sessionId: string) {
 	const hands = new Map<string, string>();
 	const stacks = new Map<string, string>();
 	const table = new Map<string, TableObject>();
 	for (const [playerId, player] of state.players) {
 		for (const id of player.hand.keys()) hands.set(id, playerId);
 	}
+	const seat = state.seats?.values().next().value;
+	if (seat) for (const id of seat.hand) hands.set(id, sessionId);
 	for (const [id, component] of state.components) {
 		const position = state.positions.get(id);
 		if (!position?.visible) continue;
@@ -23,7 +25,10 @@ export function snapshot(state: BoardGameRoomState) {
 		const contents = stack ? [...stack.componentIds] : undefined;
 		if (contents) for (const cardId of contents) stacks.set(cardId, id);
 		table.set(id, {
-			faceUp: state.flippable.get(id)?.isFaceUp ?? true,
+			faceUp:
+				seat && component.type === 'card'
+					? !!state.faces?.has(id)
+					: (state.flippable.get(id)?.isFaceUp ?? true),
 			rotation: position.rotation,
 			parentId: position.parentId,
 			contents

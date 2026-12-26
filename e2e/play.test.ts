@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Request, type Response } from '@playwright/test';
 import { Client } from '../packages/game-server/node_modules/@colyseus/sdk/build/index.mjs';
-import type { BoardGameRoomState } from '../packages/game-server/src/rooms/schema/MyRoomState';
-import type { RulesView } from '../packages/table/src/rules';
+import type { BoardGameRoomState } from '../packages/game-server/src/sync/schema/MyRoomState';
+import type { RulesChoice } from '../packages/table/src/rules';
 import { signUp as createUser } from './helpers/auth';
 import {
 	openOpfsSeedPage,
@@ -1773,6 +1773,87 @@ export const game = {
 	await expect(preview).toContainText('"score": 19');
 });
 
+test('Crazy Eights keeps distinct private hands and a public discard in designer mode', async ({
+	page
+}) => {
+	test.setTimeout(90_000);
+	await seedPixiProject(page, 'crazy-eights');
+	await page.goto('/app/games/crazy-eights/code-flow?e2e=1');
+	await page.getByRole('button', { name: 'Check game' }).click({ timeout: 25_000 });
+	await expect(page.getByText('Game file checks passed.')).toBeVisible({ timeout: 15_000 });
+	await page.getByRole('link', { name: 'Play game' }).click();
+	await expect(page.getByLabel('Game status')).toContainText('Match', { timeout: 30_000 });
+	const first = await pixiState(page);
+	expect(first.handCardIds).toHaveLength(5);
+	const top = first.visibleBoardCardIds.find((id) => first.cardFaces[id].isFaceUp);
+	expect(top).toBeTruthy();
+	await page.getByLabel('Seat mode').selectOption('manual');
+	await page.getByLabel('Playing as').selectOption('1');
+	await expect(page.getByLabel('Game status')).toContainText('Waiting');
+	const second = await pixiState(page);
+	expect(second.handCardIds).toHaveLength(5);
+	expect(second.handCardIds.some((id) => first.handCardIds.includes(id))).toBe(false);
+	expect(second.visibleBoardCardIds).toContain(top);
+	await page.getByLabel('Playing as').selectOption('0');
+	await page.getByRole('button', { name: 'Draw a card' }).click();
+	await expect.poll(async () => (await pixiState(page)).handCardIds.length).toBe(6);
+	await expect(page.getByLabel('Game status')).toContainText('Waiting');
+	await page.getByLabel('Seat mode').selectOption('auto');
+	await expect(page.getByLabel('Playing as')).toHaveValue('1');
+	await expect(page.getByLabel('Game status')).toContainText('Match');
+	expect((await pixiState(page)).handCardIds).toEqual(second.handCardIds);
+	await page.getByLabel('Players on restart').selectOption('4');
+	await page.getByRole('button', { name: 'Restart', exact: true }).click();
+	await expect(page.getByLabel('Playing as').locator('option')).toHaveCount(4, { timeout: 15_000 });
+	await page.getByRole('button', { name: 'Draw a card' }).click();
+	await expect(page.getByLabel('Playing as')).toHaveValue('1');
+	await expect.poll(async () => (await pixiState(page)).handCardIds.length).toBe(5);
+});
+
+test('local rules table passes the packet privately and resumes after editing', async ({
+	page
+}) => {
+	test.setTimeout(120_000);
+	await seedPixiProject(page, 'western-cards');
+	await page.goto('/app/games/western-cards/code-flow?e2e=1');
+	await page.getByRole('link', { name: 'Play game' }).click({ timeout: 30_000 });
+	await expect(page.getByLabel('Game status')).toContainText('Choose a card', { timeout: 30_000 });
+	const seat = page.getByLabel('Playing as');
+	const first = await seat.inputValue();
+	const row = first === '0' ? '6e3c4115-3758-4a4b-a775-4a90e68172bb' : 'svg_22';
+	const hand = (await pixiState(page)).handCardIds;
+	expect(hand).toHaveLength(3);
+	await page.getByLabel('Seat mode').selectOption('private');
+	await pixiDragTo(page, hand[0], await pixiSlotPoint(page, row, 1));
+	await expect(page.locator('canvas')).toHaveCount(0);
+	await page.getByRole('button', { name: 'Show my hand' }).click();
+	await expect(seat).not.toHaveValue(first);
+	await expect.poll(async () => (await pixiState(page)).handCardIds.length).toBe(2);
+	const next = (await pixiState(page)).handCardIds;
+	await page.getByRole('link', { name: 'Freeform' }).click();
+	await expect(page.getByRole('heading', { name: 'Freeform' })).toBeVisible();
+	await page.getByRole('link', { name: 'Resume game' }).click();
+	await expect(page.getByLabel('Game status')).toContainText('Choose a card');
+	expect((await pixiState(page)).handCardIds).toEqual(next);
+	await page.getByRole('link', { name: 'Edit rules' }).click();
+	await page.getByRole('button', { name: 'Game source' }).click();
+	const source = page.getByRole('dialog').locator('textarea');
+	await source.fill(
+		(await source.inputValue()).replace('Choose a card for your tableau', 'Choose a new card')
+	);
+	await page.getByRole('button', { name: 'Apply source' }).click();
+	await page.getByRole('link', { name: 'Resume game' }).click();
+	await page.getByRole('button', { name: 'Continue game' }).click();
+	await expect(page.getByLabel('Game status')).toContainText('Choose a card');
+	expect((await pixiState(page)).handCardIds).toEqual(next);
+	await page.getByRole('button', { name: 'Restart', exact: true }).click();
+	await expect(page.getByLabel('Game status')).toContainText('Choose a new card', {
+		timeout: 30_000
+	});
+	await page.getByRole('link', { name: 'End game' }).click();
+	await expect(page.getByRole('link', { name: 'Play game' })).toBeVisible();
+});
+
 test('Code Flow checks and previews Western Cards through a shootout', async ({ page }) => {
 	test.setTimeout(120_000);
 	await seedPixiProject(page, 'western-cards');
@@ -2130,56 +2211,76 @@ test('draft rooms reject foreign choices, duplicate picks and freeform initializ
 		await clientFor(guest)
 	).joinById<BoardGameRoomState>(host.roomId, { privateRoomId });
 	try {
-		const views = new Map<string, RulesView>();
+		const rejected = new Set<string>();
 		for (const room of [host, peer]) {
-			room.onMessage<RulesView>('rules:view', (view) => views.set(room.sessionId, view));
+			room.onMessage('rules:rejected', () => rejected.add(room.sessionId));
 			room.send('cmd', { commandType: 'ready', payload: {} });
 		}
 		await expect.poll(() => peer.state.phase).toBe('playing');
 		expect(peer.state.maxPlayers).toBe(2);
-		for (const room of [host, peer]) room.send('rules:sync');
-		await expect.poll(() => views.size).toBe(2);
-		const [picker, waiting] = views.get(host.sessionId)!.choices.length
-			? [host, peer]
-			: [peer, host];
-		const packet = views.get(picker.sessionId)!;
-		const other = () => views.get(waiting.sessionId)!;
-		expect(other().choices).toEqual([]);
-		expect(Object.values(other().art).some((art) => art.front !== undefined)).toBe(false);
-		expect(Object.values(other().table.nodes).some((node) => node.card?.definitionId)).toBe(false);
-		expect(packet.choices).toHaveLength(3);
-		for (const choice of packet.choices) {
+		await expect.poll(() => host.state.seats?.size).toBe(1);
+		expect(peer.state.seats.size).toBe(1);
+		const seat = (room: typeof host) => [...room.state.seats.values()][0];
+		const choices = (room: typeof host): RulesChoice[] => JSON.parse(seat(room).choices);
+		const [picker, waiting] = choices(host).length ? [host, peer] : [peer, host];
+		const packet = choices(picker);
+		const hidden = JSON.stringify(waiting.state);
+		expect(choices(waiting)).toEqual([]);
+		expect([...seat(waiting).hand]).toEqual([]);
+		expect(packet).toHaveLength(3);
+		for (const choice of packet) {
 			if (choice.type !== 'play') throw new Error('Expected three playable cards');
-			const face = packet.images[packet.art[choice.cardId].front!];
+			const face = picker.state.faces.get(choice.cardId)?.url;
 			expect(face).toBeTruthy();
-			expect(JSON.stringify(other()).includes(face)).toBe(false);
-			expect(other().table.nodes[choice.cardId]).toBeUndefined();
+			expect(hidden).not.toContain(face);
+			expect(hidden).not.toContain(choice.cardId);
+			expect(hidden).not.toContain(choice.id);
 		}
-		const pick = { revision: packet.revision, id: packet.choices[0].id };
+		const pick = { revision: seat(picker).revision, id: packet[0].id };
 		waiting.send('cmd', {
 			commandType: 'init',
 			payload: { tableItems: [{ id: 'a', type: 'card', componentIds: ['a'], x: 0, y: 0 }] }
 		});
 		waiting.send('rules:move', pick);
-		await expect.poll(() => other().rejected).toBe(true);
-		expect(other().revision).toBe(packet.revision);
+		await expect.poll(() => rejected.has(waiting.sessionId)).toBe(true);
+		expect(seat(waiting).revision).toBe(pick.revision);
 		picker.send('rules:move', pick);
 		picker.send('rules:move', pick);
-		await expect.poll(() => views.get(picker.sessionId)?.rejected).toBe(true);
-		await expect.poll(() => other().choices.length).toBe(2);
-		expect(other().revision).toBe(packet.revision + 1);
-		const occupied = Object.values(other().table.nodes).filter(
-			(node) => node.slot && node.container?.capacity === 1 && node.container.children.length
-		);
-		expect(occupied).toHaveLength(1);
-		const cardId = occupied[0].container!.children[0];
-		expect(other().play).toEqual({ playerId: picker.sessionId, cardId });
-		expect(other().art[cardId].front).toBeUndefined();
-		expect(packet.table.nodes[cardId]).toBeUndefined();
-		waiting.send('rules:sync');
-		await expect.poll(() => other().play).toBeUndefined();
-		expect(other().revision).toBe(packet.revision + 1);
-		expect(peer.state.components.size).toBe(0);
+		await expect.poll(() => rejected.has(picker.sessionId)).toBe(true);
+		await expect.poll(() => choices(waiting).length).toBe(2);
+		await expect.poll(() => seat(picker).revision).toBe(pick.revision + 1);
+		expect(seat(waiting).revision).toBe(pick.revision + 1);
+		expect(waiting.state.components.has('a')).toBe(false);
+		const cardId = seat(waiting).playedCard;
+		expect(seat(waiting).playedBy).toBe(picker.sessionId);
+		expect(waiting.state.positions.get(cardId)?.visible).toBe(true);
+		expect(waiting.state.faces?.has(cardId)).toBeFalsy();
+		expect(picker.state.faces?.size ?? 0).toBe(0);
+		expect([...seat(picker).hand]).toEqual([]);
+		for (const id of seat(waiting).hand) {
+			expect(waiting.state.faces.has(id)).toBe(true);
+			expect(JSON.stringify(picker.state)).not.toContain(id);
+			expect(packet.some((option) => option.type === 'play' && option.cardId === id)).toBe(false);
+		}
+		const remaining = [...seat(waiting).hand];
+		const next = { revision: seat(waiting).revision, id: choices(waiting)[0].id };
+		const replacement = await (
+			await clientFor(waiting === host ? page : guest)
+		).joinById<BoardGameRoomState>(host.roomId, { privateRoomId });
+		try {
+			await expect.poll(() => replacement.state.seats?.size).toBe(1);
+			expect([...seat(replacement).hand]).toEqual(remaining);
+			expect(choices(replacement)[0].id).toBe(next.id);
+			replacement.send('rules:move', next);
+			await expect.poll(() => seat(picker).revision).toBe(next.revision + 1);
+			expect(seat(picker).playedBy).toBe(replacement.sessionId);
+			expect(remaining).toContain(seat(picker).playedCard);
+			expect(picker.state.faces.has(seat(picker).playedCard)).toBe(false);
+			expect(seat(picker).hand.length).toBe(3);
+			await expect.poll(() => replacement.state.faces.size).toBe(0);
+		} finally {
+			await replacement.leave();
+		}
 	} finally {
 		await Promise.all([host.leave(), peer.leave(), guest.close()]);
 	}

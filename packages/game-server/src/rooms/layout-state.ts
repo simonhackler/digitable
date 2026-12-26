@@ -5,7 +5,7 @@ import {
 	type InitTableItemPayload,
 	type LayoutMode,
 	type LayoutNodeKind
-} from './schema/MyRoomState';
+} from '../sync/schema/MyRoomState';
 
 export { isFiniteCoordinate };
 

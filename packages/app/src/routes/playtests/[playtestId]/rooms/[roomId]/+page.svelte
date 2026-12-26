@@ -15,7 +15,7 @@
 	import type { PlayRoom } from '$lib/play/room-types';
 	import { importPlaytestProject, playtestImportFolderName } from '$lib/playtests/project-transfer';
 	import { Client, getStateCallbacks } from '@colyseus/sdk';
-	import type { BoardGameRoomState } from 'boardgame-server/src/rooms/schema/MyRoomState';
+	import type { BoardGameRoomState } from 'boardgame-server/src/sync/schema/MyRoomState';
 	import { onDestroy, onMount } from 'svelte';
 	import type { PageProps } from './$types';
 	import { Button } from '$lib/components/ui/button';

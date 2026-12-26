@@ -1,8 +1,7 @@
 import type { BoardGameItemNew } from '$lib/pixi/item';
 import type { RulesView } from '@svg-table/table/rules';
 import type { HandContainer } from '../HandContainer';
-import type { PlayRoom } from '../room-types';
-import type { BoardGameRoomState } from 'boardgame-server/src/rooms/schema/MyRoomState';
+import type { TableConnection } from '../room-types';
 import { detectActions, snapshot } from './actions';
 import type { createCardAnimations } from './card-animations';
 import type { VisualPose } from './visual-pose';
@@ -17,11 +16,7 @@ type Options = {
 	refreshStrokes: () => void;
 };
 
-export function connectRoomAnimations(
-	room: PlayRoom,
-	options: Options,
-	projection?: BoardGameRoomState
-) {
+export function connectRoomAnimations(room: TableConnection, options: Options, rules = false) {
 	const { items, hand, animations, marker } = options;
 	const origins = new Map<string, VisualPose>();
 	let previous: ReturnType<typeof snapshot> | undefined;
@@ -36,9 +31,9 @@ export function connectRoomAnimations(
 
 	function update() {
 		options.refreshPlayers();
-		const next = snapshot(projection ?? room.state);
+		const next = snapshot(room.state, room.sessionId);
 		const actions = previous ? detectActions(previous, next) : [];
-		const restoreHand = !previous || projection;
+		const restoreHand = !previous || rules;
 		if (!previous) {
 			// Joining or reconnecting: restore the hand without playing old actions.
 			for (const item of hand.boardGameItems) {
@@ -78,14 +73,14 @@ export function connectRoomAnimations(
 			if (action.type === 'play') {
 				// Only freeform predicts a local play before the server commits it.
 				const local = action.playerId === room.sessionId;
-				if (local && !projection) continue;
+				if (local && !rules) continue;
 				const from = local ? origins.get(item.id) : marker(action.playerId);
 				if (from)
 					animations.animate(item, {
 						from,
-						duration: !local && projection ? 420 : 200,
+						duration: !local && rules ? 420 : 200,
 						previousFace: local,
-						arc: !local && projection ? 34 : 14
+						arc: !local && rules ? 34 : 14
 					});
 				continue;
 			}
@@ -144,12 +139,10 @@ export function connectRoomAnimations(
 		animations.clear();
 	}
 
-	if (!projection) {
-		if (room.state.components?.size) update();
-		room.onStateChange(update);
-	}
-	room.onDrop(reset);
+	if (!rules && room.state.components?.size) update();
+	const unsubscribe = rules ? undefined : room.subscribe(update, reset);
 	return {
+		reset,
 		update(play?: RulesView['play']) {
 			// A rules snapshot omits other hands. Restore only the origin of
 			// the single card that just became public, never the hand itself.
@@ -167,8 +160,7 @@ export function connectRoomAnimations(
 			entry.faceUp = item.clientFlippable?.clientFlippableState.isFaceUp ?? entry.faceUp;
 		},
 		destroy() {
-			if (!projection) room.onStateChange.remove(update);
-			room.onDrop.remove(reset);
+			unsubscribe?.();
 			animations.destroy();
 		}
 	};

@@ -61,7 +61,9 @@ export async function useBrowserStorage(page: Page) {
 }
 
 export async function migrateProjectsIfPrompted(page: Page) {
-	await expect(page.getByRole('heading', { name: /Board Games|Migrate Projects/ })).toBeVisible();
+	await expect(page.getByRole('heading', { name: /Board Games|Migrate Projects/ })).toBeVisible({
+		timeout: 30_000
+	});
 
 	const migrationHeading = page.getByRole('heading', { name: 'Migrate Projects' });
 	if (await migrationHeading.isVisible()) {

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="340" viewBox="0 0 500 340" data-digitable-table="true" data-preset-id="custom">
+  <g class="layer">
+    <title>Table</title>
+    <g id="stock" data-variable="stock" data-digitable-kind="placement" data-digitable-type="deck" data-deck-name="playing" data-label="Stock" data-card-ids="[]" transform="translate(110 95)">
+      <rect width="63" height="88" rx="5" fill="#243150"/>
+    </g>
+    <g id="discard" data-variable="discard" data-digitable-kind="slot" data-label="Discard" data-slot-layout-mode="grid" data-slot-columns="1" data-slot-rows="1" data-slot-card-size="content-card" data-slot-contents="[]" data-accepted-deck-names="[&quot;playing&quot;]" transform="translate(225 95)">
+      <rect width="63" height="88" rx="5" fill="#fffdf3" fill-opacity=".12" stroke="#243150" stroke-dasharray="4 3"/>
+    </g>
+  </g>
+</svg>

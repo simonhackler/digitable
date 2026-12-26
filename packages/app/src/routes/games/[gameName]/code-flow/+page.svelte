@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
+	import { page } from '$app/state';
 	import { updateText } from '@automerge/automerge-repo';
 	import { Err, tryAsync, trySync } from 'wellcrafted/result';
 	import {
@@ -32,11 +33,12 @@
 	import Inspector from '$lib/code-flow/Inspector.svelte';
 	import Canvas from '$lib/code-flow/Canvas.svelte';
 	import { getActiveProjectContext, getActiveProjectState, getRouteDocuments } from '../../context';
+	import { projectViewHref } from '../../project-view-url';
 	import GameTopBar from '../../game-top-bar.svelte';
 	import { svgToTable } from '../setup/table';
 
 	const gameName = requireParam('gameName');
-	const { session } = getActiveProjectContext();
+	const { session, playtest } = getActiveProjectContext();
 	const projectState = getActiveProjectState();
 	const docs = getRouteDocuments<import('./$types').PageData['projectNeeds']>();
 	const saved = $derived(docs.game.document?.content);
@@ -345,6 +347,18 @@
 						else playing = true;
 					}}><Play />Preview</Button
 				>
+				{#if playtest.running || (root && setup.data && !missing)}
+					<Button
+						size="sm"
+						href={projectViewHref(
+							`/games/${gameName}/play?rules=1` +
+								(page.url.searchParams.has('e2e') ? '&e2e=1' : ''),
+							page.url
+						)}
+					>
+						{playtest.running ? 'Resume game' : 'Play game'}
+					</Button>
+				{/if}
 			{/if}
 		</div>
 	</GameTopBar>
@@ -511,8 +525,8 @@
 								<p class="text-destructive text-xs break-words" role="alert">{error}</p>
 							{/each}
 							<p class="text-muted-foreground text-xs">
-								Preview runs this project's game.ts locally. Multiplayer playtests use the
-								registered server implementation.
+								Preview and Play game use your local rules. Multiplayer playtests use the selected
+								server rules.
 							</p>
 						{:else if flow && selected}
 							{#key selected}

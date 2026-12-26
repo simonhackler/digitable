@@ -1,4 +1,5 @@
 import { type Client, Room, logger } from '@colyseus/core';
+import { StateView } from '@colyseus/schema';
 import { randomUUID } from 'crypto';
 import type { TableState } from '@svg-table/table';
 import {
@@ -10,9 +11,9 @@ import {
 } from '@svg-table/table/freeform';
 import { tableFromInit } from '@svg-table/table/setup';
 
-import { BoardGameRoomState, Player } from './schema/MyRoomState';
+import { BoardGameRoomState, Player } from '../sync/schema/MyRoomState';
 import { validateGameInitializationPayload } from './layout-state';
-import { projectTable } from './project-table';
+import { projectTable } from '../sync/project-table';
 import { Command, Dispatcher } from '../command';
 import { StrokeCreateCommand, StrokeDeleteCommand } from './stroke-commands';
 
@@ -26,6 +27,7 @@ export class CommandRoom<Metadata = Record<string, unknown>, Auth = unknown> ext
 	CommandRoomOptions<Metadata, Auth>
 > {
 	table?: TableState;
+	readonly freeform = new StateView();
 	dispatcher = new Dispatcher<Room<{ state: BoardGameRoomState }>>(this);
 	roomCommands = new Map<string, new () => Command<CommandRoom, unknown>>([
 		['ready', ReadyCommand],
@@ -48,6 +50,9 @@ export class CommandRoom<Metadata = Record<string, unknown>, Auth = unknown> ext
 		// lobby's initial query as well as its realtime updates.
 		if (this.roomName === 'my_room') void this.setMatchmaking({ unlisted: true });
 		this.state = new BoardGameRoomState();
+		this.freeform.add(this.state.components);
+		this.freeform.add(this.state.positions);
+		this.freeform.add(this.state.flippable);
 		this.state.phase = 'playing';
 		this.onMessage('cmd', (client, message) => {
 			if (
@@ -70,6 +75,7 @@ export class CommandRoom<Metadata = Record<string, unknown>, Auth = unknown> ext
 	}
 
 	onJoin(client: Client, _options: unknown, _auth?: unknown) {
+		client.view = this.freeform;
 		logger.info('Client joined:', client.sessionId);
 		this.dispatcher.dispatch(new OnJoinCommand(), {
 			sessionId: client.sessionId,
@@ -90,7 +96,7 @@ export class CommandRoom<Metadata = Record<string, unknown>, Auth = unknown> ext
 		this.state.players.delete(sessionId);
 		if (this.table) {
 			removePlayer(this.table, sessionId);
-			projectTable(this.table, this.state);
+			projectTable(this.table, this.state, this.freeform);
 		}
 		void this.onLobbyChanged();
 	}
@@ -98,13 +104,13 @@ export class CommandRoom<Metadata = Record<string, unknown>, Auth = unknown> ext
 	protected releaseDragLocks(sessionId: string) {
 		if (!this.table) return;
 		releaseDragLocks(this.table, sessionId);
-		projectTable(this.table, this.state);
+		projectTable(this.table, this.state, this.freeform);
 	}
 
 	protected replaceSession(previous: string, next: string) {
 		if (!this.table) return;
 		replaceSession(this.table, previous, next);
-		projectTable(this.table, this.state);
+		projectTable(this.table, this.state, this.freeform);
 	}
 
 	async onLobbyChanged() {}
@@ -175,7 +181,7 @@ export class InitCommand extends Command<CommandRoom> {
 		if (!payload.layoutNodes?.length && !payload.tableItems?.length && !payload.stacks?.length)
 			return;
 		this.room.table = tableFromInit(payload, randomUUID);
-		projectTable(this.room.table, this.state);
+		projectTable(this.room.table, this.state, this.room.freeform);
 	}
 }
 
@@ -184,7 +190,7 @@ function tableCommand(command: FreeformCommand) {
 		execute(payload: this['payload']) {
 			const table = this.room.table;
 			if (table && applyFreeform(table, command, payload, randomUUID))
-				projectTable(table, this.state);
+				projectTable(table, this.state, this.room.freeform);
 		}
 	};
 }

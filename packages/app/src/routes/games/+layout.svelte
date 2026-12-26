@@ -18,6 +18,7 @@
 	import { Button } from '$lib/components/ui/button';
 	import { migrateProjectLayout } from '$lib/workspace/project-layout';
 	import { onDestroy } from 'svelte';
+	import { LocalPlaytestSession } from '$lib/code-flow/local-playtest.svelte';
 	import { page } from '$app/state';
 	import {
 		createPresenceSurfaceRegistry,
@@ -137,6 +138,7 @@
 		activeProjectState.background = { state: 'idle' };
 		viewFileSystemState.adapter = fileSystem;
 		if (!active) return;
+		active.playtest.end();
 		active.metadata.destroy();
 		active.presence.destroy();
 		closing = active.session.close();
@@ -183,6 +185,7 @@
 		activeProjectState.background = { state: 'idle' };
 
 		if (previous) {
+			previous.playtest.end();
 			previous.metadata.destroy();
 			previous.presence.destroy();
 			closing = previous.session.close();
@@ -267,6 +270,7 @@
 		}
 
 		activeProjectState.current = {
+			playtest: new LocalPlaytestSession(),
 			key: gameName,
 			viewKey: activeViewKey,
 			session: opened.data,

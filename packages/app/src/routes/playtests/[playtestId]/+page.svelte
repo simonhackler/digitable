@@ -13,7 +13,7 @@
 	} from '$lib/play/playtest-room-helpers';
 	import type { LobbyRoom } from '$lib/play/room-types';
 	import { Client, type RoomAvailable } from '@colyseus/sdk';
-	import type { BoardGameRoomState } from 'boardgame-server/src/rooms/schema/MyRoomState';
+	import type { BoardGameRoomState } from 'boardgame-server/src/sync/schema/MyRoomState';
 	import { onDestroy, onMount } from 'svelte';
 	import type { PageProps } from './$types';
 	import CreateRoomModal from './create-room-modal.svelte';
