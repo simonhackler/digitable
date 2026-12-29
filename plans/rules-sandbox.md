@@ -1,8 +1,8 @@
 # Hosted rules sandbox
 
-**Proposal · based on `3317b83`** — Verify isolation before accepting project
-source in the playtest API. The first milestone is a production-equivalent
-NixOS test that builds and plays Crazy Eights through the sandbox, rejects
+**Decision: run on the existing `studio-prod` machine.** Verify isolation
+before accepting project source in the playtest API. The first milestone is a
+production-equivalent NixOS test that builds and plays Crazy Eights, rejects
 hostile fixtures and proves another match stays usable. Immutable publication,
 invited multiplayer and durable recovery follow in that order.
 
@@ -25,7 +25,9 @@ Player              ◄── filtered Colyseus StateView + approved artwork
                     ── { revision, id } ────────► authenticated room
 ```
 
-Both job types go through a private broker. Neither the app nor the game
+Both job types go through a local broker over separate Unix sockets. See
+[submission protocol v1](rules-submissions.md) for wire formats, artifact
+delivery, retries and a complete move example. Neither the app nor the game
 server imports, evaluates, type-checks or bundles uploaded code. Module
 initialization, setup checks, `initialize`, `move`, enumeration, `playerView`
 and `restore` all run inside isolation. The browser editor's local worker is
@@ -50,10 +52,9 @@ Use type-only runtime imports on the trusted side. Keep the synchronous runtime
 inside the worker and put the asynchronous transport outside it. Neither
 TypeScript types nor the runtime's JSON round trip validate hostile bytes.
 
-- Host → broker: protocol version, fresh request ID, operation, opaque job
-  scope, approved profile and input. For execution bind the request to the
-  match generation, publication digest and expected base revision. Correlate
-  replies with the outstanding call on the authenticated channel. Never use a
+- Host → broker: one request per connection. The socket and operation select
+  the job profile. Bind the outstanding call in the game server to the match
+  generation, publication digest and expected base revision. Never use a
   worker-supplied ID to select a room, seat or artifact.
 - Broker ↔ runner: one length-prefixed UTF-8 JSON frame each way on stdin/stdout.
   Supply the verified bundle as a fixed read-only file. Close stdin; require
@@ -129,30 +130,50 @@ filtered bytes and the next valid patch to a control match with fixed test IDs.
 No intermediate patch may escape via Colyseus's scheduled broadcast. Retain
 the [timeline and browser privacy checks](rules-based-play-alpha.md#verification-notes).
 
-### 3. Deploy the execution boundary
+### 3. Isolate jobs on the production machine
 
-Proposed target: a **dedicated NixOS execution machine**, separate from
-`studio-prod`. Add a VM test target and production module under
-`infrastructure/nix` using the same pinned [gVisor `runsc` with
-`systrap`](https://gvisor.dev/docs/architecture_guide/platforms/), rootfs,
-broker and resource policy. Verify on the actual VM class before rollout.
+Add a NixOS module alongside [the existing services](../infrastructure/nix/hosts/studio.nix)
+and import it in `studio-prod` and the integration VM. Pin [gVisor `runsc`
+with `systrap`](https://gvisor.dev/docs/architecture_guide/platforms/), the
+minimal root filesystems and broker in the flake. No nested VM or extra
+machine is required. The host kernel, gVisor and local supervisor are trusted;
+a host compromise would also affect the app and DB. Protect local services
+and bound **aggregate** contention before running any uploaded code.
 
-- Expose a private mTLS broker endpoint. Authorize the app
-  for builds and publication preflight, the game server for execution. No public
-  listener or general shell/container API. Deny outbound access to production
-  services, metadata and the internet. Push bounded inputs from trusted
-  services; the machine needs no DB or bucket keys.
-- Run the broker unprivileged. Give a narrow local launcher fixed job profiles
-  and generated directories, never caller-provided commands, mount paths,
-  environment, flags or OCI configuration. Keep broker credentials outside
-  jobs. No shared writable caches or host sockets.
+```text
+studio-prod
+  system.slice     Caddy, PostgreSQL, app, game-server, studio, sync-server
+  rules.slice      rules-broker.service (Unix sockets only)
+    rules-publish.slice   bounded build, image and preflight jobs
+    rules-play.slice      reserved initialize, move and restore jobs
+```
+
+- Define separate systemd units. Do **not** use `mkNodeService` for sandbox
+  infrastructure: it injects `DATABASE_URL` and auth configuration. Start with
+  an empty environment and no sops files. Give only the app and game server
+  access to their respective [submission sockets](rules-submissions.md#local-transport).
+  No Caddy route, TCP listener, metadata or outbound service access.
+- Replace PostgreSQL's `local all all trust` with peer authentication and
+  explicit service-to-role mappings. Test migrations, application services and
+  administration. Deny broker and job identities even if the socket becomes
+  reachable. Hide `/run/postgresql`, sops files, application data, host `/proc`,
+  other jobs and unrelated Nix store paths from jobs. Network isolation alone
+  does not hide filesystem sockets.
+- Run the broker unprivileged. Use a fixed set of systemd socket-activated
+  launch slots, each with a separate service identity, private scratch and
+  one rootless launcher at a time. Only the broker can connect to these
+  internal sockets; it needs no system manager API. Occupy the slot through
+  teardown. Never take commands, mount paths, environment, flags or
+  OCI configuration from submissions. Pass only prepared job I/O to `runsc`;
+  close all other descriptors. No shared writable caches or host sockets.
 - Start a fresh gVisor sandbox for each build and each match operation. No
   worker reuse, even within a match: EOF is verifiable and module globals and
   background work die with the call. Measure cold latency before considering
   a warm per-match worker. Delete job inputs and outputs on teardown.
 - Non-root job, no capabilities, no new privileges, no external network,
   minimal read-only filesystem, bounded private scratch only where required.
-  Set `runsc` networking to `none`; enforce egress denial on the host too.
+  Set `runsc` networking to `none`; isolate networking for the parent services
+  with systemd as well.
   Keep gVisor's host syscall filtering enabled. Run pinned Deno with no
   prompts, project config, remote resolution or permission grants for files,
   environment, networking, subprocesses, FFI or system access. Load only the
@@ -170,11 +191,19 @@ Initial **test budgets**, to calibrate on the target machine before release:
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | Execution  | 256 MiB, 0.25 CPU, 64 tasks, no swap; 5 s initialize/restore, 1 s move including startup                                        |
 | Build      | 1 GiB, 1 CPU, 128 tasks, 30 s, 64 MiB scratch; 128 files, 2 MiB source, 4 MiB bundle                                            |
+| Image      | 256 MiB, 0.5 CPU, 64 tasks, 5 s; cap decoded pixels before allocation                                                           |
 | Protocol   | 2 MiB per execution frame, 8 KiB stderr per job, depth 64, 100,000 JSON tokens                                                  |
 | Projection | 20 seats, 4,096 nodes, 256 offers per seat, 1,024 bytes per displayed string, 8 MiB encoded per seat, 32 MiB total per revision |
 
-Reserve capacity for the OS, broker and execution before admitting builds.
-Compute finite job slots from measured peak memory, CPU and task budgets.
+Measure the app, game server, Postgres, sync, Caddy and OS under peak load.
+Reserve that capacity plus headroom first. Set `MemoryHigh`, `MemoryMax`,
+`MemorySwapMax=0`, `CPUQuota`, `TasksMax` and I/O limits on `rules.slice`;
+enforce smaller child budgets so publishing cannot consume play capacity.
+Include broker buffers and tmpfs in the budget. Start with one publication
+slot and two play slots **only if** they fit. At the proposed ceilings those
+jobs alone need 1.5 GiB and 1.5 CPUs; the [2 GiB development VM](../infrastructure/nix/hosts/studio-vm.nix)
+is not a sizing estimate. Configure a separate integration VM profile. Refuse
+an undersized configuration rather than borrowing from production services.
 Limit concurrent jobs, request rate and queued bytes per publisher and
 globally; reject excess work before spawning. Charge failed attempts too.
 Cap file descriptors, scratch inodes and artifact retention. Stop admission
@@ -185,8 +214,9 @@ never raw worker logs, source, checkpoints, action arguments or private views.
 fixture independent of Deno permissions. Verify no access to host canaries,
 peer files, broker socket, external services or credentials. Force CPU, memory,
 task, disk and output exhaustion, kill the broker and disable `runsc`. Prove
-cleanup, bounded rejection and successful progress for a second match under
-load. An unavailable boundary must produce an unavailable service.
+cleanup, bounded rejection, continued login, DB and sync availability and
+progress for a second match during a hostile build. A disabled boundary must
+fail closed for rules while normal app and freeform traffic keep working.
 
 ### 4. Build immutable artifacts in isolation
 
@@ -237,6 +267,8 @@ host. A skipped suite or exceeded budget blocks release.
 
 ### 6. Publish an immutable revision
 
+Follow the [designer submission flow](rules-submissions.md#designer-submission).
+
 - Replace the [registry-bound publication](../packages/app/src/lib/playtests/rules-publication.ts)
   and [rules-only `game.json` upload](../packages/app/src/routes/api/playtests/+server.ts)
   with a private snapshot upload. Bound the request before `request.json()`.
@@ -245,8 +277,9 @@ host. A skipped suite or exceeded budget blocks release.
   count. Never call project validators in the app.
 - The current WebP prefix check is insufficient. In a separate bounded job,
   fully decode static images to dimension-checked pixels. Cap total decoded
-  pixels and re-encode from those pixels with a fixed encoder, stripping
-  metadata. Only host-generated assets enter the art manifest. Reject malformed,
+  pixels. A separate fixed encoder accepts only the exact expected number
+  of raw RGBA bytes, never the decoder's original file or metadata. Only
+  host-generated assets enter the art manifest. Reject malformed,
   animated or oversized input. Keep source, bundles, private faces and raw
   uploads out of invitation downloads and public caches.
 - Write and verify immutable objects first. Atomically bind the ready manifest,
@@ -299,11 +332,11 @@ before broadcast. Fence competing room owners. On restart verify the pinned
 manifest, restore, compare descriptions, rebuild filtered views and issue
 fresh offers. Reject stale offers and test a crash between write and broadcast.
 
-## Decisions before provisioning
+## Measurements before rollout
 
-- Confirm a separate execution machine and a CI runner capable of exercising
-  the production isolation profile. Size them from concurrent match and build
-  targets, not the number of open invitations.
-- Agree on the move latency target and concurrent pilot load. Measure one-shot
-  execution first. If it misses the target, revisit worker lifetime explicitly
-  and repeat the isolation and recovery gates before changing it.
+- Run the production profile on a capable CI runner. Verify rootless `runsc`,
+  delegated cgroup limits and job cleanup on the deployed kernel. Record
+  actual CPU, RAM, disk and baseline service load on `studio-prod`.
+- Measure one-shot execution at pilot concurrency against the 1 s move budget.
+  If it misses, revisit worker lifetime explicitly and repeat the isolation
+  and recovery gates before changing it.
