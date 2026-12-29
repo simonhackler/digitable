@@ -1,0 +1,234 @@
+# Publish an Automerge checkpoint for sandboxed play
+
+**Proposed · 2026-12-29 · Digitable**
+
+**Goal:** A designer edits Crazy Eights, tests it locally, chooses **Create
+Playtest → Rules-based** and shares a working invitation without registering a
+game or deploying the server. Publishing another revision never changes an
+existing invitation, even for sessions that start tomorrow.
+
+Use **Automerge once at publication**, then run from verified, immutable
+artifacts. Build and play on the existing `studio-prod` NixOS machine with
+gVisor isolation from the first hosted job. The [sandbox plan](rules-sandbox.md)
+defines enforcement and the [submission protocol](rules-submissions.md)
+defines messages and limits. This plan connects both to project history.
+
+## What the designer sees
+
+1. Show rules readiness, player range and whether the working project differs
+   from the last publication. If local play is running older rules, explicitly
+   identify the working revision as the one being published.
+2. On confirmation, reconcile pending edits, record or reuse a checkpoint on
+   the selected branch, and show **Syncing → Building → Checking → Ready**.
+   The designer can keep editing after capture. If offline, keep the checkpoint
+   locally and offer to retry that revision when connected.
+3. Show a link only when ready. On failure, identify the affected rule or
+   asset, e.g. “Draw a card refers to a missing stock pile.” Keep previous
+   links usable. Never show raw worker output.
+4. Link each playtest and its feedback back to the checkpoint. Authorized
+   designers can inspect or fork that version. Publishing a change issues a
+   new invitation; closing an old playtest prevents new sessions under it.
+
+| Identity           | What it fixes                                                                 | What can change                               |
+| ------------------ | ----------------------------------------------------------------------------- | --------------------------------------------- |
+| Project checkpoint | Branch, root and exact revisions of linked authoring documents                | The working branch can advance                |
+| Publication        | Verified inputs, compiled rules, engine, setup, card data, artwork and limits | Access can be revoked; the bytes never change |
+| Playtest           | Invitation, publication ID, survey and feedback context                       | Access and lifecycle                          |
+| Session            | One match under that invitation, with its own roster and seed                 | Accepted runtime checkpoint and revision      |
+
+A [project checkpoint](../packages/app/src/lib/collaboration/model.ts)
+selects **source**. A [runtime checkpoint](../packages/rules-runtime/src/index.ts)
+holds **match state**, including `G.table`, `ctx` and plugin randomness. A
+publication contains the starting setup, never a pre-dealt match.
+
+## One server, two paths
+
+```text
+Designer → authenticated Automerge sync → project repository
+         → SvelteKit: publish(projectId, checkpointId)
+                 │ authorized, pinned read from sync service
+                 ├─ publish.sock → broker → isolated render / build / preflight
+                 └─ private artifacts + PostgreSQL transaction → invitation
+
+Player   → Colyseus room → pinned publication + server-owned checkpoint
+                 ├─ play.sock → broker → isolated Deno + rules-runtime + bundle
+                 └─ validate all seats → commit once → filtered StateViews
+```
+
+The app and game server have separate Unix socket permissions. Only the broker
+can request predefined launch profiles. Jobs get bounded input bytes, never
+Automerge access, storage credentials, application secrets, user sessions or
+host sockets. Keep the protocol independent of the local transport so the
+broker can move later.
+
+## 1. Pin and authorize the source
+
+**Prerequisite:** The [sync server](../packages/sync-server/src/index.ts)
+currently disables announcements but permits access to known document IDs.
+An origin check, a document URL and a playtest ticket do not prove project
+membership. Implement the following before enabling checkpoint publication:
+
+- Establish a server-owned project ID, history binding, membership and publish
+  permission. Authenticate sync peers and enforce document access on reads and
+  writes. Register new documents under an authorized project as they sync.
+  Existing projects need a verified enrollment path; never grant ownership to
+  the first caller presenting a URL. An invitation grants play access only.
+- Add a private, bounded checkpoint export operation to the service that owns
+  the Automerge repo. Resolve the history through that binding, authorize
+  the publisher and verify the branch, root and **each referenced document**
+  against server-maintained grants before reading it. A collaborative edit
+  adding a foreign URL cannot confer access. Do not mount live repo storage
+  into the app or expose a general document-fetch endpoint.
+- Reuse [checkpoint capture](../packages/app/src/lib/collaboration/project-history.ts).
+  Pin the selected history entry, `rootUrl`, `rootHeads` and each member's
+  ID, kind, normalized path, component ID, URL, heads and asset hash. Compare
+  the member inventory to the root at those heads. Reject conflicts, duplicate
+  paths, mismatched document types, missing references and unsupported schemas.
+  A root revision alone cannot pin edits inside linked documents.
+- Read exact versions with `handle.view(heads)`. Confirm durable server
+  availability of the selected revisions; a browser `repo.flush()` is not
+  that acknowledgment. Wait with a deadline for missing changes. If sync
+  is incomplete, report the missing input and retry the **same pin**. Never
+  substitute the newest document. Reject a changed checkpoint descriptor.
+- Save a canonical, server-verified copy of the pin and its digest separately
+  from editable history. Use the same versioned canonical encoding in the
+  editor and service: sort member IDs and head sets, include branch, root and
+  member descriptors, exclude mutable display labels. Retain revisions and assets
+  through compaction, branch deletion and backup/restore. Verify recovery
+  before relying on repo retention alone; otherwise archive the pinned inputs
+  privately before marking ready. Garbage-collect only unreferenced data.
+
+Extract the environment-independent checkpoint, member schema, asset checks
+and serialization from [collaboration](../packages/app/src/lib/collaboration/)
+into `packages/project` for the editor and export service. Keep browser
+storage, Svelte reactivity and network adapters outside it.
+
+## 2. Materialize only the required data
+
+The small [designer request](rules-submissions.md#designer-submission)
+references the pin. The browser syncs missing changes through Automerge; it
+does not upload a second archive or send compiled JavaScript. Apply quotas
+to the resolved graph and actual bytes, not just the request body. Limit
+documents, history traversal, concurrent reads, time, decoded bytes and
+aggregate rendering work. Stop before allocating unbounded intermediate data.
+
+| Pinned source                                            | Derived input                                                              |
+| -------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `game.json`, Code Flow `game.ts`                         | Player limits, readiness, native `TableGame` entry point                   |
+| `setup/table.svg`, component identities                  | Compiled initial table, generated setup references, public geometry        |
+| Structured `data.csv` documents                          | Stable card IDs, quantities and private fields used by rules and rendering |
+| Component SVGs, table background, referenced `assets/**` | Static normalized card fronts, backs and background                        |
+
+Verify immutable binary members with the [existing BLAKE3 check](../packages/app/src/lib/collaboration/project-assets.ts).
+Resolve only approved project paths at their pinned revisions. Exclude feedback,
+history, unrelated assets and private authoring metadata from jobs. Preserve
+`rules.md` in project history; never infer executable behavior from prose.
+
+The current [renderer](../packages/app/src/lib/playtests/render-rules.ts)
+uses browser canvas and Pixi. Implement a bounded offline rendering job with
+the same card field substitution, component identities and background
+redaction. Compare output to local play on both reference projects. Resolve
+images from staged bytes only; disallow scripts, external resources and active
+content. Validate dimensions, decoded pixels and exact RGBA byte counts before
+separate fixed encoding. Never forward authored SVG or original image bytes.
+
+Cache normalized art privately by the complete render inputs: template, row
+values, referenced asset hashes, fonts, dimensions, renderer and encoder
+versions. Verify authorization before reuse. A rules-only edit should require
+neither an asset re-upload nor a rerender. Changing a shared image invalidates
+every dependent face. Do not expose cache keys to players.
+
+## 3. Build once, verify, then publish
+
+1. **Check readiness.** Recheck publish rights, implementation and review
+   status, player range, bindings, table and data compatibility on the pin.
+   Regenerate setup references from the same table used for execution.
+2. **Build offline.** Type-check and bundle in a fresh gVisor job. Start with
+   `game.ts`, generated `./setup/setup.generated`, the supported `boardgame.io`
+   and `boardgame.io/core` exports, `@svg-table/table`, `@svg-table/table/setup`
+   and type-only `@digitable/rules-runtime`. The [project scanner](../packages/app/src/lib/collaboration/project-files.ts)
+   recognizes only `game.ts` as authored TypeScript today. Additional relative
+   modules require checkpoint support and local parity first. No remote or
+   dynamic imports, installation, project build scripts or arbitrary packages.
+3. **Preflight the exact bytes.** In fresh execution jobs, initialize every
+   supported player count (2, 3 and 4 for Crazy Eights). Validate the complete
+   state, seat policies, offers and projected sizes as in real play. Discard
+   preflight seeds and states. This tests startup, not correctness of all moves.
+4. **Seal the publication.** The trusted caller hashes outputs and records
+   an immutable manifest binding the source pin, `game.js`, setup, bindings,
+   card data, art index, player limits, toolchain, engine, table library,
+   runtime and runner digests, protocol and checkpoint formats. A game name
+   or semver alone cannot identify executable behavior.
+5. **Make it visible atomically.** Verify private objects first. In one
+   PostgreSQL transaction recheck authorization and the job lease, create
+   publication and invitation, owner membership and feedback association,
+   then mark ready. A retry of the same request returns the same result.
+   Expire abandoned staging objects after checking live references.
+
+| Store                         | Responsibility                                                                                         |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Automerge                     | Authoring documents, immutable binary sources, retained revision history                               |
+| PostgreSQL                    | Grants, pins, leased jobs, publication manifest, bounded bundle and setup, playtest/session references |
+| Private S3-compatible storage | Processed artwork, render cache and any required private source archive                                |
+| Game server                   | Live checkpoints, revision-bound offers and per-seat projections; durable recovery follows             |
+
+For v1 keep the bounded bundle in PostgreSQL by digest. Have the app's private
+artifact reader return only artwork referenced by the room's verified manifest
+to the authenticated game server. Check bytes against the digest and enforce
+cache budgets. No general bucket read or client-selected object keys. On room
+start verify the publication and approved runtime profile; unavailable,
+corrupt or revoked artifacts block play. Never silently rebuild or upgrade.
+**Starting a session must work with Automerge offline.**
+
+## 4. Enforce the sandbox and player boundary
+
+The author controls gameplay and intentional disclosure. Digitable controls
+execution, identities, resource limits and what the frontend can interpret.
+
+- Package the broker, runner and job roots with Nix. Expose the local stack
+  through `devenv up app game-server rules-sandbox` and exercise production
+  permissions and limits in the NixOS integration VM.
+- Use the [same-host NixOS profile](rules-sandbox.md#3-isolate-jobs-on-the-production-machine)
+  from the first job: pinned `runsc` with `systrap`, `--network=none`,
+  `--directfs=false`, minimal read-only roots, separate service identities,
+  restricted Deno and no shared writable state. One fresh sandbox per build,
+  render or match operation. No idle worker is needed between turns.
+- Enforce cgroups v2 and external deadlines including startup and teardown.
+  Limit all of `rules.slice`, including helpers and broker buffers, after
+  reserving capacity for Caddy, Postgres, sync, app and game server. Separate
+  publication slots from play slots. Bound queue bytes and per-owner rates.
+  Reject excess work. Missing enforcement stops admission in development,
+  CI and production; there is no unrestricted fallback.
+- Keep [local play](rules-based-play-alpha.md) in the editor worker. Hosted
+  players submit only `{ revision, id }`. The host resolves the authenticated
+  seat and offer, sends a bounded `initialize`, `move` or `restore` call,
+  validates the entire response and prepares **every** seat before committing.
+  Recheck session and revision after awaiting the job. A timeout, invalid
+  last seat or stale reply changes no state, offers, aliases or patches.
+- Send filtered Colyseus StateViews, plain text, supported choices and
+  authorized raster art only, including initial join and reconnect. Never send
+  source, document URLs, bundles, private card fields, arbitrary asset URLs
+  or executable markup. Reject a malformed render even if the build succeeds.
+
+## Delivery and release evidence
+
+| Step                                | Required proof                                                                                                                                                                                                                                       |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `feature/rules-runtime` · merged    | Use the shared checkpointed runtime and seeded [restart scenario](../e2e/rules-runtime.ts) as the reference.                                                                                                                                         |
+| `feature/rules-sandbox`             | Verify real NixOS isolation and aggregate budgets in CI and on `studio-prod`. Compare seeded Crazy Eights checkpoints, offers and seat views through restore and reshuffle. Keep a second match and normal services responsive under a failed build. |
+| `feature/rules-publication`         | Implement grants, pinning, export, isolated rendering, build, preflight and atomic publication. Block public enablement pending multiplayer verification.                                                                                            |
+| `feature/rules-sandbox-multiplayer` | Play through two browsers without registration. Verify reconnect privacy, migrated Western invitations and freeform rooms.                                                                                                                           |
+| `feature/rules-persistence`         | Persist the accepted runtime checkpoint, publication, seats and revision before broadcast. Recover after game-server loss, distinct from replacing a worker.                                                                                         |
+
+Run these publication regressions before enabling the feature:
+
+- Edit a spreadsheet cell and replace an image during a build. The first
+  publication uses the original heads throughout. A rule-only republish reuses
+  art; an image change invalidates only its dependents.
+- Deny a foreign linked member, a playtest-only user, a revoked publisher,
+  missing heads and a bad asset hash. A failed write or expired job lease
+  produces no usable link; concurrent retries create one invitation.
+- Publish five-card Crazy Eights, then seven-card Crazy Eights. An active
+  match and **new** session under the first link keep the original rules.
+  Only the second link deals seven. Repeat with sync unavailable, then recover
+  the original design from backup and open it from feedback.
