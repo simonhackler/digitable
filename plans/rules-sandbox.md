@@ -128,7 +128,9 @@ before all actions are checked. Returning `false` afterwards is too late.
 and session replacement during a move. Compare checkpoint, aliases, offers,
 filtered bytes and the next valid patch to a control match with fixed test IDs.
 No intermediate patch may escape via Colyseus's scheduled broadcast. Retain
-the [timeline and browser privacy checks](rules-based-play-alpha.md#verification-notes).
+the [timeline byte checks](../packages/game-server/test/timeline_test.ts)
+and [two-browser privacy checks](../e2e/play.test.ts), including reconnect,
+private inspection, Peek, Switch and the original draft.
 
 ### 3. Isolate jobs on the production machine
 
@@ -250,6 +252,9 @@ with the same game name and a mismatched runner before execution.
 
 ### 5. Prove the complete sandbox
 
+After `devenv shell -- bun run build:engine`, run the existing baseline with
+`devenv tasks run --mode single test:rules-runtime` and
+`devenv tasks run --mode single test:timeline`.
 Extend [the restart scenario](../e2e/rules-runtime.ts) through the real broker,
 isolated builder, runner, validator and staged projection. Compare every
 checkpoint, policy and action with the seeded reference, including restore

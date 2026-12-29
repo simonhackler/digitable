@@ -41,6 +41,20 @@ selects **source**. A [runtime checkpoint](../packages/rules-runtime/src/index.t
 holds **match state**, including `G.table`, `ctx` and plugin randomness. A
 publication contains the starting setup, never a pre-dealt match.
 
+## Local play today
+
+**Code Flow → Play game** and **Local Test → Rules-based** use the project's
+`game.ts`, setup, spreadsheet and artwork in an isolated editor worker.
+**Preview** tests logic alone. Continue with **Resume game** to keep the
+running revision, or restart to use edits. Leaving the project or reloading
+ends the in-memory session. Pass and play hides the table until handoff, then
+plays the incoming seat's missed, filtered patches without executing moves
+again. These recordings are presentation data, not authoritative history.
+
+Hosted play still uses registered Western Cards games until the
+[multiplayer cutover](rules-sandbox.md#7-cut-over-multiplayer). Verify both
+existing invitation types on the deployed stack before migration.
+
 ## One server, two paths
 
 ```text
@@ -199,7 +213,7 @@ execution, identities, resource limits and what the frontend can interpret.
   publication slots from play slots. Bound queue bytes and per-owner rates.
   Reject excess work. Missing enforcement stops admission in development,
   CI and production; there is no unrestricted fallback.
-- Keep [local play](rules-based-play-alpha.md) in the editor worker. Hosted
+- Keep [local play](#local-play-today) in the editor worker. Hosted
   players submit only `{ revision, id }`. The host resolves the authenticated
   seat and offer, sends a bounded `initialize`, `move` or `restore` call,
   validates the entire response and prepares **every** seat before committing.
@@ -232,3 +246,9 @@ Run these publication regressions before enabling the feature:
   match and **new** session under the first link keep the original rules.
   Only the second link deals seven. Repeat with sync unavailable, then recover
   the original design from backup and open it from feedback.
+
+Before public release, pilot the workflow with independent designers. Provide
+starter games, setup naming guidance and coding-agent instructions. Exercise
+asymmetric team roles in addition to Crazy Eights and Western Cards. Rehearse
+rollback with active matches. Keep local undo, replay and validated hot reload
+as separate follow-ups to the initial hosted release.
