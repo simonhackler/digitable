@@ -67,6 +67,8 @@ JSON-compatible state, including `G.table`; use the engine's random plugin for
 randomness and keep `enumerate` and `playerView` pure. The runtime executes
 callbacks in its caller's environment. Hosted use is limited to trusted games
 until isolated builds, execution and validation of untrusted output are in place.
+See the [hosted rules sandbox plan](rules-sandbox.md) for the implementation
+sequence and release gates.
 
 ## Running a project
 
