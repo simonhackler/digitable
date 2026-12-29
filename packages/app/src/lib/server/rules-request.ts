@@ -1,7 +1,8 @@
 import { env } from '$env/dynamic/private';
 import { isCheckpointId, isProjectId, isPublicationDigest } from '@digitable/project/identifiers';
 import { parseJson } from '@digitable/rules-protocol';
-import { error, type RequestEvent, type RequestHandler } from '@sveltejs/kit';
+import { error, isHttpError, type RequestEvent, type RequestHandler } from '@sveltejs/kit';
+import { logWarn } from './otel-log';
 import z from 'zod';
 
 export const digest = z.string().refine(isPublicationDigest);
@@ -61,6 +62,11 @@ export function rulesHandler(
 		active.set(userId, pending + 1);
 		try {
 			return await run(userId, event);
+		} catch (cause) {
+			if (isHttpError(cause)) throw cause;
+			// A database exception can contain serialized private job parameters.
+			logWarn('rules request unavailable', { operation });
+			error(503, 'unavailable');
 		} finally {
 			concurrent--;
 			const remaining = active.get(userId)! - 1;

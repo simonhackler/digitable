@@ -99,7 +99,13 @@ test('rules retry pins the original checkpoint, survives reload and reuses artwo
 		await dialog.getByRole('button', { name: 'Create Playtest' }).click();
 		return manifest(await upload);
 	}
-	await page.route(artwork, (route) => route.abort(), { times: 1 });
+	// Chromium only includes the multipart body in intercepted requests.
+	let interrupt = true;
+	await page.route(artwork, (route) => {
+		if (!interrupt) return route.continue();
+		interrupt = false;
+		return route.abort();
+	});
 	const original = await publish('Five-card rules');
 	expect(original.entries).toHaveLength(105);
 	expect(original.entries.every((entry) => entry.part && !entry.digest)).toBe(true);
@@ -127,6 +133,14 @@ test('rules retry pins the original checkpoint, survives reload and reuses artwo
 	]);
 	await expect(page.getByRole('status').filter({ hasText: /close this tab|Ready/ })).toBeVisible();
 	await page.reload();
+	if (process.env.RULES_TEST_BROKER_OFFLINE === '1') {
+		await expect(page.getByText('Rules publishing is temporarily unavailable.')).toBeVisible({
+			timeout: 60_000
+		});
+		await expect(page.getByLabel('Playtest invite link')).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Create Playtest' })).toBeEnabled();
+		return;
+	}
 	await expect(page.getByLabel('Playtest invite link')).toHaveValue(
 		/\/app\/playtests\/[\da-f-]+$/,
 		{ timeout: 150_000 }
