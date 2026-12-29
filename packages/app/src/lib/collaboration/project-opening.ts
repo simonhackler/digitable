@@ -1,4 +1,4 @@
-import type { ProjectRepo } from './project-network';
+import type { ProjectNetwork, ProjectRepo } from './project-network';
 import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { encodeText, snapshotFile } from './filesystem';
 import {
@@ -13,7 +13,6 @@ import {
 	createProjectMemberHandle,
 	resolveProjectGraph,
 	resolveProjectGraphAtCheckpoint,
-	waitForRootHeads,
 	type ProjectGraph
 } from './project-graph';
 import { resolveBranchGraph } from './project-history';
@@ -23,11 +22,12 @@ import { reconcileProjectProjection } from './project-projection';
 /** Resolve the authoritative graph before the session starts watching documents. */
 export async function openProjectDocuments(
 	project: FsDir,
-	repo: ProjectRepo,
+	network: ProjectNetwork,
 	config: ProjectConfig,
 	imported?: ProjectGraph,
 	checkpointId?: ProjectCheckpointId
 ) {
+	const repo = network.repo;
 	// Start queries, not waits. Repo shares them with find() below. The config
 	// may be behind a checkout, so only history and the live root select URLs.
 	const history = repo.find<ProjectHistoryDocument>(config.historyUrl);
@@ -61,7 +61,7 @@ export async function openProjectDocuments(
 		// Another tab can advance the projection while the documents are loading.
 		const latest = await readProjectConfig(project);
 		const current = latest?.branchId === branchId && latest.rootUrl === root.url;
-		if (current) await waitForRootHeads(root, latest.rootHeads);
+		if (current) await network.waitForRootHeads(root, latest.rootHeads);
 		// A checkout replaces the working tree; only that case needs every member.
 		const graph =
 			checkingOut || active.graph.project !== root.doc()

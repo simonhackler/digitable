@@ -33,7 +33,6 @@ import {
 	projectIndex,
 	sameHeads,
 	resolveProjectGraph,
-	waitForRootHeads,
 	type ProjectGraph
 } from './project-graph';
 import {
@@ -451,7 +450,7 @@ export async function openProjectSession(
 			const projectRepo = network.repo;
 			const opening = await openProjectDocuments(
 				project,
-				projectRepo,
+				network,
 				config,
 				imported,
 				options.checkpointId
@@ -564,7 +563,7 @@ export async function openProjectSession(
 					historyHandle.doc()?.checkedOutBranchId !== branchId
 				)
 					throw new Error('The checked-out project branch changed.');
-				await waitForRootHeads(graph.projectHandle, latest.rootHeads);
+				await network.waitForRootHeads(graph.projectHandle, latest.rootHeads);
 				return latest;
 			}
 			function version(root: ProjectDocument, path: string) {

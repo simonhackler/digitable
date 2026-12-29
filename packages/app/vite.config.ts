@@ -46,7 +46,16 @@ export default defineConfig({
 	},
 	optimizeDeps: {
 		exclude: ['@automerge/automerge', '@automerge/subduction'],
-		include: ['hash-wasm', 'typescript', 'elkjs/lib/elk-api.js']
+		// The initial scan misses the worker entry and lazy deck controls.
+		// Optimizing them on first use would reload every open project tab.
+		include: [
+			'@automerge/automerge-repo-subduction/base64',
+			'@lucide/svelte/icons/chevron-up',
+			'@lucide/svelte/icons/loader-circle',
+			'hash-wasm',
+			'typescript',
+			'elkjs/lib/elk-api.js'
+		]
 	},
 	server: {
 		port,

@@ -66,6 +66,9 @@ test('reuses a deleted deck name across reloads and queued edits while preservin
 	await peer.waitForFunction(() =>
 		Boolean((window as Window & { __svgEditorApi?: unknown }).__svgEditorApi)
 	);
+	await peer.getByRole('button', { name: 'Decks', exact: true }).click();
+	const peerDeck = peer.locator('a[href$="/decks/cards/editor"]');
+	await expect(peerDeck).toBeVisible();
 	await page.getByRole('button', { name: 'More for cards', exact: true }).click();
 	// Use the editor's existing E2E API to make a real Automerge edit immediately
 	// before deletion, while its filesystem projection is still queued.
@@ -86,9 +89,13 @@ test('reuses a deleted deck name across reloads and queued edits while preservin
 		});
 	});
 	await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
-	await expect(page).toHaveURL(new RegExp(`/app/games/${project}$`));
+	// The deleting tab is already on the project page. Wait for the root
+	// change to reach the editing tab and the projection before reloading.
+	await expect(peerDeck).toHaveCount(0);
+	await expect.poll(() => readDeckMembers(page, project, 'cards')).toHaveLength(0);
 	await openProject(page, project);
 	await createDeck(page, project);
+	await expect(peerDeck).toBeVisible();
 	await expect.poll(async () => (await readDeckMembers(page, project, 'cards')).length).toBe(2);
 	const replacement = await readDeckMembers(page, project, 'cards');
 	expect(replacement.every(([id]) => !original.some(([previous]) => previous === id))).toBe(true);

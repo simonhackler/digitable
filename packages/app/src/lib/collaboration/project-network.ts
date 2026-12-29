@@ -3,8 +3,10 @@ import {
 	parseAutomergeUrl,
 	type AutomergeUrl,
 	type DocHandle,
-	type HandleOf
+	type HandleOf,
+	type UrlHeads
 } from '@automerge/automerge-repo';
+import { sedimentreeId } from '@automerge/automerge-repo/sedimentree';
 import {
 	SubductionBackend,
 	syncRule,
@@ -18,10 +20,11 @@ import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { readText, removeFile, writeFile } from './filesystem';
 import { AUTOMERGE_DIR } from './project-config';
 import { projectAccess } from './project-sharing';
-import type { ProjectHistoryDocument } from './model';
+import type { ProjectDocument, ProjectHistoryDocument } from './model';
 import type { FsDirStorageAdapter } from './storage-adapter';
 
 export type ProjectRepo = Repo<SubductionExtensions>;
+export type ProjectNetwork = Awaited<ReturnType<typeof createProjectNetwork>>;
 export type ProjectHandle<T> = HandleOf<ProjectRepo, T>;
 const cloudFile = `${AUTOMERGE_DIR}/cloud`;
 const claimFile = `${AUTOMERGE_DIR}/owner-key`;
@@ -113,6 +116,30 @@ export async function createProjectNetwork(
 	}
 	return {
 		repo,
+		async waitForRootHeads(root: ProjectHandle<ProjectDocument>, heads: UrlHeads) {
+			if (root.hasHeads(heads)) return;
+			// A reloaded tab can publish a new disk baseline before the relay
+			// forwards its root. Request the missing changes, but don't wait on
+			// every peer: only the local handle's heads prove we're caught up.
+			const pending = Promise.withResolvers<void>();
+			const check = () => {
+				if (root.hasHeads(heads)) pending.resolve();
+			};
+			root.on('heads-changed', check);
+			const timeout = setTimeout(
+				() =>
+					pending.reject(
+						new Error('Timed out waiting for the Automerge project root to synchronize.')
+					),
+				10_000
+			);
+			const id = sedimentreeId(parseAutomergeUrl(root.url).binaryDocumentId);
+			void backend.syncDocument(id).catch(() => undefined);
+			return pending.promise.finally(() => {
+				clearTimeout(timeout);
+				root.off('heads-changed', check);
+			});
+		},
 		backfill,
 		rememberJoin: (historyUrl: AutomergeUrl) => writeFile(project, cloudFile, historyUrl),
 		async setCloud(handle: DocHandle<ProjectHistoryDocument>, enabled: boolean) {
