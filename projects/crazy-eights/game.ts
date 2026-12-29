@@ -8,7 +8,7 @@ import {
 	type TableState
 } from '@svg-table/table';
 import { draw, grid, shuffle, stack } from '@svg-table/table/setup';
-import type { TableGame } from 'boardgame-server/src/rules/contract';
+import type { TableGame } from '@digitable/rules-runtime';
 import { setup } from './setup/setup.generated';
 
 type G = { table: TableState; target: string; suit: string; spent: string[]; passes: number };

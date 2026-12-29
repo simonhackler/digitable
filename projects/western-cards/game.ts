@@ -10,7 +10,7 @@ import {
 } from '@svg-table/table';
 import { draw, grid, stack } from '@svg-table/table/setup';
 import { setup } from './setup/setup.generated';
-import type { TableGame } from 'boardgame-server/src/rules/contract';
+import type { TableGame } from '@digitable/rules-runtime';
 
 type G = {
 	startingPosition: number;

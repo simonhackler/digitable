@@ -328,6 +328,12 @@ in {
   tasks."test:timeline" = {
     exec = "bun run --cwd packages/game-server mocha -r tsx test/timeline_test.ts --exit";
     showOutput = true;
+    before = [ "test:rules-runtime" ];
+  };
+
+  tasks."test:rules-runtime" = {
+    exec = "bun run e2e/rules-runtime.ts ${lib.getExe pkgs.deno}";
+    showOutput = true;
     before = [ "test:e2e" ];
   };
 

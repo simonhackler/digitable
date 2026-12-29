@@ -1,0 +1,14 @@
+{
+	"name": "@digitable/rules-runtime",
+	"private": true,
+	"version": "0.0.1",
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts",
+		"./contract": "./src/contract.ts"
+	},
+	"dependencies": {
+		"@svg-table/table": "workspace:*",
+		"boardgame.io": "workspace:*"
+	}
+}

@@ -25,9 +25,11 @@ The physical table belongs to game state; a game never edits Colyseus objects.
       the Pixi surface mounted across turns and play unseen moves after handoff.
 - [x] Exercise the two SQL migrations against legacy rows in a rolled-back
       PostgreSQL transaction. Verify frozen install and Nix production build.
+- [x] Extract `@digitable/rules-runtime` and resume a seeded Crazy Eights
+      match in a fresh process from a JSON checkpoint.
 - [ ] Verify CI, deploy and smoke-test invited rooms on the deployed stack.
       Hosted execution uses trusted registered games.
-- [ ] Follow up with checkpoints, replay, validated replacement workers for
+- [ ] Follow up with checkpoint storage, replay, validated replacement workers for
       hot reload, navigation to rules and regression scenarios.
 
 ## Invariants
@@ -48,6 +50,24 @@ remaining patches in order, waiting for the renderer after each. No game code
 runs again during playback. These in-memory recordings are for presentation,
 not authoritative history for undo or branching.
 
+## Rules execution
+
+Games import `TableGame` as a type from `@digitable/rules-runtime`. The editor
+worker and registered server games use `createRuntime(game)`. The host supplies
+the compiled table, player count and seed to `initialize`. The returned execution
+contains a private checkpoint and each seat's disclosure policy and legal actions.
+The host resolves an opaque offer to a seat, revision and complete action before
+calling `move`. Rejection returns `null`; only a successful result can replace
+the host's checkpoint. Artwork, connections, opaque IDs and Colyseus projection
+belong to the host. Never send a checkpoint to a player.
+
+`restore` rebuilds policies and offers without replaying setup or prior moves.
+Use the same game implementation and engine version. Match data must live in
+JSON-compatible state, including `G.table`; use the engine's random plugin for
+randomness and keep `enumerate` and `playerView` pure. The runtime executes
+callbacks in its caller's environment. Hosted use is limited to trusted games
+until isolated builds, execution and validation of untrusted output are in place.
+
 ## Running a project
 
 Open **Code Flow → Play game** to run the project's rules with the current
@@ -66,6 +86,12 @@ and table; restarting creates a fresh game with the edits. Leaving the project,
 reloading the browser or ending the game stops the worker.
 
 ## Verification notes
+
+- After `devenv shell -- bun run build:engine`, run
+  `devenv tasks run --mode single test:rules-runtime`. The bundled Crazy Eights
+  fixture plays to completion in Bun and restarts Deno at revision 50 using only
+  the checkpoint. It compares all revisions and seat data and exercises rejected
+  stale, foreign and unoffered moves.
 
 - Production and development use Colyseus 0.18 and schema 5. The SDK and
   local decoder consume the same seat-filtered projections.

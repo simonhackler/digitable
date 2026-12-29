@@ -1,6 +1,11 @@
 import type { Game, LegalAction } from 'boardgame.io';
 import * as core from 'boardgame.io/core';
-import { CreateGameReducer, InitializeGame } from 'boardgame.io/internal';
+import {
+	createEngine,
+	createRuntime,
+	type TableGame,
+	type TableGameState
+} from '@digitable/rules-runtime';
 import * as table from '@svg-table/table';
 import * as setup from '@svg-table/table/setup';
 import type { PreviewTable } from './preview-table';
@@ -9,7 +14,6 @@ import { Encoder } from '@colyseus/schema';
 import { BoardGameRoomState, Player } from 'boardgame-server/src/sync/schema/MyRoomState';
 import { register } from 'boardgame-server/src/sync/runtime';
 import { recordTimeline } from 'boardgame-server/src/sync/timeline';
-import type { TableGame, TableGameState } from 'boardgame-server/src/rules/contract';
 import type { RulesSetup } from '@svg-table/table/rules';
 
 type Loader = (exports: Record<string, Game>, require: (id: string) => unknown) => void;
@@ -41,8 +45,8 @@ export function run(load: Loader, { preview, playerCount, physical }: Options) {
 	const maxPlayers = game.maxPlayers ?? minPlayers;
 	const numPlayers = playerCount ?? minPlayers;
 	if (physical) return runTable(game as TableGame<TableGameState>, physical, numPlayers);
-	const reducer = CreateGameReducer({ game, isClient: false });
-	let state = InitializeGame({ game, numPlayers, setupData: preview?.setupData });
+	const engine = createEngine(game);
+	let state = engine.initialize(numPlayers, preview?.setupData);
 	let seat = '';
 	let actions: LegalAction[];
 
@@ -81,21 +85,18 @@ export function run(load: Loader, { preview, playerCount, physical }: Options) {
 		const { G, ctx } = state;
 		const active = ctx.activePlayers ? Object.keys(ctx.activePlayers) : [ctx.currentPlayer];
 		if (!active.includes(seat)) seat = active[0] ?? ctx.currentPlayer;
-		const moves = core.getAvailableMoves(game, ctx, seat);
-		actions = core.getLegalActions(game, G, ctx, seat);
-		const choices = Object.entries(moves).map(([name, value]) => {
-			const config = typeof value === 'function' ? undefined : value;
-			return {
-				name,
-				label: config?.metadata?.label || name,
-				inputs: Object.entries(config?.inputs ?? {}),
-				options: config?.enumerate
-					? actions.flatMap((action, id) =>
-							action.move === name ? [{ id, label: action.args.map(describe).join(' · ') }] : []
-						)
-					: null
-			};
-		});
+		const available = engine.inspect(state, seat);
+		actions = available.actions;
+		const choices = available.moves.map(({ name, label, inputs, enumerated }) => ({
+			name,
+			label,
+			inputs,
+			options: enumerated
+				? actions.flatMap((action, id) =>
+						action.move === name ? [{ id, label: action.args.map(describe).join(' · ') }] : []
+					)
+				: null
+		}));
 		const view = game.playerView ? game.playerView({ G, ctx, playerID: seat }) : G;
 		postMessage({
 			seat,
@@ -125,27 +126,21 @@ export function run(load: Loader, { preview, playerCount, physical }: Options) {
 			return;
 		}
 		const action = 'id' in data ? actions[data.id] : data;
-		const next = reducer(state, {
-			type: 'MAKE_MOVE',
-			payload: { type: action.move, args: action.args, playerID: seat }
-		});
-		const rejected = !!next.transients?.error || next._stateID !== state._stateID + 1;
-		if (!rejected) state = next;
-		update(rejected);
+		const next = action && engine.move(state, seat, action);
+		if (next) state = next;
+		update(!next);
 	};
 	update();
 }
 
 function runTable(game: TableGame<TableGameState>, setup: RulesSetup, count: number) {
-	if (!game.playerView)
-		throw new Error('Add a player view for table play, or use Preview to test the rules alone.');
 	const room = new BoardGameRoomState();
 	room.minPlayers = game.minPlayers ?? count;
 	room.maxPlayers = game.maxPlayers ?? count;
 	const encoder = new Encoder(room);
 	for (let i = 0; i < count; i++)
 		room.players.set(String(i), new Player(String(i), `Player ${i + 1}`));
-	const rules = register(game)(setup, count, room);
+	const rules = register(createRuntime(game))(setup, count, room);
 	const timeline = recordTimeline(encoder, rules.views);
 	const active = () => [...room.seats.values()].filter((s) => s.active).map((s) => s.seat);
 	let seat = active()[0] ?? '0';

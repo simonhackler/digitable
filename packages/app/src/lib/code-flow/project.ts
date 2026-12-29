@@ -5,9 +5,10 @@ import type { Analysis } from './source';
 
 // Start with the actual registered implementation. Project files resolve the
 // local generated setup; a later project edit never mutates the server module.
-export const western = draft
-	.replace("'@digitable/western-cards/setup'", "'./setup/setup.generated'")
-	.replace("'./contract'", "'boardgame-server/src/rules/contract'");
+export const western = draft.replace(
+	"'@digitable/western-cards/setup'",
+	"'./setup/setup.generated'"
+);
 
 export function newGame(name: string) {
 	return `import type { Game } from 'boardgame.io';
