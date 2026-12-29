@@ -4,6 +4,7 @@ import { error } from '@sveltejs/kit';
 import { and, count, eq, gt, inArray, isNull, lt, not, notExists, sql } from 'drizzle-orm';
 import { db } from '@svg-table/db/client';
 import { hashPassword } from '@svg-table/db/private-rooms';
+import { publicationLimits } from '@digitable/project';
 import { manifestFields, sha256, verifyManifest } from '@svg-table/db/rules';
 import {
 	privateRooms,
@@ -32,7 +33,7 @@ export type Input = Awaited<ReturnType<typeof materialize>>;
 export type ArchivedInput = Archive & { input: Input };
 type Kind = 'stage' | 'archive' | 'art';
 const mib = 1024 ** 2;
-const limit = { stage: 4 * mib, archive: 32 * mib, art: 4 * mib };
+const limit = { stage: 4 * mib, archive: publicationLimits.archive, art: 4 * mib };
 const maxImages = 256;
 const digestPattern = /^[a-f0-9]{64}$/;
 const active = inArray(jobs.state, ['queued', 'building', 'checking']);

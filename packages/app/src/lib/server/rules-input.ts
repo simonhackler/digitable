@@ -1,4 +1,5 @@
 import { DOMParser } from '@xmldom/xmldom';
+import { publicationLimits } from '@digitable/project';
 import { publicationSnapshot } from '$lib/collaboration/publication';
 import { rulesInputs } from '$lib/playtests/rules-publication';
 
@@ -14,7 +15,7 @@ export async function materialize(
 	if (
 		files.length > 513 ||
 		files.reduce((total, file) => total + Buffer.byteLength(file.contentBase64, 'base64'), 0) >
-			14 * 1024 ** 2
+			publicationLimits.files
 	)
 		throw new Error('The checkpoint exceeds the publication limits.');
 	const snapshot = publicationSnapshot(files);

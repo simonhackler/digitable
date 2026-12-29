@@ -24,6 +24,15 @@ import { svgFileMaterializer } from './svg-file';
 
 const encode = new TextEncoder();
 const MiB = 1024 * 1024;
+// Print originals live in the private checkpoint, not in the 8 MiB WebP
+// upload. Budget separately for structured files, base64 transport and the
+// compiled table and build inputs stored alongside the private archive.
+export const publicationLimits = {
+	images: 32 * MiB,
+	files: 38 * MiB,
+	wire: 52 * MiB,
+	archive: 64 * MiB
+};
 const verifyAsset = createAssetVerifier(async (bytes) => bytesToHex(blake3(bytes)));
 type Member = PublicationPin['members'][number];
 
@@ -62,10 +71,15 @@ function validateMember(
 }
 
 function publicationBudget() {
-	const remaining = { metadata: 64 * 1024, sources: 2 * MiB, table: 2 * MiB, images: 8 * MiB };
+	const remaining = { metadata: 64 * 1024, sources: 2 * MiB, table: 2 * MiB };
+	let images = 0;
 	return (member: Member, document: ProjectMemberDocument) => {
 		if (isBinaryFileDocument(document)) {
-			remaining.images -= document.content.byteLength;
+			images += document.content.byteLength;
+			if (images > publicationLimits.images)
+				throw new PublicationTooLarge(
+					`Referenced source images exceed ${publicationLimits.images / MiB} MiB in total. Reduce their combined size before publishing.`
+				);
 		} else if (gameMetadataMaterializer.isDocument(document)) {
 			remaining.metadata -= encode.encode(gameMetadataMaterializer.serialize(document)).length;
 		} else if (componentDataMaterializer.isDocument(document)) {
@@ -175,7 +189,7 @@ export function archivePublication(
 	base64: (bytes: Uint8Array) => string
 ) {
 	const files: PublicationFile[] = [];
-	let remaining = 14 * MiB;
+	let remaining = publicationLimits.files;
 	function add(path: string, bytes: Uint8Array) {
 		remaining -= bytes.byteLength;
 		if (remaining < 0) throw new PublicationTooLarge('Source archive is too large.');

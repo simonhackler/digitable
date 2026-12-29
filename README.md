@@ -79,6 +79,8 @@ the VM image; subsequent starts reuse it. Check `devenv processes logs rules` fo
 To publish as the project owner, choose **Share project → Enable cloud sync**, then
 **Playtests → Create Playtest → Play mode → Rules-based**. Keep the tab open until
 the build is queued. After editing rules, publish again to get a new invitation.
+Referenced source images can total up to 32 MiB. The browser renders smaller
+WebPs for play, with a separate 8 MiB limit for the finished artwork.
 
 On other platforms or without `/dev/kvm`, local play and freeform multiplayer still
 work. To skip the sandbox explicitly (for example, if you lack KVM permissions),

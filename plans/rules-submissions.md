@@ -25,8 +25,10 @@ interface can start a sandbox, and it is local to the execution host.
    requesting a [verified source pin](rules-publication.md#1-pin-and-authorize-the-source).
    Return a retryable `sync_pending` if exact heads are not yet durable.
    Bound export separately: 64 KiB for `game.json`, 2 MiB of sources, 2 MiB
-   for table and fields, 8 MiB for referenced image bytes combined. Enforce
-   the smaller full-frame execution limit at preflight. Count actual bytes.
+   for table and fields, 32 MiB for referenced source images combined.
+   Cap structured files at 38 MiB, the internal base64 export at 52 MiB and
+   the private archive including build inputs at 64 MiB. Enforce the smaller
+   full-frame execution limit at preflight. Count actual bytes.
 4. Match the staged artwork to the publisher, verified pin and expected
    slots. Hash the room password and atomically attach the immutable pin
    and complete staged set to the submission. Return `202 { submissionId }`

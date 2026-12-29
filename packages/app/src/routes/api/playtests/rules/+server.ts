@@ -1,4 +1,5 @@
 import { env } from '$env/dynamic/private';
+import { publicationLimits } from '@digitable/project';
 import { error, isHttpError, json } from '@sveltejs/kit';
 import z from 'zod';
 import { materialize } from '$lib/server/rules-input';
@@ -6,7 +7,7 @@ import { checkpoint, decode, readWire, rulesHandler } from '$lib/server/rules-re
 import { assertPublisher, enqueue, existing } from '$lib/server/rules-store';
 
 const requestLimit = 4096;
-const exportLimit = 20 * 1024 ** 2;
+const exportLimit = publicationLimits.wire;
 const submission = z.strictObject({
 	...checkpoint,
 	artworkId: z.uuid(),

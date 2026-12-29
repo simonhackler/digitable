@@ -978,37 +978,12 @@ async function signUp(page: Page) {
 	await createUser(page.request, 'Playtest E2E', playtestAppOrigin);
 }
 
-// The print-resolution Western PNGs exceed the 8 MiB source budget. Scale
-// the OPFS copies before the first project import, preserving each reference.
-async function prepareWesternArtwork(page: Page) {
-	await page.evaluate(async () => {
-		const root = await navigator.storage.getDirectory();
-		const project = await root.getDirectoryHandle('western-cards');
-		const assets = await project.getDirectoryHandle('assets');
-		for await (const entry of assets.values()) {
-			if (entry.kind !== 'file' || !entry.name.endsWith('.png')) continue;
-			const handle = await assets.getFileHandle(entry.name);
-			const bitmap = await createImageBitmap(await handle.getFile(), {
-				resizeWidth: 320,
-				resizeQuality: 'high'
-			});
-			const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-			canvas.getContext('2d')!.drawImage(bitmap, 0, 0);
-			bitmap.close();
-			const writable = await handle.createWritable();
-			await writable.write(await canvas.convertToBlob());
-			await writable.close();
-		}
-	});
-}
-
 async function startPlaytestAndGetInvite(
 	page: Page,
 	projectSlug: string,
 	password = '',
 	rules?: 'western-cards' | 'western-draft'
 ) {
-	if (rules) await prepareWesternArtwork(page);
 	if (rules === 'western-draft') {
 		const draft = await readFile(
 			new URL('../packages/game-server/src/rules/draft.mts', import.meta.url),

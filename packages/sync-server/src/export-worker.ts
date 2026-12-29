@@ -9,6 +9,7 @@ import {
 	GAME_METADATA_MEMBER_ID,
 	projectNamespace,
 	publicationDigest,
+	publicationLimits,
 	PublicationTooLarge,
 	resolvePublication,
 	selectPin,
@@ -41,7 +42,7 @@ async function attempt(input: ExportInput) {
 		if (!isGameMetadataDocument(metadata)) throw new Error('Invalid game metadata.');
 		const files = archivePublication(source, (bytes) => Buffer.from(bytes).toString('base64'));
 		const body = JSON.stringify({ pin, projectName: metadata.name, files });
-		if (Buffer.byteLength(body) > 20 * 1024 * 1024) throw new PublicationTooLarge();
+		if (Buffer.byteLength(body) > publicationLimits.wire) throw new PublicationTooLarge();
 		return body;
 	} finally {
 		await repo.shutdown();
