@@ -1,14 +1,11 @@
 import { expect, test } from '@playwright/test';
 import legacy from './fixtures/legacy-table.json' with { type: 'json' };
 import { openOpfsSeedPage, readOpfsText, useBrowserStorage, writeOpfsFiles } from './helpers/opfs';
-import { pixiSlotPoint, waitForPixi } from './helpers/pixi';
 
-test('legacy Automerge tables upgrade in place and historical tables remain playable', async ({
-	page
-}) => {
+test('bootstraps a fresh v3 table from the working copy and persists edits', async ({ page }) => {
 	test.setTimeout(90_000);
 	await openOpfsSeedPage(page);
-	// Real persisted Automerge snapshots from the text-backed table schema.
+	// A v2 config and snapshots must not select the old history on first open.
 	await writeOpfsFiles(
 		page,
 		Object.fromEntries([
@@ -20,17 +17,9 @@ test('legacy Automerge tables upgrade in place and historical tables remain play
 		])
 	);
 	await useBrowserStorage(page);
-	const historical = '/app/games/legacy-table/setup?checkpoint=checkpoint-legacy&e2e';
-	await page.goto(historical);
-	await expect(page.getByText('Viewing historical checkpoint · Read only')).toBeVisible();
-	await expect(page.locator('[id="legacy-slot"]')).toHaveAttribute('data-slot-rows', '4');
-	await page.goto('/app/games/legacy-table/play?checkpoint=checkpoint-legacy&e2e');
-	await waitForPixi(page);
-	await pixiSlotPoint(page, 'legacy-slot');
-
 	await page.goto('/app/games/legacy-table/setup?e2e');
 	await expect(page.getByRole('status')).toContainText('Loaded');
-	await expect(page.locator('[id="legacy-slot"]')).toBeVisible();
+	await expect(page.locator('[id="legacy-slot"]')).toHaveAttribute('data-slot-rows', '4');
 	await page.evaluate(() => {
 		(
 			window as Window & { __svgEditorController: { selectTreeElement: (id: string) => void } }
@@ -42,19 +31,16 @@ test('legacy Automerge tables upgrade in place and historical tables remain play
 	await expect(page.locator('[data-digitable-kind="slot"]')).toHaveCount(2);
 	const saved = await readOpfsText(page, '/legacy-table/setup/table.svg');
 	expect(saved).toContain('data-svg-table-node-id');
-	const config = JSON.parse(await readOpfsText(page, '/legacy-table/.automerge/config.json'));
-	expect(config.projections.table.url).toBe(
-		JSON.parse(legacy.files['.automerge/config.json']).projections.table.url
-	);
+	const config = JSON.parse(await readOpfsText(page, '/legacy-table/.automerge/v3/config.json'));
+	expect(config.historyUrl).not.toBe(JSON.parse(legacy.files['.automerge/config.json']).historyUrl);
 	await page.reload();
 	await expect(page.getByRole('status')).toContainText('Loaded');
 	await expect(page.locator('[data-digitable-kind="slot"]')).toHaveCount(2);
 	await expect(page.locator('[id="legacy-slot"]')).toHaveAttribute('data-slot-rows', '2');
 
-	await page.goto(historical);
-	await expect(page.getByText('Viewing historical checkpoint · Read only')).toBeVisible();
-	await expect(page.locator('[data-digitable-kind="slot"]')).toHaveCount(1);
-	await expect(page.locator('[id="legacy-slot"]')).toHaveAttribute('data-slot-rows', '4');
+	expect(
+		JSON.parse(await readOpfsText(page, '/legacy-table/.automerge/v3/config.json')).historyUrl
+	).toBe(config.historyUrl);
 });
 
 test('setup creates a shared SVG document when the project has no table', async ({

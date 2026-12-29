@@ -1,5 +1,5 @@
+import type { ProjectNetwork, ProjectRepo } from './project-network';
 import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
-import type { Repo } from '@automerge/automerge-repo';
 import { encodeText, snapshotFile } from './filesystem';
 import {
 	GAME_METADATA_MEMBER_ID,
@@ -13,7 +13,6 @@ import {
 	createProjectMemberHandle,
 	resolveProjectGraph,
 	resolveProjectGraphAtCheckpoint,
-	waitForRootHeads,
 	type ProjectGraph
 } from './project-graph';
 import { resolveBranchGraph } from './project-history';
@@ -23,20 +22,21 @@ import { reconcileProjectProjection } from './project-projection';
 /** Resolve the authoritative graph before the session starts watching documents. */
 export async function openProjectDocuments(
 	project: FsDir,
-	repo: Repo,
+	network: ProjectNetwork,
 	config: ProjectConfig,
 	imported?: ProjectGraph,
 	checkpointId?: ProjectCheckpointId
 ) {
+	const repo = network.repo;
 	// Start queries, not waits. Repo shares them with find() below. The config
 	// may be behind a checkout, so only history and the live root select URLs.
-	const history = repo.findWithProgress<ProjectHistoryDocument>(config.historyUrl);
+	const history = repo.find<ProjectHistoryDocument>(config.historyUrl);
 	if (!checkpointId && !imported) {
-		repo.findWithProgress(config.rootUrl);
+		repo.query(config.rootUrl);
 		const metadata = config.projections[GAME_METADATA_MEMBER_ID];
-		if (metadata?.path === 'game.json') repo.findWithProgress(metadata.url);
+		if (metadata?.path === 'game.json') repo.query(metadata.url);
 	}
-	const historyHandle = await history.whenReady();
+	const historyHandle = await history;
 	const document = historyHandle.doc();
 	if (!isProjectHistoryDocument(document))
 		throw new Error('The Automerge project history document is invalid.');
@@ -61,7 +61,7 @@ export async function openProjectDocuments(
 		// Another tab can advance the projection while the documents are loading.
 		const latest = await readProjectConfig(project);
 		const current = latest?.branchId === branchId && latest.rootUrl === root.url;
-		if (current) await waitForRootHeads(root, latest.rootHeads);
+		if (current) await network.waitForRootHeads(root, latest.rootHeads);
 		// A checkout replaces the working tree; only that case needs every member.
 		const graph =
 			checkingOut || active.graph.project !== root.doc()
@@ -91,7 +91,7 @@ export async function openProjectDocuments(
 
 async function ensureRulesDocument(
 	project: FsDir,
-	repo: Repo,
+	repo: ProjectRepo,
 	graph: ProjectGraph,
 	config: ProjectConfig
 ): Promise<{ graph: ProjectGraph; config: ProjectConfig; createdRules?: string }> {
@@ -101,16 +101,15 @@ async function ensureRulesDocument(
 	const existing = await snapshotFile(project, 'rules.md');
 	const source = await projectFileSource('rules.md', existing?.bytes ?? encodeText(''));
 	const id = projectMemberId();
-	const handle = createProjectMemberHandle(repo, source);
-	await repo.flush([handle.documentId]);
-	graph.projectHandle.change(
+	const handle = await createProjectMemberHandle(repo, source);
+	await graph.projectHandle.change(
 		(document) => {
 			if (Object.values(document.members).some((member) => member.path === source.path)) return;
 			document.members[id] = { kind: 'rules', path: source.path, url: handle.url };
 		},
 		{ message: 'Add rules.md to project' }
 	);
-	await repo.flush([graph.projectHandle.documentId]);
+
 	const latest = await resolveProjectGraph(
 		repo,
 		graph.projectHandle,

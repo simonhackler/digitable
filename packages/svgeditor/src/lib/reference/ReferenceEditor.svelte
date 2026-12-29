@@ -194,7 +194,8 @@
 	};
 
 	const syncControlledSelection = (targetId: string | null, token: number, attempt = 0) => {
-		if (token !== selectionSyncToken) return;
+		// A user selection made since the remote projection wins over its queued frame.
+		if (token !== selectionSyncToken || targetId !== selectedElementId) return;
 		if (targetId === null) {
 			controller.clearSelection();
 			return;

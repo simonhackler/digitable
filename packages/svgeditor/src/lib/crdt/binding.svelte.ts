@@ -43,15 +43,19 @@ export function createSvgDocumentBinding(handle: DocHandle<StoredSvgDocument>) {
 		message: string
 	) => {
 		changing = true;
-		let result: UrlHeads | undefined;
+		let result: Promise<UrlHeads | undefined>;
 		try {
 			result = handle.changeAt(baseHeads, apply, { message });
 		} finally {
 			changing = false;
 		}
-		heads = handle.heads();
-		if (result && !sameHeads(heads, result)) revision += 1;
-		return result ?? null;
+		// Events still fire synchronously. Don't suppress remote edits while the
+		// local write is in flight, or compare its result to a later gesture.
+		const committed = handle.heads();
+		return result.then((saved) => {
+			if (saved && !sameHeads(committed, saved) && !destroyed) revision += 1;
+			return saved ?? null;
+		});
 	};
 
 	return {
@@ -65,7 +69,7 @@ export function createSvgDocumentBinding(handle: DocHandle<StoredSvgDocument>) {
 		get heads(): UrlHeads {
 			return heads;
 		},
-		change(source: string, baseHeads: UrlHeads = heads): UrlHeads | null {
+		change(source: string, baseHeads: UrlHeads = heads) {
 			const before = baseline(baseHeads);
 			const incoming = parseSvg(source);
 			return commit(
@@ -74,10 +78,7 @@ export function createSvgDocumentBinding(handle: DocHandle<StoredSvgDocument>) {
 				'Edit SVG'
 			);
 		},
-		changeAttributes(
-			changes: readonly SvgAttributeChange[],
-			baseHeads: UrlHeads = heads
-		): UrlHeads | null {
+		changeAttributes(changes: readonly SvgAttributeChange[], baseHeads: UrlHeads = heads) {
 			const before = baseline(baseHeads);
 			const incoming = parseSvgAttributeChanges(before, changes);
 			return commit(

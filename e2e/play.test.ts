@@ -20,6 +20,7 @@ import {
 	pixiPoint,
 	pixiSlotPoint,
 	pixiState,
+	waitForHandCard,
 	waitForPixi
 } from './helpers/pixi';
 
@@ -2079,7 +2080,8 @@ for (const effect of ['Peek', 'Switch']) {
 		page,
 		browser
 	}) => {
-		test.setTimeout(120_000);
+		// Two software-rendered tables play through the draft and shootout.
+		test.setTimeout(180_000);
 		const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
 		try {
 			await signUp(page);
@@ -2114,22 +2116,15 @@ for (const effect of ['Peek', 'Switch']) {
 			};
 			for (let i = 0; i < 6; i++) {
 				const actor = i % 2 ? second : first;
-				await expect
-					.poll(async () => (await pixiState(actor)).handCardIds.length)
-					.toBe(3 - (i % 2));
-				await pixiDragTo(
-					actor,
-					(await pixiState(actor)).handCardIds[0],
-					await pixiSlotPoint(actor, row(actor), 1)
-				);
+				const card = await waitForHandCard(actor, 3 - (i % 2));
+				await pixiDragTo(actor, card, await pixiSlotPoint(actor, row(actor), 1));
 			}
 			const bombPosition = effect === 'Switch' ? 2 : 4;
 			for (const [actor, observer, position] of [
 				[first, second, bombPosition],
 				[second, first, 4]
 			] as const) {
-				await expect.poll(async () => (await pixiState(actor)).handCardIds.length).toBe(1);
-				const [bomb] = (await pixiState(actor)).handCardIds;
+				const bomb = await waitForHandCard(actor, 1);
 				const target = await pixiSlotPoint(actor, row(actor), position - 1);
 				if (actor === first) {
 					await pixiDragTo(actor, bomb, target);
@@ -2204,7 +2199,7 @@ test('Western Cards rules draft passes the packet and permits one private inspec
 	page,
 	browser
 }) => {
-	test.setTimeout(120_000);
+	test.setTimeout(180_000);
 	const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
 	try {
 		await signUp(page);
@@ -2245,9 +2240,8 @@ test('Western Cards rules draft passes the packet and permits one private inspec
 		]);
 		for (let i = 0; i < 8; i++) {
 			const [actor, waiting] = i % 2 === 0 ? [first, second] : [second, first];
-			await expect.poll(async () => (await pixiState(actor)).handCardIds.length).toBe(3 - (i % 2));
+			const card = await waitForHandCard(actor, 3 - (i % 2));
 			expect((await pixiState(waiting)).handCardIds).toEqual([]);
-			const card = (await pixiState(actor)).handCardIds[0];
 			await expect
 				.poll(async () => Boolean((await pixiState(actor)).cardFaces[card]?.frontSource))
 				.toBe(true);

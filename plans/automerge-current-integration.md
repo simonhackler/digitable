@@ -24,7 +24,7 @@ The project scanner deliberately ignores unknown paths. It also excludes:
 
 Generated images below `assets/generated/**` are synchronized because project data can reference them as authoring inputs.
 
-Synchronization connects same-origin browser tabs through `BroadcastChannel` and signed-in browsers through the authenticated `/app/sync` WebSocket service.
+Subduction connects same-origin tabs through a project SharedWorker. Cloud sync is opt-in, including for signed-in accounts.
 
 ## Project Graph
 
@@ -136,7 +136,7 @@ Play builds the room from card IDs and template dimensions. Pixi requests a face
 
 ## Dynamic Inventory
 
-Automerge is authoritative. The project directory is a synchronized working copy, with its own accepted heads and content hashes. Each immutable root revision has a validated path-to-member index. The live and historical sessions share a reader that retains handles by member ID and deduplicates outstanding loads by URL. Historical reads select the checkpoint's exact heads.
+Automerge is authoritative. The project directory is a synchronized working copy, with its own accepted heads and content hashes. Each immutable root revision has a validated path-to-member index. The live and historical sessions retain handles by member ID. Repo shares queries by document, so a linked file can finish loading even if its root arrives first. Historical reads select the checkpoint's exact heads.
 
 The route boundary resolves declared dependencies once and shares the reactive adapters with its pages. Cold dependencies are checked for offline changes before being shown. A warm member read uses the index and retained handle without taking the project lock, reading the working copy, or hashing files. Full snapshots synchronize all members first. An adapter is refreshed only when its path's binding changes.
 
@@ -168,7 +168,7 @@ Blank component creation, rename, and deletion use these commands. Component ren
 
 CSV, table SVG, uploaded assets, generated assets and premade decks write through the active project session. Rules and component SVGs edit their linked handles directly and use session reconciliation for filesystem materialization.
 
-Multi-file commands check destinations together, reconcile occupied paths, flush new documents before publishing their URLs, then flush the root and record materialization-only baselines. Pages can use the new handles immediately while the working copy catches up. Project switch, close, playtest export, and explicit synchronization await pending work.
+Multi-file commands check destinations together, reconcile occupied paths, await document creation before publishing URLs, then await the root change and record materialization-only baselines. Pages can use the new handles immediately while the working copy catches up. Project switch, close, playtest export, and explicit synchronization await pending work.
 
 ## Bootstrap And Migration
 
@@ -176,7 +176,7 @@ Initial imports bootstrap the recognized files, root and initial history before 
 
 Inventory discovery skips existence checks for known `game.json` and `rules.md` members. They cannot be deleted through the working copy. Reconciliation reads their contents under the project lock to import external edits or restore missing files.
 
-Creation and invitation joins hand their open session to the games layout after metadata is ready. A cancelled navigation closes the unclaimed session. Concurrent Repo autosaves and explicit flushes of the same immutable document share one pending save, including its compression and durability result. Large files use a worker-local WASM BLAKE3 hasher with the same digest format as small files.
+Creation and invitation joins hand their open session to the games layout after metadata is ready. A cancelled navigation closes the unclaimed session. Repo v3 applies edits immediately and resolves write promises after local persistence. Checkpoints, projections and session close use flush barriers for pending edits. Large files use a worker-local WASM BLAKE3 hasher with the same digest format as small files.
 
 Deck renames load the moved members and recheck their identities under the project lock. Deletions use the last durable projection to retire files. Neither operation waits for unrelated background loads. The normal projection recovery rules still preserve offline edits and unmanaged files.
 
@@ -192,12 +192,12 @@ Per-member pending materialization journals protect file/config updates. Structu
 
 ## Multi-Tab Coordination
 
-Each tab owns a project-scoped Automerge Repo backed by `.automerge/storage`.
+Each tab owns a project-scoped Automerge Repo backed by `.automerge/v3/storage`. A folder without a v3 configuration or storage starts a fresh history from its recognized authoring files. Old `.automerge` repositories are ignored.
 
 Coordination uses:
 
-- BroadcastChannel for document synchronization.
-- Web Locks for bootstrap, root/config changes and reconciliation. Repo storage orders snapshots and increments together per document. Sync state uses separate bounded lanes and locks; a whole-document range acquires both in a fixed order. Only the parent directory handle is reused between snapshot and incremental reads.
+- MessageChannel adapters connected through an in-memory SharedWorker per project and account.
+- Web Locks for bootstrap, root/config changes, reconciliation and storage transactions. Each storage batch writes immutable blobs before publishing one `index.json`. Compare-and-swap checks the current value under the same lock. Interrupted writes can leave unreferenced blobs.
 - Latest-config rereads while holding the project lock.
 - Opaque creation IDs and commit-time path revalidation.
 - Projected heads to prevent stale filesystem imports.
@@ -206,19 +206,21 @@ Local save status distinguishes synchronization work from idle state. It does no
 
 ## Project Sharing
 
-The project-history Automerge URL is the stable sharing identity. Share links use `/app/games/join#automerge:<document-id>` so the capability remains in the browser fragment rather than ordinary HTTP requests and access logs.
+Every document ID has a 16-byte project prefix and 16 random bytes, including offline forks and new assets. The prefix is derived from the SHA-256 digest of a random local owner key. Initial registration requires the key, so a history URL alone cannot establish ownership. PostgreSQL records the owner, editor memberships and expiring invitation hashes. Disabled projects retain their owner and namespace.
 
-Sharing uses signed-in bearer capabilities. The reverse proxy authenticates the WebSocket connection, the sync server does not announce stored documents, and any signed-in user who knows a document URL can request it. Links grant edit access to the complete project history and can be forwarded; there are no project roles, membership records, expiry, or revocation yet.
+The owner enables cloud sync explicitly. A `.automerge/v3/cloud` marker allows signed-in clients to reconnect. Caddy authenticates `/app/sync?project=<prefix>` and forwards the verified session ID to the loopback sync server. The server checks session expiry and project membership and binds the connection to the authenticated Subduction peer. Its sync policy denies other prefixes. PostgreSQL notifications and periodic rechecks revoke access on open connections. Local copies remain usable offline.
 
-Joining creates `.automerge/pending-join.json` before loading remote data. The client resolves and validates the history document, checked-out branch, root, and linked member documents, flushes them into project-local Repo storage, then writes a version-3 config whose projections are marked materialization-only. The normal reconciler creates every recognized project file without importing absent or stale destination bytes as edits. Failed joins remain resumable for the same history URL.
+On the server, Subduction keeps a durable replica in `/var/lib/automerge-sync/repo.sqlite` and a stable signer in `server.key` alongside it. Back up these files and PostgreSQL together. No v2 server data is imported.
 
-Joining and switching branches require a complete checkout. Other branches and checkpoints remain available through the shared history document and are fetched when opened. A workspace scan prevents joining the same history URL into a second local folder.
+An owner can issue a single-use `/app/games/join#<token>` invitation valid for 24 hours. Redemption atomically grants the signed-in account editor access. Joining creates `.automerge/v3/pending-join.json` before loading remote data. The client resolves the history document, checked-out branch, root and members, flushes them locally, and creates a materialization-only config. The reconciler then creates the authoring files.
+
+Joining and switching branches require a complete checkout. When cloud sync is enabled, the client also opens documents referenced by inactive branches and historical checkpoints for replication, without projecting them into the working copy. A workspace scan prevents joining the same history URL into a second local folder.
 
 ## Ephemeral Presence
 
 Each open project session attaches one application-owned presence service to the stable root document handle. Presence uses Automerge Repo's `DocHandle.broadcast()` and `ephemeral-message` event; cursor state is never written to an Automerge document or the filesystem.
 
-Presence messages are versioned and runtime-validated. A message carries the collaborator display name, an exact page ID, and a receiver-resolvable pointer or null. The Automerge sender peer ID identifies a browser client and deterministically selects its cursor color, but it is not treated as a user identity. Email addresses are not broadcast.
+Presence messages are versioned and runtime-validated. A message carries the collaborator display name, an exact page ID, and a receiver-resolvable pointer or null. The peer state key combines the authenticated sender and claimed origin for cursor identity and color. It never grants project access. Email addresses are not broadcast.
 
 The page ID combines the SvelteKit route ID with sorted dynamic parameters. Clients therefore share cursors only while viewing the same project page, including the same component on parameterized deck routes. Query parameters do not create separate presence scopes. A centralized route policy disables pointer presence on `PlaySurface` routes.
 
@@ -250,7 +252,7 @@ On completion, the final editor projection is applied once with `changeAt()` at 
 
 ## Branches And Checkpoints
 
-Project config version 3 links the stable project to a separate Automerge project-history document. Existing version 1 and 2 projects migrate in place without replacing their Main root or member document identities.
+Project config version 3 links the stable project to a separate Automerge project-history document. A fresh bootstrap generates new identities for the history, Main root and members.
 
 The history document contains:
 

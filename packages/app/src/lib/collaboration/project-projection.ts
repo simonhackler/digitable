@@ -1,6 +1,5 @@
+import type { ProjectRepo } from './project-network';
 import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
-import { decodeHeads, type Repo } from '@automerge/automerge-repo';
-import { hasHeads } from '@automerge/automerge';
 import { generateSetup, generatedHeader } from '@svg-table/table/setup';
 import { svgToTable, TABLE_SVG_PATH } from '../../routes/games/[gameName]/setup/table';
 import {
@@ -13,6 +12,7 @@ import {
 } from './filesystem';
 import { resolveProjectGraph, sameHeads, type ProjectGraph } from './project-graph';
 import {
+	AUTOMERGE_DIR,
 	materializedStatesEqual,
 	writeProjectConfig,
 	type ProjectConfig,
@@ -40,7 +40,7 @@ export async function projectSetup(fs: FsDir) {
 
 /** Local recovery copies are outside discovery and network sync. Repeating recovery is idempotent. */
 export async function preserveFile(fs: FsDir, id: string, path: string, snapshot: FileSnapshot) {
-	const recovery = `.automerge/recovery/${id}/${snapshot.hash}/${path}`;
+	const recovery = `${AUTOMERGE_DIR}/recovery/${id}/${snapshot.hash}/${path}`;
 	await writeFile(fs, recovery, Uint8Array.from(snapshot.bytes).buffer);
 	if ((await snapshotFile(fs, recovery))?.hash !== snapshot.hash)
 		throw new Error(`Could not preserve ${path} at ${recovery}.`);
@@ -53,7 +53,7 @@ export async function preserveFile(fs: FsDir, id: string, path: string, snapshot
  */
 export async function reconcileProjectProjection(
 	fs: FsDir,
-	repo: Repo,
+	repo: ProjectRepo,
 	graph: ProjectGraph,
 	config: ProjectConfig,
 	imports: ReadonlyMap<string, ProjectProjection> = new Map()
@@ -67,7 +67,7 @@ export async function reconcileProjectProjection(
 		needsBaseline &&
 		config.rootUrl === graph.projectHandle.url &&
 		(sameHeads(graph.projectHandle.heads(), config.rootHeads) ||
-			hasHeads(graph.projectHandle.doc()!, decodeHeads(config.rootHeads)))
+			graph.projectHandle.hasHeads(config.rootHeads))
 			? graph.projectHandle.view(config.rootHeads).doc()
 			: undefined;
 	const previous = Object.fromEntries(
@@ -137,7 +137,7 @@ export async function reconcileProjectProjection(
 					if (root.doc() !== document) break;
 					graph.memberHandles.set(retired.id, handle);
 					const previousDocument = handle.view(projection.heads).fullDoc();
-					const imported = handle.changeAt(
+					const imported = await handle.changeAt(
 						projection.heads,
 						(value) =>
 							projectMemberCodec(moved.kind).apply(
@@ -151,7 +151,7 @@ export async function reconcileProjectProjection(
 							),
 						{ message: `Import external ${path} before rename` }
 					);
-					await repo.flush([handle.documentId]);
+
 					const accepted = {
 						...projection,
 						heads: imported ?? projection.heads,

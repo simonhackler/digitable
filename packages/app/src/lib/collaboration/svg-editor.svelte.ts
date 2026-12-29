@@ -1,7 +1,6 @@
 import { page } from '$app/state';
 import { untrack } from 'svelte';
-import { hasHeads } from '@automerge/automerge';
-import { decodeHeads, type UrlHeads } from '@automerge/automerge-repo';
+import type { UrlHeads } from '@automerge/automerge-repo';
 import type {
 	RemoteSvgInteraction,
 	SvgClaim,
@@ -40,7 +39,7 @@ export function createSvgEditorCollaboration(
 	let activeId: string | null = null;
 	let lease: ProjectSvgInteractionLease | null = null;
 	let baseHeads: UrlHeads | null = null;
-	let commitHeads: UrlHeads | null = null;
+	let commitHeads: Promise<UrlHeads | null> | null = null;
 
 	$effect(() => {
 		const handle = binding().svgHandle;
@@ -59,8 +58,7 @@ export function createSvgEditorCollaboration(
 				blockedClaims = state.claims;
 			});
 		});
-		const observeHeads = () =>
-			current.observeHeads((heads) => hasHeads(handle.fullDoc(), decodeHeads(heads)));
+		const observeHeads = () => current.observeHeads((heads) => handle.hasHeads(heads));
 		handle.on('change', observeHeads);
 		observeHeads();
 		return () => {
@@ -136,7 +134,12 @@ export function createSvgEditorCollaboration(
 			}
 			if (interaction.phase === 'commit') {
 				lease?.update(interaction.preview);
-				lease?.handoff(commitHeads ?? current.heads);
+				const committing = lease;
+				if (committing && commitHeads) {
+					void commitHeads.then((heads) =>
+						heads ? committing.handoff(heads) : committing.cancel()
+					);
+				} else committing?.cancel();
 			}
 			if (interaction.phase === 'cancel') lease?.cancel();
 			lease = null;

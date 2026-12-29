@@ -43,7 +43,9 @@ async function createDeck(page: Page, project: string) {
 	await page.getByPlaceholder('deck name').fill('cards');
 	await page.getByRole('button', { name: 'Create new deck' }).click();
 	await expect(page).toHaveURL(new RegExp(`/app/games/${project}/decks/cards/editor`));
-	await expect(page.getByRole('toolbar', { name: 'Layout editor toolbar' })).toBeVisible();
+	await expect(page.getByRole('toolbar', { name: 'Layout editor toolbar' })).toBeVisible({
+		timeout: 15_000
+	});
 }
 
 async function deleteDeck(page: Page) {
@@ -64,9 +66,12 @@ test('reuses a deleted deck name across reloads and queued edits while preservin
 	await peer.waitForFunction(() =>
 		Boolean((window as Window & { __svgEditorApi?: unknown }).__svgEditorApi)
 	);
+	await peer.getByRole('button', { name: 'Decks', exact: true }).click();
+	const peerDeck = peer.locator('a[href$="/decks/cards/editor"]');
+	await expect(peerDeck).toBeVisible();
 	await page.getByRole('button', { name: 'More for cards', exact: true }).click();
 	// Use the editor's existing E2E API to make a real Automerge edit immediately
-	// before deletion, while its debounced filesystem save is still queued.
+	// before deletion, while its filesystem projection is still queued.
 	await peer.evaluate(() => {
 		const editor = (
 			window as Window & {
@@ -84,9 +89,13 @@ test('reuses a deleted deck name across reloads and queued edits while preservin
 		});
 	});
 	await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
-	await expect(page).toHaveURL(new RegExp(`/app/games/${project}$`));
+	// The deleting tab is already on the project page. Wait for the root
+	// change to reach the editing tab and the projection before reloading.
+	await expect(peerDeck).toHaveCount(0);
+	await expect.poll(() => readDeckMembers(page, project, 'cards')).toHaveLength(0);
 	await openProject(page, project);
 	await createDeck(page, project);
+	await expect(peerDeck).toBeVisible();
 	await expect.poll(async () => (await readDeckMembers(page, project, 'cards')).length).toBe(2);
 	const replacement = await readDeckMembers(page, project, 'cards');
 	expect(replacement.every(([id]) => !original.some(([previous]) => previous === id))).toBe(true);
@@ -164,7 +173,9 @@ for (const mode of ['delete', 'replacement', 'rename']) {
 					second.evaluate(async () => {
 						const root = await navigator.storage.getDirectory();
 						const project = await root.getDirectoryHandle('deck-joined');
-						const metadata = await project.getDirectoryHandle('.automerge');
+						const metadata = await (
+							await project.getDirectoryHandle('.automerge')
+						).getDirectoryHandle('v3');
 						const contents: string[] = [];
 						async function walk(dir: FileSystemDirectoryHandle) {
 							for await (const entry of dir.values()) {
@@ -191,13 +202,16 @@ for (const mode of ['delete', 'replacement', 'rename']) {
 				await second.getByRole('link', { name: 'cards', exact: true }).click();
 				await expect(second.getByRole('toolbar', { name: 'Layout editor toolbar' })).toBeVisible();
 			}
-			await expect
-				.poll(async () =>
-					(await readDeckMembers(first, project, 'cards')).map(([, file]) => file.url).sort()
-				)
-				.toEqual(
-					(await readDeckMembers(second, 'deck-joined', 'cards')).map(([, file]) => file.url).sort()
+			// Each side resolves its own two linked SVG documents before it
+			// publishes their projections. Don't capture a partial baseline.
+			await expect(async () => {
+				const local = await readDeckMembers(second, 'deck-joined', 'cards');
+				const remote = await readDeckMembers(first, project, 'cards');
+				expect(local).toHaveLength(2);
+				expect(remote.map(([, file]) => file.url).sort()).toEqual(
+					local.map(([, file]) => file.url).sort()
 				);
+			}).toPass({ timeout: 15_000 });
 			expect(
 				(await readDeckMembers(first, project, 'cards')).every(
 					([id]) => !original.some(([previous]) => previous === id)

@@ -1,5 +1,5 @@
 import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
-import { hasHeads, view } from '@automerge/automerge';
+import { view } from '@automerge/automerge';
 import { decodeHeads, type Repo } from '@automerge/automerge-repo';
 import { Ok, trySync } from 'wellcrafted/result';
 import { TABLE_SVG_PATH } from '../../routes/games/[gameName]/setup/table';
@@ -86,7 +86,7 @@ export async function reconcileProjectFiles(
 			codec.mutable &&
 			!projection.materializeOnly &&
 			!sameHeads(handle.heads(), projection.heads) &&
-			!hasHeads(handle.fullDoc(), decodeHeads(projection.heads))
+			!handle.hasHeads(projection.heads)
 		)
 			throw new Error(`Automerge document for ${path} has not loaded the projected heads yet.`);
 
@@ -119,7 +119,7 @@ export async function reconcileProjectFiles(
 				)
 			) {
 				codec.serialize(first);
-				handle.change(
+				await handle.change(
 					(draft) => {
 						// Replace atomically so concurrent repairs cannot duplicate the text again.
 						if (isTextFileDocument(draft)) draft.content = first.content;
@@ -153,14 +153,11 @@ export async function reconcileProjectFiles(
 			) {
 				if (!current()) return;
 				const previous = handle.view(projection.heads).fullDoc();
-				const imported = handle.changeAt(
+				const imported = await handle.changeAt(
 					projection.heads,
 					(document) => codec.apply(document, actual.bytes, { hash: actual.hash }, previous),
 					{ message: `Import external ${path}` }
 				);
-				// Persist the accepted external branch, even if a concurrent edit
-				// interrupts the following write of the merged document.
-				await repo.flush([handle.documentId]);
 				if (!current()) return;
 				projection = { ...projection, heads: imported ?? projection.heads, hash };
 				config.projections[id] = projection;

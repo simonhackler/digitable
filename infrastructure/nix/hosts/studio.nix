@@ -176,6 +176,7 @@ in {
           handle /app/sync {
             forward_auth 127.0.0.1:${toString appPort} {
               uri /app/api/sync-auth
+              copy_headers X-Sync-Session
               header_up Connection ""
               header_up Upgrade ""
             }

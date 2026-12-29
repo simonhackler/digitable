@@ -24,7 +24,6 @@ import {
 	type FeedbackRegistry
 } from './document-schemas';
 import { projectMemberCodec } from './project-member-codec';
-import { tableSvgMaterializer } from './svg-file';
 import { Ok, trySync } from 'wellcrafted/result';
 
 type DocumentValue<K extends ProjectMemberKind> = K extends 'feedback-registry'
@@ -77,6 +76,7 @@ export function createRequiredDocuments({
 	const adapters = new Map<string, ReturnType<typeof createAdapter>>();
 	const scopes = new Set<ProjectDependencies>();
 	const loaded = new SvelteSet<string>();
+	const blocked = new Set<string>();
 
 	function matches(dependencies: ProjectDependencies, path: string) {
 		return Object.values(dependencies).some(
@@ -90,6 +90,12 @@ export function createRequiredDocuments({
 	}
 
 	function createAdapter(path: string, kind: ProjectMemberKind) {
+		function failed(cause: unknown) {
+			blocked.add(path);
+			const message = `Local save failed. Reopen this project. ${cause instanceof Error ? cause.message : String(cause)}`;
+			failures = { ...failures, [path]: { path, message } };
+			return null;
+		}
 		let required = $state(false);
 		let reference = $state.raw<ProjectMemberRef<ProjectMemberKind>>();
 		let state =
@@ -106,18 +112,6 @@ export function createRequiredDocuments({
 			const next = find(path);
 			if (next?.handle === reference?.handle) return;
 			destroy();
-			const previous = next?.handle.doc();
-			if (next?.kind === 'table-setup' && isTextFileDocument(previous) && !readOnly) {
-				const incoming = tableSvgMaterializer.parse(previous.content, {
-					hash: String(next.handle.documentId)
-				});
-				next.handle.change(
-					(document) => {
-						if (isTextFileDocument(document)) tableSvgMaterializer.apply(document, incoming);
-					},
-					{ message: 'Upgrade table setup to structured SVG' }
-				);
-			}
 			reference = next;
 			state = next
 				? createDocumentState(next.handle, (current) => {
@@ -175,12 +169,7 @@ export function createRequiredDocuments({
 				}).data;
 			},
 			get svg() {
-				return (
-					svg?.current ??
-					(kind === 'table-setup' && isTextFileDocument(state?.current)
-						? state.current.content
-						: '')
-				);
+				return svg?.current ?? '';
 			},
 			get svgHandle() {
 				return svg ? (reference?.handle as DocHandle<StoredSvgDocument>) : undefined;
@@ -201,27 +190,31 @@ export function createRequiredDocuments({
 					const next = parseFeedbackRegistry(state.current.content);
 					change(next);
 					const content = `${JSON.stringify(feedbackRegistrySchema.parse(next), null, 2)}\n`;
-					state.change((draft) => {
-						if (isTextFileDocument(draft)) updateText(draft, ['content'], content);
-					});
+					void state
+						.change((draft) => {
+							if (isTextFileDocument(draft)) updateText(draft, ['content'], content);
+						})
+						.catch(failed);
 					return;
 				}
-				state.change((draft) => {
-					change(draft);
-					projectMemberCodec(kind).serialize(draft);
-				});
+				void state
+					.change((draft) => {
+						change(draft);
+						projectMemberCodec(kind).serialize(draft);
+					})
+					.catch(failed);
 			},
 			changeSvg(...args: Parameters<SvgDocumentBinding['change']>) {
 				if (readOnly) throw new Error('This checkpoint is read only.');
 				if (failures[path]) throw new Error(failures[path].message);
 				if (!svg) throw new Error(`Required SVG ${path} is unavailable.`);
-				return svg.change(...args);
+				return svg.change(...args).catch(failed);
 			},
 			changeSvgAttributes(...args: Parameters<SvgDocumentBinding['changeAttributes']>) {
 				if (readOnly) throw new Error('This checkpoint is read only.');
 				if (failures[path]) throw new Error(failures[path].message);
 				if (!svg) throw new Error(`Required SVG ${path} is unavailable.`);
-				return svg.changeAttributes(...args);
+				return svg.changeAttributes(...args).catch(failed);
 			}
 		};
 		return {
@@ -260,6 +253,7 @@ export function createRequiredDocuments({
 		},
 		get,
 		report(path: string, error: DocumentError | null) {
+			if (blocked.has(path)) return;
 			untrack(() => {
 				loaded.add(path);
 				const previous = failures[path];

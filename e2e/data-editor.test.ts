@@ -1,32 +1,17 @@
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import {
 	openOpfsSeedPage,
 	opfsEntryExists,
 	readOpfsText,
+	saveOpfsStoragePreference,
 	seedProjectFiles,
-	useBrowserStorage,
 	writeOpfsFiles,
 	writeOpfsText
 } from './helpers/opfs';
 
-let dataEditorContext: BrowserContext | null = null;
-let dataEditorPage: Page | null = null;
-
-async function seedDataEditorProjects(
-	page: Page,
-	projects = [
-		'spreadsheet-smoke',
-		'pixi-play-single-card',
-		'pixi-play-smoke',
-		'pixi-play-three-card'
-	]
-) {
+async function seedDataEditorProject(page: Page, project = 'spreadsheet-smoke') {
 	await openOpfsSeedPage(page);
-	for (const project of projects) {
-		if (project !== 'spreadsheet-smoke') {
-			await seedProjectFiles(page, project);
-			continue;
-		}
+	if (project === 'spreadsheet-smoke') {
 		// Spreadsheet semantics need editable fields and rows, not the western artwork library.
 		await writeOpfsFiles(page, {
 			'/spreadsheet-smoke/game.json': JSON.stringify({
@@ -43,24 +28,13 @@ async function seedDataEditorProjects(
 			'/spreadsheet-smoke/components/western/data.csv':
 				'id,text1\nfirst,First card\nsecond,Second card\nthird,Third card\n'
 		});
-	}
-	await useBrowserStorage(page);
-	for (const project of projects) {
-		await expect(page.getByRole('main').getByText(project, { exact: true })).toBeVisible();
-	}
-}
-
-function dataEditorTest(name: string, run: (page: Page) => Promise<void>) {
-	test(name, async () => {
-		if (!dataEditorPage) throw new Error('Data editor page was not initialized');
-		await run(dataEditorPage);
-	});
+	} else await seedProjectFiles(page, project);
+	await saveOpfsStoragePreference(page);
 }
 
 function deckCreationTest(name: string, run: (page: Page) => Promise<void>) {
 	test(name, async ({ page }) => {
-		// Modal workflows own their page and project; editor scenarios reuse the mounted page.
-		await seedDataEditorProjects(page, ['spreadsheet-smoke']);
+		await seedDataEditorProject(page);
 		await page.goto('/app/games/spreadsheet-smoke');
 		await expect(page.getByRole('textbox', { name: 'Game Name' })).toHaveValue('Spreadsheet Smoke');
 		await run(page);
@@ -125,6 +99,7 @@ async function imageHrefText(page: Page, id: string) {
 }
 
 async function openSingleCardImageEditor(page: Page) {
+	await seedDataEditorProject(page, 'pixi-play-single-card');
 	await openSingleCardDataEditor(page);
 	await expect.poll(() => spreadsheetHeaders(page)).toContain('portrait');
 }
@@ -158,52 +133,25 @@ async function openNewDeckDialog(page: Page) {
 	}).toPass({ timeout: 10_000 });
 }
 
-test('shows collaborators over card previews', async ({ browser }, testInfo) => {
-	const context = await browser.newContext({
-		baseURL: testInfo.project.use.baseURL as string | undefined
-	});
-	const page = await context.newPage();
+test('shows collaborators over card previews', async ({ page, context }) => {
 	const peer = await context.newPage();
-	try {
-		await seedDataEditorProjects(page, ['pixi-play-single-card']);
-		await Promise.all([openSingleCardDataEditor(page), openSingleCardDataEditor(peer)]);
-		const preview = page.locator('[data-card-previews] svg').first();
-		const peerPreview = peer.locator('[data-card-previews] svg').first();
-		await Promise.all([expect(preview).toBeVisible(), expect(peerPreview).toBeVisible()]);
-		const box = await preview.boundingBox();
-		if (!box) throw new Error('Card preview was not visible');
-
-		await page.mouse.move(box.x + 5, box.y + 5);
-		await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 2 });
-		const cursor = peer.getByLabel('Collaborator cursor');
-		await expect(cursor).toBeVisible({ timeout: 10_000 });
-		await expect(cursor).toHaveAttribute('data-presence-region', 'card-previews');
-
-		await peer.getByRole('button', { name: 'Decks' }).click();
-		await expect(
-			peer.locator('a[href$="/decks/western/editor"]').getByLabel('Collaborator is viewing western')
-		).toBeVisible({ timeout: 10_000 });
-	} finally {
-		await context.close();
-	}
+	await seedDataEditorProject(page, 'pixi-play-single-card');
+	await Promise.all([openSingleCardDataEditor(page), openSingleCardDataEditor(peer)]);
+	// Wait for the tab relay before sending the transient pointer event.
+	await peer.getByRole('button', { name: 'Decks' }).click();
+	await expect(
+		peer.locator('a[href$="/decks/western/editor"]').getByLabel('Collaborator is viewing western')
+	).toBeVisible({ timeout: 10_000 });
+	await expect(peer.locator('[data-card-previews] svg').first()).toBeVisible();
+	await page.locator('[data-card-previews] svg').first().hover();
+	const cursor = peer.getByLabel('Collaborator cursor');
+	await expect(cursor).toBeVisible({ timeout: 10_000 });
+	await expect(cursor).toHaveAttribute('data-presence-region', 'card-previews');
 });
 
-test.describe.serial('data editor', () => {
-	test.beforeAll(async ({ browser }, testInfo) => {
-		dataEditorContext = await browser.newContext({
-			baseURL: testInfo.project.use.baseURL as string | undefined
-		});
-		dataEditorPage = await dataEditorContext.newPage();
-		await seedDataEditorProjects(dataEditorPage);
-	});
-
-	test.afterAll(async () => {
-		await dataEditorContext?.close();
-		dataEditorContext = null;
-		dataEditorPage = null;
-	});
-
-	dataEditorTest('insert rows in spreadsheet editor', async (page) => {
+test.describe('data editor', () => {
+	test('insert rows in spreadsheet editor', async ({ page }) => {
+		await seedDataEditorProject(page);
 		await openDataEditor(page);
 		await (await dataCell(page, 'text1')).dblclick();
 		await page.getByRole('textbox').fill('wow!');
@@ -219,7 +167,8 @@ test.describe.serial('data editor', () => {
 		await page.getByRole('menuitem', { name: 'Insert a new row before' }).click();
 	});
 
-	dataEditorTest('generated fallback spreadsheet data is saved to csv', async (page) => {
+	test('generated fallback spreadsheet data is saved to csv', async ({ page }) => {
+		await seedDataEditorProject(page, 'pixi-play-smoke');
 		const frontSvg = await readOpfsText(page, '/pixi-play-smoke/components/western/front.svg');
 		const expectedColumn = frontSvg.match(/<text\b[^>]*\bid="([^"]+)"/)?.[1];
 		expect(expectedColumn).toBeTruthy();
@@ -251,7 +200,8 @@ test.describe.serial('data editor', () => {
 			.toContain('generated sheet still works');
 	});
 
-	dataEditorTest('spreadsheet editor toolbar opens layout editor', async (page) => {
+	test('spreadsheet editor toolbar opens layout editor', async ({ page }) => {
+		await seedDataEditorProject(page);
 		await openDataEditor(page);
 
 		const toolbar = page.getByRole('toolbar', { name: 'Spreadsheet editor toolbar' });
@@ -268,38 +218,28 @@ test.describe.serial('data editor', () => {
 		await expect(toolbar.getByRole('button', { name: 'Front' })).toBeVisible();
 	});
 
-	dataEditorTest('appends missing svg columns after csv columns', async (page) => {
-		// Close the mounted editor before restoring its source files for this scenario.
-		await page.goto('/app/games');
+	test('appends missing svg columns after csv columns', async ({ page }) => {
+		await seedDataEditorProject(page);
 		const frontPath = '/spreadsheet-smoke/components/western/front.svg';
-		const dataPath = '/spreadsheet-smoke/components/western/data.csv';
 		const frontSvg = await readOpfsText(page, frontPath);
-		const dataCsv = await readOpfsText(page, dataPath);
 
-		try {
-			const svgWithExtraField = frontSvg.replace(
-				'</svg>',
-				'<text id="late_svg_field" x="5" y="5">Late Field</text>\n</svg>'
-			);
-			await writeOpfsText(page, frontPath, svgWithExtraField);
+		const svgWithExtraField = frontSvg.replace(
+			'</svg>',
+			'<text id="late_svg_field" x="5" y="5">Late Field</text>\n</svg>'
+		);
+		await writeOpfsText(page, frontPath, svgWithExtraField);
 
-			await page.getByRole('main').getByText('spreadsheet-smoke').click();
-			await page.getByRole('button', { name: 'Decks' }).click();
-			await page.getByRole('link', { name: 'western', exact: true }).click();
-			await page.getByRole('link', { name: 'Spreadsheet' }).click();
+		await openDataEditor(page);
 
-			await expect.poll(() => spreadsheetHeaders(page)).toContain('late_svg_field');
-			const headers = await spreadsheetHeaders(page);
-			expect(headers.indexOf('late_svg_field')).toBeGreaterThan(headers.indexOf('text1'));
-		} finally {
-			await page.goto('/app/games');
-			await writeOpfsText(page, frontPath, frontSvg);
-			await writeOpfsText(page, dataPath, dataCsv);
-		}
+		await expect.poll(() => spreadsheetHeaders(page)).toContain('late_svg_field');
+		const headers = await spreadsheetHeaders(page);
+		expect(headers.indexOf('late_svg_field')).toBeGreaterThan(headers.indexOf('text1'));
 	});
 
-	dataEditorTest('editing data shows save state and persists after navigation', async (page) => {
+	test('editing data shows save state and persists after navigation', async ({ page }) => {
+		await seedDataEditorProject(page);
 		await openDataEditor(page);
+		await expect(cardPreview(page, 'First card')).toBeVisible();
 
 		await (await dataCell(page, 'text1')).dblclick();
 		await page.getByRole('textbox').fill('persisted e2e value');
@@ -308,6 +248,9 @@ test.describe.serial('data editor', () => {
 		await expect(page.getByText('Saving')).toBeVisible();
 		await expect(page.getByText('Saved')).toBeVisible({ timeout: 15_000 });
 		await expect(cardPreview(page, 'persisted e2e value')).toBeVisible();
+		await expect
+			.poll(() => readOpfsText(page, '/spreadsheet-smoke/components/western/data.csv'))
+			.toContain('persisted e2e value');
 
 		await page.getByRole('link', { name: 'Layout', exact: true }).click();
 		await expect(page).toHaveURL(/\/app\/games\/spreadsheet-smoke\/decks\/western\/editor/);
@@ -320,7 +263,7 @@ test.describe.serial('data editor', () => {
 		await expect(cardPreview(page, 'persisted e2e value')).toBeVisible();
 	});
 
-	dataEditorTest('image column edits update preview and persist after navigation', async (page) => {
+	test('image column edits update preview and persist after navigation', async ({ page }) => {
 		await openSingleCardImageEditor(page);
 
 		const headers = await spreadsheetHeaders(page);
@@ -345,54 +288,51 @@ test.describe.serial('data editor', () => {
 		expect(savedCsv).toContain('portrait.svg');
 	});
 
-	dataEditorTest(
-		'image picker lists project images and fills a selected image cell',
-		async (page) => {
-			await openSingleCardImageEditor(page);
+	test('image picker lists project images and fills a selected image cell', async ({ page }) => {
+		await openSingleCardImageEditor(page);
 
-			await (await dataCell(page, 'portrait')).click();
-			await page.getByRole('button', { name: 'Select Image' }).click();
+		await (await dataCell(page, 'portrait')).click();
+		await page.getByRole('button', { name: 'Select Image' }).click();
 
-			await expect(page.getByRole('button', { name: /portrait\.svg/ })).toBeVisible();
-			await expect(page.getByText('notes.txt')).not.toBeVisible();
-			await page.getByRole('button', { name: /portrait\.svg/ }).dblclick();
+		await expect(page.getByRole('button', { name: /portrait\.svg/ })).toBeVisible();
+		await expect(page.getByText('notes.txt')).not.toBeVisible();
+		await page.getByRole('button', { name: /portrait\.svg/ }).dblclick();
 
-			await expect(await dataCell(page, 'portrait')).toContainText('portrait.svg');
-			await expect.poll(() => imageHref(page, 'portrait')).toMatch(/^blob:/);
-		}
-	);
+		await expect(await dataCell(page, 'portrait')).toContainText('portrait.svg');
+		await expect.poll(() => imageHref(page, 'portrait')).toMatch(/^blob:/);
+	});
 
-	dataEditorTest(
-		'image upload writes to assets uploads and fills the selected image cell',
-		async (page) => {
-			await openSingleCardImageEditor(page);
+	test('image upload writes to assets uploads and fills the selected image cell', async ({
+		page
+	}) => {
+		await openSingleCardImageEditor(page);
 
-			await (await dataCell(page, 'portrait')).click();
-			await page.getByRole('button', { name: 'Select Image' }).click();
-			await page.locator('input[type="file"]').setInputFiles({
-				name: 'Uploaded Portrait.svg',
-				mimeType: 'image/svg+xml',
-				buffer: Buffer.from(
-					'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="blue"/></svg>'
-				)
-			});
+		await (await dataCell(page, 'portrait')).click();
+		await page.getByRole('button', { name: 'Select Image' }).click();
+		await page.locator('input[type="file"]').setInputFiles({
+			name: 'Uploaded Portrait.svg',
+			mimeType: 'image/svg+xml',
+			buffer: Buffer.from(
+				'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="blue"/></svg>'
+			)
+		});
 
-			await expect(await dataCell(page, 'portrait')).toContainText('uploads/Uploaded-Portrait.svg');
-			await expect.poll(() => imageHref(page, 'portrait')).toMatch(/^blob:/);
-			await expect
-				.poll(() =>
-					opfsEntryExists(page, '/pixi-play-single-card/assets/uploads/Uploaded-Portrait.svg')
-				)
-				.toBe(true);
-			const uploaded = await readOpfsText(
-				page,
-				'/pixi-play-single-card/assets/uploads/Uploaded-Portrait.svg'
-			);
-			expect(uploaded).toContain('<circle');
-		}
-	);
+		await expect(await dataCell(page, 'portrait')).toContainText('uploads/Uploaded-Portrait.svg');
+		await expect.poll(() => imageHref(page, 'portrait')).toMatch(/^blob:/);
+		await expect
+			.poll(() =>
+				opfsEntryExists(page, '/pixi-play-single-card/assets/uploads/Uploaded-Portrait.svg')
+			)
+			.toBe(true);
+		const uploaded = await readOpfsText(
+			page,
+			'/pixi-play-single-card/assets/uploads/Uploaded-Portrait.svg'
+		);
+		expect(uploaded).toContain('<circle');
+	});
 
-	dataEditorTest('flipped cards use back-prefixed image column values', async (page) => {
+	test('flipped cards use back-prefixed image column values', async ({ page }) => {
+		await seedDataEditorProject(page, 'pixi-play-three-card');
 		for (const side of ['front', 'back']) {
 			const path = `/pixi-play-three-card/components/western/${side}.svg`;
 			const svg = await readOpfsText(page, path);
@@ -435,7 +375,8 @@ test.describe.serial('data editor', () => {
 		await expect.poll(() => imageHrefText(page, 'background')).toContain('back-bg-marker');
 	});
 
-	dataEditorTest('append buttons add one row and one column', async (page) => {
+	test('append buttons add one row and one column', async ({ page }) => {
+		await seedDataEditorProject(page);
 		await openDataEditor(page);
 
 		await expect(page.locator('#spreadsheet tbody tr').first()).toBeVisible();

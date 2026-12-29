@@ -1,4 +1,5 @@
-import { type AutomergeUrl, type DocHandle, type Repo } from '@automerge/automerge-repo';
+import type { ProjectRepo, ProjectHandle } from './project-network';
+import type { AutomergeUrl } from '@automerge/automerge-repo';
 import { assert } from '$lib/utils/assert';
 import { hashBytes } from './filesystem';
 import {
@@ -125,7 +126,7 @@ export type ProjectCheckpointSnapshot = {
 };
 
 export async function resolveProjectCheckpointSnapshot(
-	repo: Repo,
+	repo: ProjectRepo,
 	checkpoint: ProjectCheckpoint
 ): Promise<ProjectCheckpointSnapshot> {
 	const root = await repo.find<ProjectDocument>(checkpoint.rootUrl);
@@ -596,13 +597,12 @@ export async function createMergedProjectRoot({
 	branch,
 	resolved
 }: {
-	repo: Repo;
+	repo: ProjectRepo;
 	parent: ProjectCheckpointSnapshot;
 	branch: ProjectCheckpointSnapshot;
 	resolved: ResolvedProjectMerge;
-}): Promise<DocHandle<ProjectDocument>> {
+}): Promise<ProjectHandle<ProjectDocument>> {
 	const members = structuredClone(resolved.members);
-	const handles: DocHandle<ProjectMemberDocument>[] = [];
 	for (const [memberId, member] of Object.entries(members)) {
 		if (member.kind === 'asset') {
 			const handle = await repo.find<ProjectMemberDocument>(member.url);
@@ -633,25 +633,22 @@ export async function createMergedProjectRoot({
 		if (!resolved.mutableMemberIds.includes(memberId)) continue;
 		assert(parentMember && branchMember, `Mutable member ${member.path} cannot be merged.`);
 		const parentHandle = await repo.find<ProjectMemberDocument>(parentMember.url);
-		const clone = repo.clone(parentHandle.view(parentMember.heads));
+		const clone = await repo.clone(parentHandle.view(parentMember.heads));
 		const branchHandle = await repo.find<ProjectMemberDocument>(branchMember.url);
 		const branchView = branchHandle.view(branchMember.heads);
 		assert(
 			isProjectMemberDocument(member.kind, branchView.doc()),
 			`Branch member ${member.path} is unavailable.`
 		);
-		clone.merge(branchView);
+		await clone.merge(branchView);
 		member.url = clone.url;
-		handles.push(clone);
 	}
-	const root = repo.create<ProjectDocument>({
+	return repo.create<ProjectDocument>({
 		type: 'digitable-project',
 		schemaVersion: 2,
 		members,
 		components: structuredClone(resolved.components)
 	});
-	await repo.flush([root.documentId, ...handles.map((handle) => handle.documentId)]);
-	return root;
 }
 
 function applyMemberResolution(

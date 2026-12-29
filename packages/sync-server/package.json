@@ -12,14 +12,17 @@
 		"check": "tsrs --noEmit --composite false --incremental false -p tsconfig.json"
 	},
 	"dependencies": {
-		"@automerge/automerge-repo": "^2.6.0-alpha.3",
-		"@automerge/automerge-repo-network-websocket": "^2.6.0-alpha.3",
-		"@automerge/automerge-repo-storage-nodefs": "^2.6.0-alpha.3",
+		"@automerge/automerge-repo": "3.0.0",
+		"@automerge/automerge-repo-subduction": "3.0.0",
+		"@automerge/automerge-repo-subduction-network-websocket": "3.0.0",
+		"@automerge/automerge-repo-subduction-storage-sqlite": "3.0.0",
+		"pg": "8.22.0",
 		"tsx": "^4.21.0",
 		"ws": "^8.21.0"
 	},
 	"devDependencies": {
 		"@types/node": "^24.12.2",
+		"@types/pg": "8.20.0",
 		"@types/ws": "^8.18.1",
 		"typescript": "^5.9.3"
 	}
