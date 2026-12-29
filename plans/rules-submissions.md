@@ -159,31 +159,90 @@ Room resolves    offers[seat=0][id] → { move: "take", args: [] }
 Room → broker    op: "move", input: { checkpoint: <private revision 17>,
                    submission: { revision: 17, seat: "0", action: { move: "take", args: [] } } }
 Runner → broker  { checkpoint: <candidate revision 18>, seats: <all policies and actions> }
-Room → players   one filtered patch per seat at revision 18; replace all old offers
+Room → players   one filtered patch per seat at revision 18; retire the draw offer
+Room → sender    rules:accepted { revision: 17, id: "c7130efae42136b4ada7ab6ea67089ae", committedRevision: 18 }
 ```
 
-The client supplies neither seat nor move arguments. Reject extra keys,
-malformed IDs, non-integer revisions, replaced sessions and unoffered choices
-before spending a slot. Keep one in-flight request per room. Bind its ID to
-the publication, room generation, revision, seat and session on the host.
-After the await, require the same live binding and apply the [transactional
-projection](rules-sandbox.md#2-make-projection-transactional). The drawing
-player receives a private card alias and face; observers see the pile shrink.
-Correlate `rules:rejected` with the submitting client's pending revision and
-offer ID. Never include a replacement offer, checkpoint or other seat's state
-in a rejection. Coalesce identical in-flight submissions from the same
-session so a duplicate cannot clear pending before the first result.
+The drawing player receives a private card alias and face; observers see the
+pile shrink. The client supplies neither seat, move arguments nor permission
+to act on an older revision.
 
-| Outcome                                       | Room behavior                                           | Client behavior                               |
-| --------------------------------------------- | ------------------------------------------------------- | --------------------------------------------- |
-| Accepted                                      | Commit once; retire all revision 17 offers              | Revision 18 patch clears pending              |
-| Duplicate, stale, foreign or `null`           | No commit; send `rules:rejected` to sender              | Clear pending; use current offers             |
-| Busy, timeout, invalid result or crash        | Retain revision and offers; send a bounded failure code | Clear pending; retry manually after backoff   |
-| Session replaced, room disposed or late reply | Discard result; never send it to the new session        | Reconnect using the current filtered snapshot |
-| Connection lost after commit                  | Never replay automatically                              | Resync; old revision cannot commit twice      |
+### Simultaneous submissions
 
-Client timeouts trigger resync, never optimistic state changes. A retry uses
-a new internal request ID and passes every check again. Test two simultaneous
-offers, duplicates before and after commit, a late reply after reconnect,
-malformed final-seat data and a broker restart mid-call. Exactly one revision
-may commit from a given base, and only the host can make that decision.
+**Accept concurrently, execute in arrival order, commit one revision at a
+time.** Use the [boardgame.io per-match queue pattern](../boardgame.io/src/server/transport/socketio.ts)
+in the existing Colyseus room. The game uses `activePlayers`, stages and its
+own state to decide who can act and when to resolve combined choices. For
+secret bids, for example, the game records private bids and reveals the
+result when everyone has submitted. The room needs no bidding or round logic.
+
+1. **Admit.** Accept exactly `{ revision, id }` from the authenticated seat.
+   Reject malformed IDs, negative, unsafe or future revisions, replaced sessions and
+   unoffered choices before spending a slot. Resolve the opaque ID against
+   that seat's offers and retain the original action, submitted revision,
+   session, seat, publication and room generation. Allow one pending choice
+   per seat, including the executing one. Coalesce identical requests from
+   the same session while queued or executing. Bound queued bytes and request
+   rates; reserve space for every seat. Another seat acting never causes a
+   `busy` rejection. Broker capacity limits are independent of this queue.
+2. **Execute.** At the head of the FIFO, recheck the session, room and offer.
+   Bind a fresh broker request ID to the **latest** checkpoint's revision
+   (the execution base). Send that checkpoint with the **original** submitted
+   revision, seat and action. Never rewrite a stale request to look current.
+3. **Decide inside isolation.** Replace the [runtime's unconditional revision
+   check](../packages/rules-runtime/src/index.ts) with the
+   [Master's stale-move check](../boardgame.io/src/master/master.ts) shared with
+   local play. Require an exact revision by default. Only the currently
+   applicable move's `ignoreStaleStateID: true` allows an older submission.
+   Re-enumerate the exact action for that seat and run the boardgame.io
+   reducer against the latest state. An inactive seat, unavailable action
+   or invalid move cannot advance the match.
+4. **Commit.** After the await, require the same live binding, roster and
+   execution base. Apply the [transactional projection](rules-sandbox.md#2-make-projection-transactional)
+   only at `base + 1`. Finish or discard the result before starting the next
+   job, including after a timeout, crash or cancellation. Never merge
+   competing checkpoints.
+
+**Offer lifetime.** Carry the move's opt-in from the engine in the private
+action description as a validated boolean, defaulting to false. Ordinary
+offers expire on any commit. For opted-in moves, retain an opaque ID only
+while the same seat is continuously offered the same unambiguous action
+(move and structurally equal arguments) with the same visible choice and
+opt-in. Reject revisions before the ID was issued. This covers a click still in transit
+when another seat commits, without keeping past offer maps. Retire the ID
+on consumption, withdrawal, changed identity or loss of authorization.
+Check the same ID again at dequeue, even if an equivalent action now exists.
+Never revive it when a similar choice reappears. A game must withdraw or
+distinguish choices between rounds, or use strict revisions. The host checks
+offer ownership and continuity; only the engine decides move legality.
+
+For [Western Cards inspection](../projects/western-cards/game.ts), opt `look`
+and `hide` into boardgame.io's stale-move handling. With both players choosing
+`look` at revision 17, Alice commits 18. Bob's offer is still present. His
+submission carries revision 17 against checkpoint 18 and commits 19. Each
+player sees only their own faces. Their `hide` moves end inspection once.
+
+### Submission outcomes
+
+Track pending by `{ revision, id }` on the submitting connection. Send
+`rules:accepted { revision, id, committedRevision }` after commit or
+`rules:rejected { revision, id, code }` for a failed validly formed request.
+Echo the original pair only to the submitting session. Never include private
+arguments, replacement offers, checkpoints or another seat's state.
+
+| Outcome                                           | Room behavior                                           | Client behavior                                                                           |
+| ------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Another seat commits                              | Deliver the filtered patch                              | Update the table; keep own submission pending                                             |
+| Accepted                                          | Commit once and consume the offer                       | Wait for matching acceptance and a view at or beyond `committedRevision`, in either order |
+| Expired, foreign, already consumed or `null`      | No commit; reject                                       | Clear only matching pending; use current choices                                          |
+| Broker overload, timeout, invalid result or crash | Keep committed state and offers; report bounded failure | Clear matching pending; retry manually after backoff if still offered                     |
+| Session replaced, room disposed or late reply     | Cancel affected work and discard obsolete results       | Reconnect from committed filtered state                                                   |
+| Connection lost after commit                      | Never replay automatically                              | Resync; a consumed offer cannot commit twice                                              |
+
+Client timeouts trigger resync, never optimistic changes or automatic replay.
+Retries use fresh broker request IDs and repeat all checks. Test simultaneous
+inspection and private bidding, two claims on one exclusive card, a late
+click after another commit, a prior round's expired choice, duplicates before
+and after commit, reconnect while queued or executing, malformed last-seat
+data and a broker restart mid-call. Verify progress for the next seat after
+failure and at most one commit per execution base.

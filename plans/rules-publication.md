@@ -64,10 +64,17 @@ Designer → authenticated Automerge sync → project repository
                  ├─ publish.sock → broker → isolated render / build / preflight
                  └─ private artifacts + PostgreSQL transaction → invitation
 
-Player   → Colyseus room → pinned publication + server-owned checkpoint
-                 ├─ play.sock → broker → isolated Deno + rules-runtime + bundle
+Player   → shared Colyseus room → pinned publication + server-owned checkpoint
+                 ├─ match queue → play.sock → isolated boardgame.io + game
                  └─ validate all seats → commit once → filtered StateViews
 ```
+
+Freeform and rules-based invitations use the [same room and table](rules-sandbox.md#one-room-one-rules-engine),
+from lobby and reconnect through `projectTable` and `PlaySurface`. Freeform
+commands update `TableState` directly. Rules-based play runs the same
+boardgame.io game as local play in isolation and projects `G.table` for
+each seat. Publication pins that game's inputs and engine; it does not
+create a separate multiplayer service.
 
 The app and game server have separate Unix socket permissions. Only the broker
 can request predefined launch profiles. Jobs get bounded input bytes, never
@@ -184,7 +191,7 @@ every dependent face. Do not expose cache keys to players.
 | Automerge                     | Authoring documents, immutable binary sources, retained revision history                               |
 | PostgreSQL                    | Grants, pins, leased jobs, publication manifest, bounded bundle and setup, playtest/session references |
 | Private S3-compatible storage | Processed artwork, render cache and any required private source archive                                |
-| Game server                   | Live checkpoints, revision-bound offers and per-seat projections; durable recovery follows             |
+| Game server                   | Live checkpoints, seat-bound offers, submission queue and filtered views; durable recovery follows     |
 
 For v1 keep the bounded bundle in PostgreSQL by digest. Have the app's private
 artifact reader return only artwork referenced by the room's verified manifest
@@ -213,12 +220,15 @@ execution, identities, resource limits and what the frontend can interpret.
   publication slots from play slots. Bound queue bytes and per-owner rates.
   Reject excess work. Missing enforcement stops admission in development,
   CI and production; there is no unrestricted fallback.
-- Keep [local play](#local-play-today) in the editor worker. Hosted
-  players submit only `{ revision, id }`. The host resolves the authenticated
-  seat and offer, sends a bounded `initialize`, `move` or `restore` call,
-  validates the entire response and prepares **every** seat before committing.
-  Recheck session and revision after awaiting the job. A timeout, invalid
-  last seat or stale reply changes no state, offers, aliases or patches.
+- Keep [local play](#local-play-today) in the editor worker. Hosted players
+  submit only `{ revision, id }`. Accept [simultaneous submissions](rules-submissions.md#simultaneous-submissions)
+  from different seats and execute them in order against the latest committed
+  checkpoint. Preserve each original submission revision for boardgame.io's
+  stale-move check. Another seat's patch cannot acknowledge a pending choice.
+- Validate the result of each bounded `initialize`, `move` or `restore` call
+  and prepare **every** seat before committing. Recheck session and execution
+  base after awaiting the job. A timeout, invalid last seat or stale reply
+  changes no state, offers, aliases or patches.
 - Send filtered Colyseus StateViews, plain text, supported choices and
   authorized raster art only, including initial join and reconnect. Never send
   source, document URLs, bundles, private card fields, arbitrary asset URLs
@@ -226,13 +236,13 @@ execution, identities, resource limits and what the frontend can interpret.
 
 ## Delivery and release evidence
 
-| Step                                | Required proof                                                                                                                                                                                                                                       |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `feature/rules-runtime` · merged    | Use the shared checkpointed runtime and seeded [restart scenario](../e2e/rules-runtime.ts) as the reference.                                                                                                                                         |
-| `feature/rules-sandbox`             | Verify real NixOS isolation and aggregate budgets in CI and on `studio-prod`. Compare seeded Crazy Eights checkpoints, offers and seat views through restore and reshuffle. Keep a second match and normal services responsive under a failed build. |
-| `feature/rules-publication`         | Implement grants, pinning, export, isolated rendering, build, preflight and atomic publication. Block public enablement pending multiplayer verification.                                                                                            |
-| `feature/rules-sandbox-multiplayer` | Play through two browsers without registration. Verify reconnect privacy, migrated Western invitations and freeform rooms.                                                                                                                           |
-| `feature/rules-persistence`         | Persist the accepted runtime checkpoint, publication, seats and revision before broadcast. Recover after game-server loss, distinct from replacing a worker.                                                                                         |
+| Step                                | Required proof                                                                                                                                                                                                                       |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `feature/rules-runtime` · merged    | Use the shared checkpointed runtime and seeded [restart scenario](../e2e/rules-runtime.ts) as the reference.                                                                                                                         |
+| `feature/rules-sandbox`             | Verify NixOS isolation and budgets in CI and on `studio-prod`. Compare seeded Crazy Eights through restore and reshuffle. Prove simultaneous Western Cards inspection and continued service for another match during a failed build. |
+| `feature/rules-publication`         | Implement grants, pinning, export, isolated rendering, build, preflight and atomic publication. Block public enablement pending multiplayer verification.                                                                            |
+| `feature/rules-sandbox-multiplayer` | Play through two browsers without registration. Verify simultaneous submissions, reconnect privacy, migrated Western invitations and freeform play using the shared room and table UI.                                               |
+| `feature/rules-persistence`         | Persist the accepted runtime checkpoint, publication, seats and revision before broadcast. Recover after game-server loss, distinct from replacing a worker.                                                                         |
 
 Run these publication regressions before enabling the feature:
 

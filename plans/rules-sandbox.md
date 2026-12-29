@@ -2,15 +2,44 @@
 
 **Decision: run on the existing `studio-prod` machine.** Verify isolation
 before enabling [Automerge checkpoint publication](rules-publication.md). The first milestone is a
-production-equivalent NixOS test that builds and plays Crazy Eights, rejects
-hostile fixtures and proves another match stays usable. Immutable publication,
-invited multiplayer and durable recovery follow in that order.
+production-equivalent NixOS test that builds and plays Crazy Eights, handles
+simultaneous Western Cards submissions, rejects hostile fixtures and proves
+another match stays usable. Immutable publication, invited multiplayer and
+durable recovery follow in that order.
 
 The designer decides what the game does and intentionally reveals. A game can
 say who holds an ace in a status message. Digitable cannot guarantee fairness
 or secrecy against that author. It must prevent the same game from executing
 code on a player's device, reading credentials or another match, changing seat
 ownership, bypassing resource limits or corrupting the room.
+
+## One room, one rules engine
+
+Freeform and rules-based play use the same [Colyseus room](../packages/game-server/src/rooms/private-command-room.ts),
+authentication, lobby, roster, reconnection, table schema and
+[PlaySurface](../packages/app/src/lib/play/PlaySurface.svelte). The difference
+is who changes the table:
+
+```text
+Freeform commands → applyFreeform → TableState ───────────────────┐
+Rules offers → isolated boardgame.io → G.table + seat policies ──┤
+                                                                 ▼
+                              projectTable → filtered StateViews → PlaySurface
+```
+
+Keep the [shared table projection](../packages/game-server/src/sync/project-table.ts).
+For rules, prepare aliases, approved art and seat visibility before applying
+the projection. The sandbox changes **where** the existing runtime executes.
+boardgame.io and the game own legal actions, active players, stages, turns,
+simultaneous resolution and whether a move can tolerate an older revision.
+Colyseus owns sessions, submission order and delivery of committed views.
+
+Reuse the [engine](../packages/rules-runtime/src/engine.ts) in local and
+hosted play. The fork's [Master](../boardgame.io/src/master/master.ts) checks
+stale moves; its [Socket.IO transport](../boardgame.io/src/server/transport/socketio.ts)
+serializes updates per match. Share the move eligibility check with the
+headless runtime inside isolation. Use the same ordering in the Colyseus
+room without running a second server, storage layer or game reducer there.
 
 ## Trust boundary
 
@@ -63,19 +92,27 @@ TypeScript types nor the runtime's JSON round trip validate hostile bytes.
   buffering, nesting and tokens during parsing, and work before traversal.
   Enforce limits independently on the game server. Cap and discard stderr.
 
-| Call         | Runtime input                                                      | Accept only                                                       |
-| ------------ | ------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| `initialize` | Compiled table, locked player count, fresh host seed               | `Execution` at revision 0                                         |
-| `move`       | Last checkpoint and `{ revision, seat, action }` from a host offer | `null` for rejection or `Execution` at exactly `revision + 1`     |
-| `restore`    | Last checkpoint                                                    | Equal checkpoint at the same revision and valid seat descriptions |
+| Call         | Runtime input                                                                 | Accept only                                                            |
+| ------------ | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `initialize` | Compiled table, locked player count, fresh host seed                          | `Execution` at revision 0                                              |
+| `move`       | Latest checkpoint and original `{ revision, seat, action }` from a host offer | `null` or `Execution` at exactly the input checkpoint's `_stateID + 1` |
+| `restore`    | Last checkpoint                                                               | Equal checkpoint at the same revision and valid seat descriptions      |
 
-`restore` never advances state. Compare restored policies and actions with
-the last accepted ones and reject divergence. A fresh process can execute
+The submitted revision can predate the execution base for a
+[simultaneous move](rules-submissions.md#simultaneous-submissions). Only
+the base determines the next revision. `restore` never advances state.
+Compare the checkpoint, policies and actions with the last accepted values.
+Use bounded structural JSON equality for restore and action matching: exact
+keys and values, ignoring object key order, preserving array order and
+distinguishing missing fields from `null`. Keep the original checkpoint on
+successful restore; reject divergence. A fresh process can execute
 `move` directly from its input; it need not replay or initialize first. Use
 the engine random plugin and require all game state in the checkpoint. Test
 reproducibility, but do not assume arbitrary JavaScript is deterministic.
 
-**Validate against host facts before projection:**
+**Validate against host facts before projection.** Check representation,
+ownership and budgets; never replay gameplay or run project callbacks to
+decide whether the author chose the correct next state.
 
 1. Check checkpoint version, game name, safe revision, player count, exact
    seat keys, turn/phase/stage and seat references, and the pinned engine's
@@ -109,18 +146,22 @@ and [presentation](../packages/game-server/src/sync/presentation.ts) before
 connecting the broker. Today `project()` mutates schema objects and alias maps
 before all actions are checked. Returning `false` afterwards is too late.
 
-1. Capture the committed revision, authenticated session, seat and room
-   generation. Resolve exactly `{ revision, id }` in that seat's offer map.
-   Allow one operation per match; reject concurrent requests as busy.
+1. Accept [simultaneous submissions](rules-submissions.md#simultaneous-submissions)
+   into a bounded FIFO per match. Resolve the authenticated seat's offer at
+   admission. At the front of the queue, recheck ownership and offer validity,
+   then bind the call to the latest committed checkpoint and its revision.
+   Serialize execution **through commit**; another seat submitting is never
+   a reason to return `busy`.
 2. Await execution. Validate the candidate and prepare a detached projection
    with copied alias, pile and cover maps, artwork references, all seat
-   memberships, animation hints and fresh opaque offers. Check encoding budgets
+   memberships, animation hints and the next offer map. Check encoding budgets
    before touching the live schema. Share this preparation with local play.
 3. Recheck generation, revision, roster and session ownership after the await.
    Discard late results after cancellation, replacement or disposal. Apply the
    prepared diff synchronously to stable schema instances, install checkpoint,
-   maps and views, then broadcast once. No game callbacks, validation, I/O or
-   awaits during apply. If apply itself throws, suppress automatic patches,
+   maps and views, then broadcast once and acknowledge the submitting session.
+   No game callbacks, validation, I/O or awaits during apply. If apply
+   itself throws, suppress automatic patches,
    discard the damaged projection and rebuild from the last committed snapshot
    before resync; close the room if rebuild fails.
 
@@ -130,7 +171,8 @@ filtered bytes and the next valid patch to a control match with fixed test IDs.
 No intermediate patch may escape via Colyseus's scheduled broadcast. Retain
 the [timeline byte checks](../packages/game-server/test/timeline_test.ts)
 and [two-browser privacy checks](../e2e/play.test.ts), including reconnect,
-private inspection, Peek, Switch and the original draft.
+private inspection, Peek, Switch and the original draft. Verify that a failed
+move releases the queue and that another seat's patch cannot clear pending.
 
 ### 3. Isolate jobs on the production machine
 
@@ -262,6 +304,13 @@ at revision 50 and the reshuffle. Compare per-seat decoded snapshots and
 patches, accounting for host-generated opaque IDs. Exercise Western Cards
 private inspection, copies, hand transfer and elimination too.
 
+Run the [simultaneous submission cases](rules-submissions.md#simultaneous-submissions)
+through the broker in this milestone. Submit Western Cards `look` and `hide`
+from multiple seats at the same revision for each step. Compare with the
+local engine in the same execution order. Verify private views and a single
+phase transition after the last `hide`. Measure queue wait separately from
+execution time.
+
 Run hostile fixtures at import, setup, enumeration, `playerView`, move and
 restore. Include hangs, crashes, malformed/trailing output, forged revisions,
 cross-match replies and cancellation. Verify zero committed changes on failure,
@@ -304,8 +353,9 @@ invitation. An invited player cannot fetch source, the bundle or private art.
 ### 7. Cut over multiplayer
 
 Replace the [room's synchronous start and submit](../packages/game-server/src/rooms/private-command-room.ts)
-with the serialized host from step 2. Use pinned limits, lock the ready roster
-and keep the lobby unstarted until initialization and all views succeed.
+with the queue and transactional projection from step 2 in the existing
+Colyseus room. Use pinned limits, lock the ready roster and keep the lobby
+unstarted until initialization and all views succeed.
 Install views before any playing snapshot. Reconnect from committed state;
 never expose an unfiltered view while waiting. Return bounded rejection or
 unavailable codes, never a worker exception. Rate-limit retries and quarantine
@@ -329,8 +379,9 @@ faces, identifiers, private arguments and shuffled order.
 **Product gate:** Modify Crazy Eights, publish without registration or a
 server deployment, and play through an invitation in two browsers. Republish
 a visible rule change. The old invitation and active match retain the first
-rule; a new invitation uses the second. Verify both Western invitations and
-freeform play. Enable hosted projects only after all preceding gates pass.
+rule; a new invitation uses the second. Verify simultaneous private inspection
+in two browsers, both Western invitations and freeform play through the same
+room and table UI. Enable hosted projects only after all preceding gates pass.
 
 ### 8. Persist active matches
 
