@@ -3,7 +3,12 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { parseProjectInvitation, readPendingJoin, readProjectConfig } from '$lib/collaboration';
+	import {
+		parseProjectInvitation,
+		projectAccess,
+		readPendingJoin,
+		readProjectConfig
+	} from '$lib/collaboration';
 	import { parseFsPath, type FsEntry } from '$lib/components/file-browser/adapters/adapter';
 	import { Button } from '$lib/components/ui/button';
 	import Input from '$lib/components/ui/input/input.svelte';
@@ -19,19 +24,18 @@
 	let errorMessage = $state('');
 	let joining = $state(false);
 	const invitation = $derived(parseProjectInvitation(invitationInput));
+	let accepted:
+		| { token: string; historyUrl: import('@automerge/automerge-repo').AutomergeUrl }
+		| undefined;
 	const signInHref = $derived(
-		browser
-			? `/sign-in?next=${encodeURIComponent(`${window.location.pathname}${window.location.search}${window.location.hash}`)}`
-			: '/sign-in'
+		browser ? `/sign-in?next=${encodeURIComponent(window.location.pathname)}` : '/sign-in'
 	);
 
 	onMount(() => {
-		if (!window.location.hash) return;
-		invitationInput = window.location.href;
+		invitationInput = window.location.hash || sessionStorage.getItem('project-invitation') || '';
+		sessionStorage.removeItem('project-invitation');
 		const parsed = parseProjectInvitation(invitationInput);
-		if (parsed.state === 'valid') {
-			folderName = `shared-${parsed.historyUrl.slice('automerge:'.length, 'automerge:'.length + 8)}`;
-		}
+		if (parsed) folderName = `shared-${parsed.slice(0, 8)}`;
 	});
 
 	async function localProject(historyUrl: string, entries: FsEntry[]) {
@@ -49,7 +53,7 @@
 	}
 
 	async function joinProject() {
-		if (joining || invitation.state !== 'valid') return;
+		if (joining || !invitation) return;
 		errorMessage = '';
 		const name = folderName.trim();
 		const path = parseFsPath('ensureDir', name);
@@ -65,7 +69,18 @@
 			joining = false;
 			return;
 		}
-		const existingProject = await localProject(invitation.historyUrl, entries.data);
+		const token = invitation;
+		if (accepted?.token !== token) {
+			try {
+				accepted = { token, ...(await projectAccess({ action: 'accept', token })) };
+			} catch (cause) {
+				errorMessage = cause instanceof Error ? cause.message : 'Unable to accept invitation.';
+				joining = false;
+				return;
+			}
+		}
+		const { historyUrl } = accepted;
+		const existingProject = await localProject(historyUrl, entries.data);
 		if (existingProject) {
 			await goto(resolve(`/games/${existingProject}`));
 			return;
@@ -86,10 +101,7 @@
 		if (existing) {
 			const config = await readProjectConfig(directory.data);
 			const pending = await readPendingJoin(directory.data);
-			if (
-				config?.historyUrl !== invitation.historyUrl &&
-				pending?.historyUrl !== invitation.historyUrl
-			) {
+			if (config?.historyUrl !== historyUrl && pending?.historyUrl !== historyUrl) {
 				errorMessage = `A project folder named "${name}" already exists.`;
 				joining = false;
 				return;
@@ -99,7 +111,7 @@
 		const opened = await startProject(
 			name,
 			{
-				joinHistoryUrl: invitation.historyUrl
+				joinHistoryUrl: historyUrl
 			},
 			() => goto(resolve(`/games/${name}`))
 		);
@@ -124,7 +136,11 @@
 			{#if !page.data.user}
 				<div class="space-y-3">
 					<p class="text-sm">Sign in before joining a shared project.</p>
-					<Button href={signInHref}>Sign in</Button>
+					<Button
+						href={signInHref}
+						onclick={() => sessionStorage.setItem('project-invitation', invitationInput)}
+						>Sign in</Button
+					>
 				</div>
 			{:else}
 				<div class="space-y-2">
@@ -135,7 +151,7 @@
 						placeholder="Paste a Digitable sharing link"
 						disabled={joining}
 					/>
-					{#if invitation.state === 'invalid'}
+					{#if invitationInput && !invitation}
 						<p class="text-destructive text-sm" role="alert">This project invitation is invalid.</p>
 					{/if}
 				</div>
@@ -144,16 +160,12 @@
 					<Input id="project-folder-name" bind:value={folderName} disabled={joining} />
 				</div>
 				<p class="text-muted-foreground text-sm">
-					Anyone signed in with this link can edit the project and its complete history.
+					Accept this invitation to edit the project and access its complete history.
 				</p>
 				{#if errorMessage}
 					<p class="text-destructive text-sm" role="alert">{errorMessage}</p>
 				{/if}
-				<Button
-					type="button"
-					disabled={joining || invitation.state !== 'valid'}
-					onclick={joinProject}
-				>
+				<Button type="button" disabled={joining || !invitation} onclick={joinProject}>
 					{joining ? 'Joining...' : 'Join project'}
 				</Button>
 			{/if}

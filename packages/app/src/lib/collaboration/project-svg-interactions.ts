@@ -1,8 +1,6 @@
-import type {
-	DocHandle,
-	DocHandleEphemeralMessagePayload,
-	PeerId
-} from '@automerge/automerge-repo';
+import { peerStateKey } from '@automerge/automerge-repo';
+import type { EphemeralMessagePayload } from '@automerge/automerge-repo-subduction';
+import type { ProjectHandle } from './project-network';
 import { decodeHeads, type UrlHeads } from '@automerge/automerge-repo';
 import type {
 	NodeId,
@@ -122,7 +120,7 @@ type InteractionMessage =
 
 type LocalHandoff = WireHandoff & { expiresAt: number };
 type PeerState = {
-	senderId: PeerId;
+	senderId: string;
 	snapshot: InteractionSnapshot;
 	receivedAt: number;
 	handoffSeenAt: Map<string, number>;
@@ -142,7 +140,7 @@ type ChannelRecord = {
 };
 
 export function createProjectSvgInteractions(
-	handle: DocHandle<ProjectDocument>
+	handle: ProjectHandle<ProjectDocument>
 ): ProjectSvgInteractions {
 	const instanceId = createInstanceId();
 	const peers = new Map<string, PeerState>();
@@ -343,7 +341,7 @@ export function createProjectSvgInteractions(
 		}
 	}
 
-	function receiveState(senderId: PeerId, next: InteractionSnapshot): void {
+	function receiveState(senderId: string, next: InteractionSnapshot): void {
 		if (next.instanceId === instanceId) return;
 		const now = Date.now();
 		const tombstone = tombstones.get(next.instanceId);
@@ -378,10 +376,9 @@ export function createProjectSvgInteractions(
 		notify();
 	}
 
-	function onMessage({
-		senderId,
-		message
-	}: DocHandleEphemeralMessagePayload<ProjectDocument>): void {
+	function onMessage(payload: EphemeralMessagePayload<ProjectDocument>): void {
+		const senderId = peerStateKey(payload);
+		const message = payload.message;
 		if (!isInteractionMessage(message)) return;
 		if (message.type === 'hello') {
 			broadcastState();

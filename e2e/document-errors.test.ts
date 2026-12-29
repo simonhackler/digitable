@@ -104,7 +104,7 @@ test('an absent optional SVG becomes a live document when the file is created', 
 
 test('a stale projection does not import the same playtest twice', async ({ page }) => {
 	const registry = '/western-cards/feedback/playtests.json';
-	const config = '/western-cards/.automerge/config.json';
+	const config = '/western-cards/.automerge/v3/config.json';
 	const route = '/app/games/western-cards/playtests';
 	const heading = page.getByRole('heading', { name: 'Playtests', exact: true });
 	await writeOpfsText(page, registry, '{"version":1,"playtests":[]}');

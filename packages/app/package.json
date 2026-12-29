@@ -21,11 +21,13 @@
 		"build-storybook": "storybook build"
 	},
 	"dependencies": {
-		"@automerge/automerge": "^3.4.1",
-		"@automerge/automerge-repo": "^2.6.0-alpha.3",
-		"@automerge/automerge-repo-network-broadcastchannel": "^2.6.0-alpha.3",
-		"@automerge/automerge-repo-network-websocket": "^2.6.0-alpha.3",
+		"@automerge/automerge": "^3.6.0",
+		"@automerge/automerge-repo": "3.0.0",
+		"@automerge/automerge-repo-subduction": "3.0.0",
+		"@automerge/automerge-repo-subduction-network-messagechannel": "3.0.0",
+		"@automerge/automerge-repo-subduction-network-websocket": "3.0.0",
 		"@automerge/prosemirror": "^0.2.0",
+		"@automerge/subduction": "0.29.0-automerge-repo-niceties.3",
 		"@aws-sdk/client-s3": "^3.1045.0",
 		"@chenglou/pretext": "0.0.3",
 		"@colyseus/schema": "^5.0.53",

@@ -41,9 +41,11 @@ function codeRuntime(): Plugin {
 
 export default defineConfig({
 	build: {
+		target: 'esnext',
 		sourcemap: true
 	},
 	optimizeDeps: {
+		exclude: ['@automerge/automerge', '@automerge/subduction'],
 		include: ['hash-wasm', 'typescript', 'elkjs/lib/elk-api.js']
 	},
 	server: {

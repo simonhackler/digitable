@@ -1,8 +1,6 @@
-import type {
-	DocHandle,
-	DocHandleEphemeralMessagePayload,
-	PeerId
-} from '@automerge/automerge-repo';
+import { peerStateKey } from '@automerge/automerge-repo';
+import type { EphemeralMessagePayload } from '@automerge/automerge-repo-subduction';
+import type { ProjectHandle } from './project-network';
 import type { ProjectDocument } from './model';
 
 const VERSION = 2;
@@ -71,8 +69,8 @@ type PresenceMessage =
 
 type PeerState = RemotePresenceState & { lastSeenAt: number };
 
-export function createProjectPresence(handle: DocHandle<ProjectDocument>): ProjectPresence {
-	const peers = new Map<PeerId, PeerState>();
+export function createProjectPresence(handle: ProjectHandle<ProjectDocument>): ProjectPresence {
+	const peers = new Map<string, PeerState>();
 	const listeners = new Set<(peers: RemotePresenceState[]) => void>();
 	let local: LocalPresenceState = {
 		participant: { displayName: 'Collaborator' },
@@ -105,10 +103,9 @@ export function createProjectPresence(handle: DocHandle<ProjectDocument>): Proje
 		} satisfies PresenceMessage);
 	}
 
-	function onMessage({
-		senderId,
-		message
-	}: DocHandleEphemeralMessagePayload<ProjectDocument>): void {
+	function onMessage(payload: EphemeralMessagePayload<ProjectDocument>): void {
+		const senderId = peerStateKey(payload);
+		const message = payload.message;
 		if (!isPresenceMessage(message)) return;
 		if (message.type === 'presence-hello') {
 			broadcastState();

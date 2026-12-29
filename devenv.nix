@@ -41,7 +41,7 @@
     else "${builtins.substring 0 50 branchSlug}-${builtins.substring 0 8 (builtins.hashString "sha256" branch)}";
   siteHost = "${branchLabel}.digitable.localhost";
   docsHost = "docs.${siteHost}";
-  studioOrigin = "http://${siteHost}";
+  studioOrigin = "http://${siteHost}" + lib.optionalString (!config.process.proxy.enable) ":${toString sitePort}";
   docsOrigin = "http://${docsHost}";
   googleClientId = builtins.getEnv "GOOGLE_CLIENT_ID";
   googleClientSecret = builtins.getEnv "GOOGLE_CLIENT_SECRET";
@@ -61,6 +61,7 @@
       handle /app/sync {
         forward_auth 127.0.0.1:${toString appPort} {
           uri /app/api/sync-auth
+          copy_headers X-Sync-Session
           header_up Connection ""
           header_up Upgrade ""
         }
@@ -383,6 +384,7 @@ in {
     };
 
     sync-server = {
+      after = ["db:migrate"];
       ports.http.allocate = 3030;
       exec = ''
         mkdir -p .devenv/state/automerge-sync

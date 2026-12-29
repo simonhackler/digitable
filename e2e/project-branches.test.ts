@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test';
+import { signUp } from './helpers/auth';
+import { joinProject } from './helpers/collaboration';
 import {
 	opfsEntryExists,
 	openOpfsSeedPage,
@@ -235,6 +237,36 @@ test('keeps branch edits isolated and opens complete historical checkpoints read
 	const rules = page.getByRole('textbox', { name: 'Game rules editor' });
 	await expect(rules).toContainText('Original rules');
 	await expect(rules).toHaveAttribute('aria-readonly', 'true');
+});
+
+test('shares an inactive branch after a cold reopen, even when the owner goes offline', async ({
+	page,
+	browser
+}, info) => {
+	const peer = await browser.newContext({ baseURL: info.project.use.baseURL });
+	try {
+		await signUp(page.request, 'Branch owner');
+		await signUp(peer.request, 'Branch editor');
+		await seedProject(page, 'cold-branch');
+		await page.getByRole('button', { name: 'Main', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Create branch' }).click();
+		await expect(page.getByRole('button', { name: 'Branch 1', exact: true })).toBeVisible();
+		await page.getByLabel('Game Description').fill('Branch-only change');
+		await page.getByRole('button', { name: 'Branch 1', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Main', exact: true }).click();
+		await expect(page.getByLabel('Game Description')).toHaveValue('Initial description');
+		await page.reload();
+		const editor = await peer.newPage();
+		await joinProject(page, editor, 'shared-branch');
+		await page.close();
+		await editor.getByRole('button', { name: 'Main', exact: true }).click();
+		await editor.getByRole('menuitem', { name: 'Branch 1', exact: true }).click();
+		await expect(editor.getByLabel('Game Description')).toHaveValue('Branch-only change', {
+			timeout: 15_000
+		});
+	} finally {
+		await peer.close();
+	}
 });
 
 test('merges a branch into its parent and checks the parent out', async ({ page }) => {

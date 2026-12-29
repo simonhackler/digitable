@@ -1,18 +1,13 @@
 import { updateText } from '@automerge/automerge-repo';
 import type { MemberMaterializer } from './materializer';
-import { isTextFileDocument, type ProjectMemberKind, type TextFileDocument } from './model';
+import { isTextFileDocument, type TextFileDocument } from './model';
 import { parseFeedbackRegistry } from './document-schemas';
 
 export function textFileMaterializer(
-	kind: Exclude<ProjectMemberKind, 'game-metadata' | 'component-data' | 'asset'>
+	kind: 'feedback-registry' | 'feedback-markdown' | 'code-flow'
 ): MemberMaterializer<TextFileDocument> {
 	function validate(source: string) {
 		if (kind === 'feedback-registry') parseFeedbackRegistry(source);
-		if (kind === 'table-setup') {
-			const xml = new DOMParser().parseFromString(source, 'image/svg+xml');
-			if (xml.getElementsByTagName('parsererror').length || xml.documentElement.localName !== 'svg')
-				throw new Error('setup/table.svg must contain valid SVG XML.');
-		}
 	}
 	return {
 		kind,

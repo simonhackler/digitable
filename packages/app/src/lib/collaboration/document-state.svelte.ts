@@ -23,7 +23,7 @@ export function createDocumentState<T>(
 		},
 		change(change: ChangeFn<T>) {
 			if (destroyed) throw new Error('Cannot change a destroyed Automerge document state.');
-			handle.change(change);
+			return handle.change(change);
 		},
 		destroy() {
 			if (destroyed) return;

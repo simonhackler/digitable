@@ -234,7 +234,7 @@
       dontFixup = true;
       outputHashAlgo = "sha256";
       outputHashMode = "recursive";
-      outputHash = "sha256-RaZOTBNlBGPtM6XQjGSA8beR+UBT6l122mbz3D4s1pY=";
+      outputHash = "sha256-mKTXWkBjCss6pkLxm+MDC6VdOhOxWgxcXn1Dxw41aQ0=";
 
       installPhase = ''
         runHook preInstall
@@ -279,7 +279,7 @@
       dontFixup = true;
       outputHashAlgo = "sha256";
       outputHashMode = "recursive";
-      outputHash = "sha256-VKJ09IavmXyR+s4bLK/Myk1HNtjm+JZ+cRduC3VyZQM=";
+      outputHash = "sha256-FlOzh1BQdPSCL9r8XRxSqIPXm+joS3eczplXSfEuQEI=";
 
       installPhase = ''
         runHook preInstall

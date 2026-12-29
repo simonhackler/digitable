@@ -1,5 +1,9 @@
 import { expect, test } from '@playwright/test';
 import {
+	parseAutomergeUrl,
+	type AutomergeUrl
+} from '../packages/app/node_modules/@automerge/automerge-repo/dist/entrypoints/fullfat.js';
+import {
 	openOpfsSeedPage,
 	readOpfsText,
 	saveOpfsStoragePreference,
@@ -102,24 +106,17 @@ test('details and rules remain usable while an unrelated asset document is unava
 	await expect(page.getByLabel('Game Description')).toHaveValue('Other project');
 
 	// Remove a real stored document after durable close. The remaining project must still open.
-	await page.evaluate(async () => {
-		const root = await navigator.storage.getDirectory();
-		const project = await root.getDirectoryHandle('partial');
-		const automerge = await project.getDirectoryHandle('.automerge');
-		const config = JSON.parse(
-			await (await (await automerge.getFileHandle('config.json')).getFile()).text()
-		);
-		const projection = Object.values(config.projections).find(
-			(value) => (value as { path: string }).path === 'assets/unavailable.png'
-		) as { url: string };
-		const key = Array.from(
-			new TextEncoder().encode(projection.url.slice('automerge:'.length)),
-			(byte) => byte.toString(16).padStart(2, '0')
-		).join('');
-		const storage = await automerge.getDirectoryHandle('storage');
-		const shard = await storage.getDirectoryHandle(key.slice(0, 2));
-		await shard.removeEntry(key, { recursive: true });
-	});
+	const dir = '/partial/.automerge/v3';
+	const config = JSON.parse(await readOpfsText(page, `${dir}/config.json`));
+	const asset = Object.values<{ path: string; url: AutomergeUrl }>(config.projections).find(
+		(entry) => entry.path === 'assets/unavailable.png'
+	)!;
+	const id = Buffer.from(parseAutomergeUrl(asset.url).binaryDocumentId).toString('hex');
+	const index = `${dir}/storage/index.json`;
+	const entries: [string, string][] = JSON.parse(await readOpfsText(page, index));
+	const remaining = entries.filter(([key]) => !key.includes(id));
+	expect(remaining.length).toBeLessThan(entries.length);
+	await writeOpfsText(page, index, JSON.stringify(remaining));
 	await page.goto('/app/games/partial');
 	await expect(page.getByLabel('Game Description')).toHaveValue('Available metadata');
 	await page.getByRole('link', { name: 'Rules', exact: true }).click();

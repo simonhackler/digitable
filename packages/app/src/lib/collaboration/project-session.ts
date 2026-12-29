@@ -1,3 +1,5 @@
+import { createProjectNetwork, loadProjectDocument, type ProjectRepo } from './project-network';
+import type { ProjectAccess } from './project-sharing';
 import type { FsChanges, FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { createProjectLoader } from './project-loader';
 import { openProjectDocuments } from './project-opening';
@@ -11,15 +13,12 @@ import {
 } from './required-documents.svelte';
 import { includesFsPath, pollDirectory } from '$lib/components/file-browser/adapters/watch';
 import {
-	Repo,
 	stringifyAutomergeUrl,
 	type AutomergeUrl,
 	type Doc,
 	type DocHandle,
-	type NetworkAdapterInterface,
 	type UrlHeads
 } from '@automerge/automerge-repo';
-import { BroadcastChannelNetworkAdapter } from '@automerge/automerge-repo-network-broadcastchannel';
 import { createProjectPresence, type ProjectPresence } from './project-presence';
 import {
 	createProjectSvgInteractions,
@@ -40,6 +39,7 @@ import {
 import {
 	AUTOMERGE_STORAGE_DIR,
 	PENDING_BOOTSTRAP_FILE,
+	PROJECT_CONFIG_FILE,
 	readPendingBootstrap,
 	readPendingJoin,
 	readProjectConfig,
@@ -53,7 +53,7 @@ import {
 } from './project-config';
 import { reconcileProjectFiles, type ReconciliationStatus } from './reconciler';
 import { encodeText, hashBytes, readFile, snapshotFile } from './filesystem';
-import { coalesceProjectSaves, FsDirStorageAdapter, hasStoredProjectData } from './storage-adapter';
+import { FsDirStorageAdapter } from './storage-adapter';
 import { withProjectLock } from './project-lock';
 import {
 	GAME_METADATA_MEMBER_ID,
@@ -197,39 +197,34 @@ export type ProjectSession = {
 	renameComponent(oldName: string, newName: string): Promise<Result<void, CollaborationError>>;
 	deleteComponent(name: string): Promise<Result<void, CollaborationError>>;
 	sync(): Promise<Result<void, CollaborationError>>;
+	setCloud(enabled: boolean): Promise<ProjectAccess>;
 	close(): Promise<Result<void, CollaborationError>>;
 };
 
 export type OpenProjectSessionOptions = {
-	network?: NetworkAdapterInterface[];
+	accountId?: string;
 	joinHistoryUrl?: AutomergeUrl;
 	onStatus?: (status: ReconciliationStatus) => void;
 	onBackground?: (status: { state: 'loading' | 'idle' | 'error'; message?: string }) => void;
 	initial?: ProjectInput[];
-	saveDebounceMs?: number;
 	checkpointId?: ProjectCheckpointId;
 	onBranchCheckout?: (branchId: ProjectBranchId) => void;
 };
 
 function createMemberReader(
-	repo: Repo,
+	repo: ProjectRepo,
 	current: () => ProjectGraph,
 	checkpoint?: ProjectCheckpoint
 ) {
-	const pending = new Map<AutomergeUrl, Promise<DocHandle<ProjectMemberDocument>>>();
 	return async (id: string, url: AutomergeUrl) => {
 		const retained = current().memberHandles.get(id);
 		// Checkpoint handles include fixed heads in .url. The graph stores the base URL.
 		if (retained && stringifyAutomergeUrl(retained.documentId) === url) return retained;
-		let source = pending.get(url);
-		if (!source) {
-			source = repo.find<ProjectMemberDocument>(url).finally(() => pending.delete(url));
-			pending.set(url, source);
-		}
+		const source = await loadProjectDocument<ProjectMemberDocument>(repo, url);
 		if (!checkpoint) return source;
 		const version = checkpoint.members[id];
 		if (!version || version.url !== url) throw new Error(`Checkpoint is missing member ${id}.`);
-		return (await source).view(version.heads);
+		return source.view(version.heads);
 	};
 }
 
@@ -346,7 +341,7 @@ export async function createProject(
 	const initial = inputs.some((input) => input.path === 'rules.md')
 		? inputs
 		: [...inputs, { path: 'rules.md' as const, data: '' }];
-	const opened = await openProjectSession(project, { initial, saveDebounceMs: 0 });
+	const opened = await openProjectSession(project, { initial });
 	if (opened.error) return opened;
 	return opened.data.close();
 }
@@ -355,13 +350,13 @@ export async function openProjectSession(
 	project: FsDir,
 	options: OpenProjectSessionOptions = {}
 ): Promise<Result<ProjectSession, CollaborationError>> {
-	let repo: Repo | undefined;
+	let repo: ProjectRepo | undefined;
 	let stopWatching: (() => void) | undefined;
 	const opened = await tryAsync({
 		try: async () => {
 			const storage = await project.ensureDir(AUTOMERGE_STORAGE_DIR);
 			if (storage.error) throw new Error(storage.error.message, { cause: storage.error });
-			const hadStoredData = await hasStoredProjectData(storage.data);
+			const adapter = new FsDirStorageAdapter(storage.data, project.name);
 			const pendingPaths = new Set<string>();
 			// A watch event invalidates the disk baseline, not the live document.
 			const ready = new Map<string, { url: string; revision: number }>();
@@ -375,7 +370,7 @@ export async function openProjectSession(
 					latest = Math.max(latest, revisions.get(parts.slice(0, index).join('/')) ?? 0);
 				return latest;
 			}
-			let rescan = hadStoredData;
+			let rescan = false;
 			let wake: (() => void) | undefined;
 			const changed = (paths: FsChanges) => {
 				revision += 1;
@@ -407,26 +402,53 @@ export async function openProjectSession(
 					stopWatching = await pollDirectory(project, changed, observation);
 				}
 			}
-			const projectRepo = new Repo({
-				storage: new FsDirStorageAdapter(storage.data, project.name),
-				network: options.network ?? [new BroadcastChannelNetworkAdapter()],
-				saveDebounceRate: options.saveDebounceMs
-			});
-			repo = projectRepo;
-			coalesceProjectSaves(projectRepo);
-
-			const { config, imported } = await withProjectLock(`bootstrap:${project.name}`, () =>
-				restoreOrCreateProject(
-					project,
-					projectRepo,
-					hadStoredData,
-					options.joinHistoryUrl,
-					options.initial,
-					(path) => {
-						pendingPaths.add(path);
+			const { config, imported, network } = await withProjectLock(
+				`bootstrap:${project.name}`,
+				async () => {
+					const [existing, pending, pendingJoin] = await Promise.all([
+						readProjectConfig(project),
+						readPendingBootstrap(project),
+						readPendingJoin(project)
+					]);
+					const history =
+						existing?.historyUrl ??
+						pending?.config?.historyUrl ??
+						pendingJoin?.historyUrl ??
+						options.joinHistoryUrl;
+					const hadStoredData = (await adapter.list('')).some(
+						(key) => key !== 'subduction/version'
+					);
+					rescan ||= hadStoredData;
+					const joining = Boolean(options.joinHistoryUrl || pendingJoin);
+					if (!history && !pending && hadStoredData) {
+						throw new Error(
+							`Project contains Automerge storage but is missing ${PROJECT_CONFIG_FILE}; refusing to create a new project identity.`
+						);
 					}
-				)
+					const network = await createProjectNetwork(
+						project,
+						adapter,
+						options.accountId,
+						history,
+						joining
+					);
+					repo = network.repo;
+					const result = await restoreOrCreateProject(
+						project,
+						network.repo,
+						{ existing, pending, pendingJoin },
+						hadStoredData,
+						options.joinHistoryUrl,
+						options.initial,
+						(path) => {
+							pendingPaths.add(path);
+						}
+					);
+					if (joining) await network.rememberJoin(result.config.historyUrl);
+					return { ...result, network };
+				}
 			);
+			const projectRepo = network.repo;
 			const opening = await openProjectDocuments(
 				project,
 				projectRepo,
@@ -438,6 +460,7 @@ export async function openProjectSession(
 				return createHistoricalProjectSession({ project, repo: projectRepo, ...opening, options });
 			}
 			const { historyHandle, branchId, repaired, checkingOut, createdRules } = opening;
+			network.backfill(historyHandle);
 			const lockId = config.historyUrl;
 			let graph = repaired.graph;
 			const find = createMemberReader(projectRepo, () => graph);
@@ -976,7 +999,7 @@ export async function openProjectSession(
 							graph.projectHandle,
 							graph.memberHandles
 						);
-					// Sync can replace the immutable document wrapper during flush
+					// Sync can replace the immutable document wrapper during a write
 					// without changing membership. Guard the version we validated.
 					const membership = graph.projectHandle.heads();
 					const current = projectIndex(graph.project);
@@ -1023,7 +1046,7 @@ export async function openProjectSession(
 							if (item.classification.kind !== 'asset') {
 								const handle = graph.memberHandles.get(existing);
 								if (!handle) throw new Error(`Project member ${item.path} is unavailable.`);
-								applyProjectMemberBytes(
+								await applyProjectMemberBytes(
 									item.classification.kind,
 									handle,
 									item.bytes,
@@ -1043,7 +1066,7 @@ export async function openProjectSession(
 						if (id === GAME_METADATA_MEMBER_ID && graph.project.members[id]) {
 							throw new Error('The project already has game metadata.');
 						}
-						const handle = projectRepo.create<ProjectMemberDocument>(item.seed.document);
+						const handle = await projectRepo.create<ProjectMemberDocument>(item.seed.document);
 						handles.set(id, handle);
 						changedIds.add(id);
 						if (existing) {
@@ -1051,7 +1074,7 @@ export async function openProjectSession(
 							continue;
 						}
 						if (item.seed.initialize) {
-							handle.change((document) => item.seed.initialize!(document), { message });
+							await handle.change(item.seed.initialize, { message });
 						}
 						const componentName = item.classification.componentName;
 						let componentId = componentName ? components.get(componentName) : undefined;
@@ -1070,13 +1093,11 @@ export async function openProjectSession(
 							...(componentId ? { componentId } : {})
 						});
 					}
-
-					await projectRepo.flush(Array.from(changedIds, (id) => handles.get(id)!.documentId));
 					if (!additions.size && !replacements.size) return;
 					if (!sameHeads(membership, graph.projectHandle.heads()))
 						throw new Error('Project membership changed while saving. Please retry.');
 					graph.memberHandles = handles;
-					graph.projectHandle.change(
+					await graph.projectHandle.change(
 						(root) => {
 							for (const [name, id] of createdComponents) root.components[id] = { name };
 							for (const [id, member] of additions) root.members[id] = member;
@@ -1087,7 +1108,7 @@ export async function openProjectSession(
 						},
 						{ message }
 					);
-					await projectRepo.flush([graph.projectHandle.documentId]);
+
 					graph = await resolveProjectGraph(projectRepo, graph.projectHandle, graph.memberHandles);
 					const created = new Map<string, ProjectProjection>();
 					for (const [id, { path, url }] of additions) {
@@ -1126,12 +1147,12 @@ export async function openProjectSession(
 			): Promise<void> {
 				const paths = new Set(Array.isArray(path) ? path : [path]);
 				if (paths.has('game.json')) throw new Error('Project metadata cannot be removed.');
-				await changeStructure((observed) => {
+				await changeStructure(async (observed) => {
 					const ids = Object.entries(observed.members)
 						.filter(([, member]) => paths.has(member.path as ProjectInputPath))
 						.map(([id]) => id);
 					if (!ids.length) return;
-					graph.projectHandle.change(
+					await graph.projectHandle.change(
 						(root) => {
 							for (const id of ids) {
 								if (
@@ -1154,7 +1175,7 @@ export async function openProjectSession(
 				});
 			}
 			async function changeStructure(
-				operation: (observed: ProjectDocument) => void,
+				operation: (observed: ProjectDocument) => Promise<void>,
 				renameFrom?: string
 			): Promise<void> {
 				const observed = graph.projectHandle.doc()!;
@@ -1190,8 +1211,8 @@ export async function openProjectSession(
 						)
 					)
 						throw new Error('The deck changed while it was being renamed. Try again.');
-					operation(observed);
-					await projectRepo.flush([graph.projectHandle.documentId]);
+					await operation(observed);
+
 					const repaired = await reconcileProjectProjection(
 						project,
 						projectRepo,
@@ -1212,6 +1233,7 @@ export async function openProjectSession(
 				name: project.name,
 				rootUrl: graph.projectHandle.url,
 				historyUrl: lockId,
+				setCloud: (enabled: boolean) => network.setCloud(historyHandle, enabled),
 				branchId,
 				readOnly: false,
 				canEditStructure: true,
@@ -1321,8 +1343,7 @@ export async function openProjectSession(
 							branchOperation(async () => {
 								await explicitCheckpointOperation(async () => {
 									await recordExplicitCheckpoint('Before branch switch');
-									checkoutProjectBranch(historyHandle, nextBranchId);
-									await projectRepo.flush([historyHandle.documentId]);
+									await checkoutProjectBranch(historyHandle, nextBranchId);
 								});
 							}),
 						catch: (cause) =>
@@ -1330,20 +1351,13 @@ export async function openProjectSession(
 					}),
 				renameBranch: (targetBranchId: ProjectBranchId, name: string) =>
 					tryAsync({
-						try: async () => {
-							renameProjectBranch(historyHandle, targetBranchId, name);
-							await projectRepo.flush([historyHandle.documentId]);
-						},
+						try: () => renameProjectBranch(historyHandle, targetBranchId, name),
 						catch: (cause) =>
 							CollaborationError.SynchronizationFailed({ project: project.name, cause })
 					}),
 				deleteBranch: (targetBranchId: ProjectBranchId) =>
 					tryAsync({
-						try: () =>
-							branchOperation(async () => {
-								deleteProjectBranch(historyHandle, targetBranchId);
-								await projectRepo.flush([historyHandle.documentId]);
-							}),
+						try: () => branchOperation(() => deleteProjectBranch(historyHandle, targetBranchId)),
 						catch: (cause) =>
 							CollaborationError.SynchronizationFailed({ project: project.name, cause })
 					}),
@@ -1386,7 +1400,7 @@ export async function openProjectSession(
 				renameComponent: (oldName: string, newName: string) =>
 					tryAsync({
 						try: () =>
-							changeStructure((observed) => {
+							changeStructure(async (observed) => {
 								const document = graph.project;
 								const component = Object.entries(observed.components).find(
 									([, value]) => value.name === oldName
@@ -1398,7 +1412,7 @@ export async function openProjectSession(
 								}
 								const source = `components/${oldName}`;
 								const target = `components/${newName}`;
-								graph.projectHandle.change(
+								await graph.projectHandle.change(
 									(root) => {
 										root.components[component[0]].name = newName;
 										for (const member of Object.values(root.members)) {
@@ -1415,14 +1429,14 @@ export async function openProjectSession(
 				deleteComponent: (name: string) =>
 					tryAsync({
 						try: () =>
-							changeStructure((observed) => {
+							changeStructure(async (observed) => {
 								const document = graph.project;
 								const component = Object.entries(observed.components).find(
 									([, value]) => value.name === name
 								);
 								if (!component || document.components[component[0]]?.name !== name)
 									throw new Error(`Component "${name}" was removed or renamed.`);
-								graph.projectHandle.change(
+								await graph.projectHandle.change(
 									(root) => {
 										for (const [id, member] of Object.entries(root.members)) {
 											if (member.componentId === component[0]) delete root.members[id];
@@ -1437,7 +1451,10 @@ export async function openProjectSession(
 					}),
 				sync: () =>
 					tryAsync({
-						try: synchronize,
+						try: async () => {
+							await synchronize();
+							await projectRepo.flush();
+						},
 						catch: (cause) =>
 							CollaborationError.SynchronizationFailed({ project: project.name, cause })
 					}),
@@ -1470,24 +1487,15 @@ export async function openProjectSession(
 							await finish(async () => checkpointPromise);
 							presence.close();
 							svgInteractions.close();
-							if (historyHandle.doc()?.checkedOutBranchId !== branchId) {
-								await loader.close();
-								await projectRepo.shutdown();
-								return;
+							if (historyHandle.doc()?.checkedOutBranchId === branchId) {
+								do {
+									checkpointDirty = false;
+									if (!(await finish(synchronize))) break;
+									await recordProjectCheckpoint(projectRepo, historyHandle, branchId, graph);
+								} while (checkpointDirty);
 							}
-							do {
-								checkpointDirty = false;
-								if (!(await finish(synchronize))) break;
-								await recordProjectCheckpoint(projectRepo, historyHandle, branchId, graph);
-							} while (checkpointDirty);
 							await loader.close();
-							// A rejected external file must not prevent leaving the project. Persist
-							// accepted documents without replacing that file or checkpointing it.
-							await projectRepo.flush([
-								historyHandle.documentId,
-								graph.projectHandle.documentId,
-								...Array.from(graph.memberHandles.values(), (handle) => handle.documentId)
-							]);
+							await projectRepo.flush();
 							await projectRepo.shutdown();
 						},
 						catch: (cause) =>
@@ -1529,7 +1537,7 @@ function createHistoricalProjectSession({
 	options
 }: {
 	project: FsDir;
-	repo: Repo;
+	repo: ProjectRepo;
 	historyHandle: DocHandle<ProjectHistoryDocument>;
 	branchId: ProjectBranchId;
 	graph: ProjectGraph;
@@ -1685,19 +1693,12 @@ function createHistoricalProjectSession({
 			}),
 		checkoutBranch: (nextBranchId) =>
 			tryAsync({
-				try: () =>
-					branchOperation(async () => {
-						checkoutProjectBranch(historyHandle, nextBranchId);
-						await repo.flush([historyHandle.documentId]);
-					}),
+				try: () => branchOperation(() => checkoutProjectBranch(historyHandle, nextBranchId)),
 				catch: (cause) => CollaborationError.SynchronizationFailed({ project: project.name, cause })
 			}),
 		renameBranch: (targetBranchId, name) =>
 			tryAsync({
-				try: async () => {
-					renameProjectBranch(historyHandle, targetBranchId, name);
-					await repo.flush([historyHandle.documentId]);
-				},
+				try: () => renameProjectBranch(historyHandle, targetBranchId, name),
 				catch: (cause) => CollaborationError.SynchronizationFailed({ project: project.name, cause })
 			}),
 		deleteBranch: () => readOnly<void>(),
@@ -1705,6 +1706,9 @@ function createHistoricalProjectSession({
 		commitMergeToParent: () => readOnly<ProjectCheckpointId>(),
 		renameComponent: () => readOnly<void>(),
 		deleteComponent: () => readOnly<void>(),
+		setCloud: async () => {
+			throw new Error('Open the current project to enable sharing.');
+		},
 		sync: () => tryAsync({ try: async () => undefined, catch: () => undefined as never }),
 		close: async () => {
 			if (closed) return { data: undefined, error: null };
@@ -1726,17 +1730,21 @@ function createHistoricalProjectSession({
 
 async function restoreOrCreateProject(
 	project: FsDir,
-	repo: Repo,
+	repo: ProjectRepo,
+	{
+		existing,
+		pending,
+		pendingJoin
+	}: {
+		existing?: ProjectConfig;
+		pending?: Awaited<ReturnType<typeof readPendingBootstrap>>;
+		pendingJoin?: Awaited<ReturnType<typeof readPendingJoin>>;
+	},
 	hadStoredData: boolean,
 	joinHistoryUrl?: AutomergeUrl,
 	initial?: ProjectInput[],
 	onInvalid?: (path: string, cause: unknown) => void
 ): Promise<{ config: ProjectConfig; imported?: ProjectGraph }> {
-	const [existing, pending, pendingJoin] = await Promise.all([
-		readProjectConfig(project),
-		readPendingBootstrap(project),
-		readPendingJoin(project)
-	]);
 	if (initial && (existing || hadStoredData))
 		throw new Error('Project already has Automerge documents.');
 	if (existing) {
@@ -1765,11 +1773,6 @@ async function restoreOrCreateProject(
 		await writeProjectConfig(project, pending.config);
 		await removePendingBootstrap(project);
 		return { config: pending.config };
-	}
-	if (!pending && hadStoredData) {
-		throw new Error(
-			'Project contains Automerge storage but is missing .automerge/config.json; refusing to create a new project identity.'
-		);
 	}
 
 	const sources = initial
@@ -1803,7 +1806,7 @@ async function restoreOrCreateProject(
 
 async function joinSharedProject(
 	project: FsDir,
-	repo: Repo,
+	repo: ProjectRepo,
 	historyUrl: AutomergeUrl,
 	pending: Awaited<ReturnType<typeof readPendingJoin>>
 ) {
@@ -1812,17 +1815,7 @@ async function joinSharedProject(
 	}
 	if (!pending) await writePendingJoin(project, { version: 1, historyUrl });
 
-	const controller = new AbortController();
-	const timeout = setTimeout(
-		() =>
-			controller.abort(
-				new Error('Could not find the shared project. Ask the owner to keep it open and try again.')
-			),
-		15_000
-	);
-	const historyHandle = await repo
-		.find<ProjectHistoryDocument>(historyUrl, { signal: controller.signal })
-		.finally(() => clearTimeout(timeout));
+	const historyHandle = await loadProjectDocument<ProjectHistoryDocument>(repo, historyUrl);
 	if (!isProjectHistoryDocument(historyHandle.doc())) {
 		throw new Error('The invitation does not point to a Digitable project history.');
 	}
@@ -1898,7 +1891,7 @@ function sameSources(left: Record<string, string>, right: Record<string, string>
 
 async function refreshProjectInventory(
 	project: FsDir,
-	repo: Repo,
+	repo: ProjectRepo,
 	graph: ProjectGraph,
 	config: ProjectConfig,
 	scanned: Awaited<ReturnType<typeof scanProjectFiles>>,
@@ -1966,7 +1959,7 @@ async function refreshProjectInventory(
 			additions.push({
 				id,
 				source,
-				handle: createProjectMemberHandle(repo, source)
+				handle: await createProjectMemberHandle(repo, source)
 			});
 			continue;
 		}
@@ -1983,7 +1976,7 @@ async function refreshProjectInventory(
 		replacements.push({
 			id,
 			source,
-			handle: createProjectMemberHandle(repo, source)
+			handle: await createProjectMemberHandle(repo, source)
 		});
 	}
 
@@ -2010,10 +2003,6 @@ async function refreshProjectInventory(
 
 	if (!additions.length && !replacements.length && !deletions.size)
 		return { ...repaired, retryPaths };
-	await repo.flush([
-		...additions.map(({ handle }) => handle.documentId),
-		...replacements.map(({ handle }) => handle.documentId)
-	]);
 	// Network changes are not serialized by the browser's filesystem lock.
 	// Discard this scan if its membership assumptions changed during I/O.
 	if (root.doc() !== current) {
@@ -2024,7 +2013,7 @@ async function refreshProjectInventory(
 			]
 		};
 	}
-	root.change(
+	await root.change(
 		(document) => {
 			const componentIds = new Map(
 				Object.entries(document.components).map(([id, component]) => [component.name, id])
@@ -2072,7 +2061,6 @@ async function refreshProjectInventory(
 		},
 		{ message: 'Reconcile project file inventory' }
 	);
-	await repo.flush([root.documentId]);
 
 	const loaded = new Map(graph.memberHandles);
 	for (const { id, handle } of [...additions, ...replacements]) loaded.set(id, handle);

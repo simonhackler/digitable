@@ -1,11 +1,5 @@
-import {
-	decodeHeads,
-	isValidAutomergeUrl,
-	type DocHandle,
-	type Repo,
-	type UrlHeads
-} from '@automerge/automerge-repo';
-import { hasHeads } from '@automerge/automerge';
+import { loadProjectDocument, type ProjectRepo, type ProjectHandle } from './project-network';
+import { isValidAutomergeUrl, type DocHandle, type UrlHeads } from '@automerge/automerge-repo';
 import { projectMemberCodec } from './project-member-codec';
 import {
 	GAME_METADATA_MEMBER_ID,
@@ -25,7 +19,7 @@ import {
 import { Err, trySync } from 'wellcrafted/result';
 
 export type ProjectGraph = {
-	projectHandle: DocHandle<ProjectDocument>;
+	projectHandle: ProjectHandle<ProjectDocument>;
 	project: ProjectDocument;
 	metadataHandle: DocHandle<GameMetadataDocument>;
 	memberHandles: Map<string, DocHandle<ProjectMemberDocument>>;
@@ -48,7 +42,7 @@ export function projectIndex(project: ProjectDocument): ReadonlyMap<string, stri
 }
 
 export async function createProjectGraph(
-	repo: Repo,
+	repo: ProjectRepo,
 	sources: ProjectFileSource[],
 	onInvalid?: (path: string, cause: unknown) => void
 ): Promise<ProjectGraph> {
@@ -78,7 +72,7 @@ export async function createProjectGraph(
 			continue;
 		}
 		const id = source.kind === 'game-metadata' ? GAME_METADATA_MEMBER_ID : projectMemberId();
-		const handle = createProjectMemberHandle(repo, source, parsed.data!);
+		const handle = await createProjectMemberHandle(repo, source, parsed.data!);
 		const componentId = source.componentName ? componentIds.get(source.componentName) : undefined;
 		members[id] = {
 			kind: source.kind,
@@ -90,43 +84,38 @@ export async function createProjectGraph(
 		memberHandles.set(id, handle);
 	}
 
-	const projectHandle = repo.create<ProjectDocument>({
+	const projectHandle = await repo.create<ProjectDocument>({
 		type: 'digitable-project',
 		schemaVersion: 2,
 		members,
 		components
 	});
-	await repo.flush([
-		projectHandle.documentId,
-		...Array.from(memberHandles.values(), (handle) => handle.documentId)
-	]);
+
 	return graphFromHandles(projectHandle, projectHandle.doc()!, memberHandles);
 }
 
-export function createProjectMemberHandle(
-	repo: Repo,
+export async function createProjectMemberHandle(
+	repo: ProjectRepo,
 	source: ProjectFileSource,
 	seed = source.seed()
-): DocHandle<ProjectMemberDocument> {
-	const handle = repo.create<ProjectMemberDocument>(seed.document);
-	if (seed.initialize) handle.change(seed.initialize, { message: `Import ${source.path}` });
+): Promise<DocHandle<ProjectMemberDocument>> {
+	const handle = await repo.create<ProjectMemberDocument>(seed.document);
+	if (seed.initialize) await handle.change(seed.initialize, { message: `Import ${source.path}` });
 	return handle;
 }
 
 export async function waitForRootHeads(
-	handle: DocHandle<ProjectDocument>,
+	handle: ProjectHandle<ProjectDocument>,
 	heads: UrlHeads
 ): Promise<void> {
-	if (sameHeads(handle.heads(), heads)) return;
-	const expected = decodeHeads(heads);
+	if (handle.hasHeads(heads)) return;
 	await new Promise<void>((resolve, reject) => {
 		const timeout = setTimeout(() => {
 			handle.off('heads-changed', check);
 			reject(new Error('Timed out waiting for the Automerge project root to synchronize.'));
 		}, 10_000);
 		const check = () => {
-			const document = handle.doc();
-			if (!document || !hasHeads(document, expected)) return;
+			if (!handle.hasHeads(heads)) return;
 			clearTimeout(timeout);
 			handle.off('heads-changed', check);
 			resolve();
@@ -137,8 +126,8 @@ export async function waitForRootHeads(
 }
 
 export async function resolveProjectGraph(
-	repo: Repo,
-	projectHandle: DocHandle<unknown>,
+	repo: ProjectRepo,
+	projectHandle: ProjectHandle<unknown>,
 	/** Omit for a complete graph. A map resolves only metadata and retained/explicitly loaded members. */
 	loaded?: ReadonlyMap<string, DocHandle<ProjectMemberDocument>>
 ): Promise<ProjectGraph> {
@@ -156,7 +145,7 @@ export async function resolveProjectGraph(
 					const handle =
 						loaded?.get(id)?.url === member.url
 							? loaded.get(id)!
-							: await repo.find<ProjectMemberDocument>(member.url);
+							: await loadProjectDocument<ProjectMemberDocument>(repo, member.url);
 					if (!isProjectMemberDocument(member.kind, handle.doc())) {
 						throw new Error(`Automerge project member ${member.path} has an unsupported format.`);
 					}
@@ -165,7 +154,7 @@ export async function resolveProjectGraph(
 		);
 		if (!sameHeads(heads, projectHandle.heads())) continue;
 		return graphFromHandles(
-			projectHandle as DocHandle<ProjectDocument>,
+			projectHandle as ProjectHandle<ProjectDocument>,
 			project,
 			new Map(resolved)
 		);
@@ -173,7 +162,7 @@ export async function resolveProjectGraph(
 }
 
 export async function resolveProjectGraphAtCheckpoint(
-	repo: Repo,
+	repo: ProjectRepo,
 	checkpoint: ProjectCheckpoint,
 	partial = false
 ): Promise<ProjectGraph> {
@@ -204,7 +193,7 @@ export async function resolveProjectGraphAtCheckpoint(
 }
 
 function graphFromHandles(
-	projectHandle: DocHandle<ProjectDocument>,
+	projectHandle: ProjectHandle<ProjectDocument>,
 	project: ProjectDocument,
 	memberHandles: Map<string, DocHandle<ProjectMemberDocument>>
 ): ProjectGraph {

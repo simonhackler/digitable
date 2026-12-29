@@ -29,13 +29,11 @@ async function closeContexts(contexts: BrowserContext[]) {
 	await Promise.all(contexts.map((context) => context.close()));
 }
 
-async function expectSyncSocket(page: import('@playwright/test').Page) {
-	const connected = await page.evaluate(
-		() =>
+async function canConnect(page: import('@playwright/test').Page, endpoint: string) {
+	return page.evaluate(
+		(endpoint) =>
 			new Promise<boolean>((resolve) => {
-				const url = new URL('/app/sync', window.location.href);
-				url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-				const socket = new WebSocket(url);
+				const socket = new WebSocket(endpoint);
 				socket.addEventListener(
 					'open',
 					() => {
@@ -45,12 +43,12 @@ async function expectSyncSocket(page: import('@playwright/test').Page) {
 					{ once: true }
 				);
 				socket.addEventListener('error', () => resolve(false), { once: true });
-			})
+			}),
+		endpoint
 	);
-	expect(connected).toBe(true);
 }
 
-test('syncs an authenticated project between isolated browser contexts', async ({
+test('requires membership even with a known URL and closes the editor socket on revocation', async ({
 	browser
 }, testInfo) => {
 	const baseURL = testInfo.project.use.baseURL as string;
@@ -72,41 +70,53 @@ test('syncs an authenticated project between isolated browser contexts', async (
 			})}\n`
 		);
 		await useBrowserStorage(firstPage);
-		await expectSyncSocket(firstPage);
+		const connections: string[] = [];
+		firstPage.on('websocket', (socket) => {
+			if (socket.url().includes('/app/sync')) connections.push(socket.url());
+		});
 		await firstPage.goto(`/app/games/${project}`);
 		await expect(firstPage.getByText('Edit Board Game')).toBeVisible();
-		const config = await readOpfsText(firstPage, `/${project}/.automerge/config.json`);
-
-		const second = await browser.newContext({
-			baseURL,
-			storageState: await first.storageState()
-		});
+		expect(connections).toEqual([]);
+		const { historyUrl } = JSON.parse(
+			await readOpfsText(firstPage, `/${project}/.automerge/v3/config.json`)
+		);
+		const second = await createAuthenticatedContext(browser, baseURL);
 		contexts.push(second);
 		const secondPage = await second.newPage();
-		await openOpfsSeedPage(secondPage);
-		await writeOpfsText(
-			secondPage,
-			`/${project}/game.json`,
-			`${JSON.stringify({
-				name: 'Automerge WebSocket',
-				minPlayers: 1,
-				maxPlayers: 4,
-				description: 'Initial description',
-				tags: []
-			})}\n`
+		const access = (data: object) =>
+			second.request.post('/app/api/project-access', {
+				data,
+				headers: { origin: baseURL }
+			});
+		expect((await access({ action: 'enable', historyUrl })).status()).toBe(403);
+		const opened = secondPage.waitForEvent('websocket', (socket) =>
+			socket.url().includes('/app/sync')
 		);
-		await writeOpfsText(secondPage, `/${project}/.automerge/config.json`, config);
-		await useBrowserStorage(secondPage);
-		await expectSyncSocket(secondPage);
-		await secondPage.goto(`/app/games/${project}`);
-		await expect(secondPage.getByText('Edit Board Game')).toBeVisible();
+		const invitation = await joinProject(firstPage, secondPage, 'editor');
+		const socket = await opened;
+		expect(socket.url()).toBe(connections[0]);
+		expect((await access({ action: 'invite', historyUrl })).status()).toBe(403);
+		expect(
+			(await access({ action: 'accept', token: new URL(invitation).hash.slice(1) })).status()
+		).toBe(403);
+		await firstPage.getByRole('button', { name: 'Share project' }).click();
+		await firstPage.getByRole('button', { name: 'Remove', exact: true }).click();
+		await expect.poll(() => socket.isClosed()).toBe(true);
+		expect(await canConnect(secondPage, socket.url())).toBe(false);
+		expect((await access({ action: 'enable', historyUrl })).status()).toBe(403);
+		expect(await canConnect(firstPage, socket.url())).toBe(true);
 
-		const description = 'Synchronized through the authenticated WebSocket server.';
-		await firstPage.getByLabel('Game Description').fill(description);
-		await firstPage.getByRole('main').getByRole('button', { name: 'Update', exact: true }).click();
-		await expect(async () => {
-			expect(await readOpfsText(secondPage, `/${project}/game.json`)).toContain(description);
-		}).toPass({ timeout: 5000 });
+		await firstPage.getByRole('button', { name: 'Create invitation' }).click();
+		const unused = await firstPage.getByLabel('Project sharing link').inputValue();
+		await firstPage.getByRole('button', { name: 'Stop sharing' }).click();
+		await expect(firstPage.getByRole('button', { name: 'Enable cloud sync' })).toBeVisible();
+		expect(await canConnect(firstPage, socket.url())).toBe(false);
+		expect(
+			(await access({ action: 'accept', token: new URL(unused).hash.slice(1) })).status()
+		).toBe(403);
+		await firstPage.reload();
+		await expect(firstPage.getByLabel('Game Description')).toHaveValue('Initial description');
+		expect(await opfsEntryExists(firstPage, `/${project}/.automerge/v3/cloud`)).toBe(false);
 	} finally {
 		await closeContexts(contexts);
 	}
@@ -232,43 +242,29 @@ test('rejects an unauthenticated sync WebSocket upgrade', async ({ browser }, te
 	const context = await browser.newContext({ baseURL: testInfo.project.use.baseURL as string });
 	try {
 		const page = await context.newPage();
-		await page.goto('/app/sign-in');
-		const rejected = await page.evaluate(
-			() =>
-				new Promise<boolean>((resolve) => {
-					const url = new URL('/app/sync', window.location.href);
-					url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-					const socket = new WebSocket(url);
-					socket.addEventListener('open', () => resolve(false), { once: true });
-					socket.addEventListener('error', () => resolve(true), { once: true });
-				})
-		);
-		expect(rejected).toBe(true);
+		await openOpfsSeedPage(page);
+		expect(await canConnect(page, `/app/sync?project=${'a'.repeat(32)}`)).toBe(false);
 	} finally {
 		await context.close();
 	}
 });
 
-test('resumes an interrupted first open with only the storage adapter ID', async ({ page }) => {
+test('resumes an interrupted first open with an empty storage index', async ({ page }) => {
 	await seedProjects(page);
-	const key = Buffer.from('storage-adapter-id').toString('hex');
-	await writeOpfsText(
-		page,
-		`/western-cards/.automerge/storage/73/${key}/value`,
-		crypto.randomUUID()
-	);
+	await writeOpfsText(page, '/western-cards/.automerge/v3/storage/index.json', '[]');
 
 	await page.goto('/app/games/western-cards');
 	await expect(page.getByRole('textbox', { name: 'Game Name' })).toHaveValue('Western Cards');
-	expect(await opfsEntryExists(page, '/western-cards/.automerge/config.json')).toBe(true);
+	expect(await opfsEntryExists(page, '/western-cards/.automerge/v3/config.json')).toBe(true);
 });
 
-test('protects other Automerge data in the adapter ID shard when config is missing', async ({
-	page
-}) => {
+test('protects stored Automerge documents when config is missing', async ({ page }) => {
 	await seedProjects(page);
-	const key = Buffer.from('saved-document').toString('hex');
-	await writeOpfsText(page, `/western-cards/.automerge/storage/73/${key}/value`, 'existing data');
+	await writeOpfsText(
+		page,
+		'/western-cards/.automerge/v3/storage/index.json',
+		JSON.stringify([['saved-document', crypto.randomUUID()]])
+	);
 
 	await page.goto('/app/games/western-cards');
 	await expect(page.getByText(/refusing to create a new project identity/)).toBeVisible();
@@ -276,6 +272,7 @@ test('protects other Automerge data in the adapter ID shard when config is missi
 
 test('bootstraps every recognized project file into Automerge', async ({ page }) => {
 	const project = 'automerge-all-files';
+	const configPath = `/${project}/.automerge/v3/config.json`;
 	await openOpfsSeedPage(page);
 	await writeOpfsText(
 		page,
@@ -310,7 +307,7 @@ test('bootstraps every recognized project file into Automerge', async ({ page })
 	await expect(page.getByText('Edit Board Game')).toBeVisible();
 
 	await expect
-		.poll(async () => JSON.parse(await readOpfsText(page, `/${project}/.automerge/config.json`)))
+		.poll(async () => JSON.parse(await readOpfsText(page, configPath)))
 		.toMatchObject({ version: 3 });
 	const expectedPaths = [
 		'assets/token.png',
@@ -326,7 +323,7 @@ test('bootstraps every recognized project file into Automerge', async ({ page })
 	await expect
 		.poll(
 			async () => {
-				const config = JSON.parse(await readOpfsText(page, `/${project}/.automerge/config.json`));
+				const config = JSON.parse(await readOpfsText(page, configPath));
 				return Object.values(config.projections)
 					.map((projection) => (projection as { path: string }).path)
 					.sort();
@@ -334,7 +331,7 @@ test('bootstraps every recognized project file into Automerge', async ({ page })
 			{ timeout: 15_000 }
 		)
 		.toEqual(expectedPaths);
-	const saved = JSON.parse(await readOpfsText(page, `/${project}/.automerge/config.json`));
+	const saved = JSON.parse(await readOpfsText(page, configPath));
 	const rules = Object.entries(saved.projections).find(
 		([, projection]) => (projection as { path: string }).path === 'rules.md'
 	);
@@ -343,8 +340,7 @@ test('bootstraps every recognized project file into Automerge', async ({ page })
 	await writeOpfsText(page, `/${project}/rules.md`, '# Externally updated rules\n');
 	await expect
 		.poll(async () => {
-			const updated = JSON.parse(await readOpfsText(page, `/${project}/.automerge/config.json`))
-				.projections[rulesId];
+			const updated = JSON.parse(await readOpfsText(page, configPath)).projections[rulesId];
 			return (
 				updated.hash !== (originalRules as { hash: string }).hash &&
 				updated.url === (originalRules as { url: string }).url
@@ -359,30 +355,23 @@ test('bootstraps every recognized project file into Automerge', async ({ page })
 	expect(asset).toBeDefined();
 	const [assetId, originalAsset] = asset!;
 	await writeBufferToOPFS(page, `/${project}/assets/token.png`, Buffer.from([9, 8, 7, 6, 5]));
-	await expect
-		.poll(async () => {
-			const updated = JSON.parse(await readOpfsText(page, `/${project}/.automerge/config.json`))
-				.projections[assetId];
-			return updated.url;
-		})
-		.not.toBe((originalAsset as { url: string }).url);
+	await expect(async () => {
+		const updated = JSON.parse(await readOpfsText(page, configPath)).projections[assetId];
+		expect(updated.url).not.toBe((originalAsset as { url: string }).url);
+	}).toPass({ timeout: 5000 });
 	expect(await readOpfsBytes(page, `/${project}/assets/token.png`)).toEqual([9, 8, 7, 6, 5]);
 
 	await writeOpfsText(page, `/${project}/components/tokens/front.svg`, '<svg id="tokens"></svg>\n');
 	await expect
 		.poll(async () => {
-			const updated = JSON.parse(await readOpfsText(page, `/${project}/.automerge/config.json`));
+			const updated = JSON.parse(await readOpfsText(page, configPath));
 			return Object.values(updated.projections).map(
 				(projection) => (projection as { path: string }).path
 			);
 		})
 		.toContain('components/tokens/front.svg');
-	const rootUrl = JSON.parse(
-		await readOpfsText(page, `/${project}/.automerge/config.json`)
-	).rootUrl;
+	const rootUrl = JSON.parse(await readOpfsText(page, configPath)).rootUrl;
 	await page.reload();
 	await expect(page.getByText('Edit Board Game')).toBeVisible();
-	expect(JSON.parse(await readOpfsText(page, `/${project}/.automerge/config.json`)).rootUrl).toBe(
-		rootUrl
-	);
+	expect(JSON.parse(await readOpfsText(page, configPath)).rootUrl).toBe(rootUrl);
 });
