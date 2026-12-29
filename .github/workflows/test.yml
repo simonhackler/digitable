@@ -28,6 +28,8 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    env:
+      DEV_RULES: 'false' # Exercise the broker-disabled path alongside rules-sandbox.
 
     steps:
       - name: Checkout code

@@ -70,6 +70,20 @@ Add `-d` to run in the background. Run `devenv down` before switching stacks.
 
 ### Local multiplayer
 
+On x86-64 Linux with KVM, `devenv up` and `devenv up app game-server` automatically
+start the `rules` process. Only the sandbox runs in a VM. The app uses your usual
+branch URL, accounts, projects, database and Garage bucket. The first start builds
+the VM image; subsequent starts reuse it. Check `devenv processes logs rules` for
+`rules isolation ready`.
+
+To publish as the project owner, choose **Share project → Enable cloud sync**, then
+**Playtests → Create Playtest → Play mode → Rules-based**. Keep the tab open until
+the build is queued. After editing rules, publish again to get a new invitation.
+
+On other platforms or without `/dev/kvm`, local play and freeform multiplayer still
+work. To skip the sandbox explicitly (for example, if you lack KVM permissions),
+use `DEV_RULES=false devenv up`. Use the same setting when running browser tests.
+
 With `devenv up app game-server` running, use a second terminal:
 
 ```sh

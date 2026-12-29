@@ -790,6 +790,7 @@
       studio = studioPackage;
       rules-broker = (import ../rules {inherit pkgs;}).broker;
       rules-boundary = import ./tests/rules.nix {inherit pkgs;};
+      rules-dev = import ./hosts/rules-dev.nix {inherit nixpkgs system;};
       rules-browser = (studioVm.extendModules {modules = [./tests/browser.nix];}).config.system.build.vm;
       rules-sandbox = import ./tests/rules.nix {
         inherit pkgs;

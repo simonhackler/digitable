@@ -213,8 +213,8 @@ corrupt or revoked artifacts block play. Never silently rebuild or upgrade.
 The author controls gameplay and intentional disclosure. Digitable controls
 execution, identities, resource limits and what the frontend can interpret.
 
-- Package the broker, runner and job roots with Nix. Expose the local stack
-  through `devenv up app game-server rules-sandbox` and exercise production
+- Package the broker, runner and job roots with Nix. Start the `rules` VM
+  automatically with `devenv up app game-server` on KVM and exercise production
   permissions and limits in the NixOS integration VM.
 - Use the [same-host NixOS profile](rules-sandbox.md#3-isolate-jobs-on-the-production-machine)
   from the first job: pinned `runsc` with `systrap`, `--network=none`,

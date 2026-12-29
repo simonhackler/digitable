@@ -1,4 +1,16 @@
-# Hosted rules in the Studio VM
+# Hosted rules in development
+
+On x86-64 Linux with KVM, start `devenv up app game-server`. Test the current
+branch URL with its normal app, sync server, game server and sandbox:
+
+```sh
+devenv shell -- bun run playwright test e2e/rules-publication.test.ts e2e/rules-submissions.test.ts
+```
+
+`devenv` sets `RULES_ENABLED` for the services and test runner. Set `DEV_RULES=false`
+on both commands to test the disabled path.
+
+## Standalone Studio VM
 
 On x86-64 Linux with KVM, initialize submodules and install the workspace
 dependencies, then run from the repository root:
