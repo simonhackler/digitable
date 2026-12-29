@@ -101,6 +101,18 @@ export async function waitForPixi(page: Page) {
 	await page.waitForFunction(() => Boolean((window as PixiBridgeWindow).__PIXI_E2E__));
 }
 
+export async function waitForHandCard(page: Page, count: number) {
+	const card = await page.waitForFunction(
+		(expected) => {
+			const hand = (window as PixiBridgeWindow).__PIXI_E2E__?.state().handCardIds;
+			return hand?.length === expected ? hand[0] : undefined;
+		},
+		count,
+		{ timeout: 15_000 }
+	);
+	return (await card.jsonValue())!;
+}
+
 export async function pixiState(page: Page): Promise<PixiPlayState> {
 	let lastError: unknown;
 	for (let attempt = 0; attempt < 3; attempt += 1) {

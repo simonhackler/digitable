@@ -120,7 +120,7 @@ gamesTest('game metadata reconciles through Automerge', async (page) => {
 	await page.goto('/app/games/western-cards');
 	await expect(page.getByText('Edit Board Game')).toBeVisible();
 	await expect
-		.poll(() => opfsEntryExists(page, '/western-cards/.automerge/config.json'))
+		.poll(() => opfsEntryExists(page, '/western-cards/.automerge/v3/config.json'))
 		.toBe(true);
 
 	const description = 'Metadata saved through the Automerge project session.';

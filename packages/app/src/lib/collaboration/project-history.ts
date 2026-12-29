@@ -1,4 +1,5 @@
-import type { DocHandle, Repo } from '@automerge/automerge-repo';
+import { loadProjectDocument, type ProjectRepo } from './project-network';
+import type { DocHandle } from '@automerge/automerge-repo';
 import { assert } from '$lib/utils/assert';
 import {
 	isProjectDocument,
@@ -33,11 +34,11 @@ import {
 export const MAIN_BRANCH_ID = 'main';
 
 export async function createProjectHistory(
-	repo: Repo,
+	repo: ProjectRepo,
 	graph: ProjectGraph
 ): Promise<DocHandle<ProjectHistoryDocument>> {
 	const checkpoint = await checkpointFromGraph(repo, MAIN_BRANCH_ID, graph, 'Initial project');
-	const handle = repo.create<ProjectHistoryDocument>({
+	return repo.create<ProjectHistoryDocument>({
 		type: 'digitable-project-history',
 		schemaVersion: 2,
 		checkedOutBranchId: MAIN_BRANCH_ID,
@@ -51,12 +52,10 @@ export async function createProjectHistory(
 		checkpoints: { [checkpoint.id]: checkpoint },
 		merges: {}
 	});
-	await repo.flush([handle.documentId]);
-	return handle;
 }
 
 export async function resolveBranchGraph(
-	repo: Repo,
+	repo: ProjectRepo,
 	historyHandle: DocHandle<ProjectHistoryDocument>,
 	branchId = historyHandle.doc()?.checkedOutBranchId,
 	loaded?: ProjectGraph['memberHandles']
@@ -66,7 +65,7 @@ export async function resolveBranchGraph(
 	assert(branch, `Project branch "${branchId}" does not exist.`);
 	if (branch.deletedAt !== undefined)
 		throw new Error(`Project branch "${branch.name}" was deleted.`);
-	const root = await repo.find<ProjectDocument>(branch.rootUrl);
+	const root = await loadProjectDocument<ProjectDocument>(repo, branch.rootUrl);
 	return {
 		branchId,
 		branch,
@@ -75,7 +74,7 @@ export async function resolveBranchGraph(
 }
 
 export async function recordProjectCheckpoint(
-	repo: Repo,
+	repo: ProjectRepo,
 	historyHandle: DocHandle<ProjectHistoryDocument>,
 	branchId: ProjectBranchId,
 	graph: ProjectGraph,
@@ -104,20 +103,20 @@ export async function recordProjectCheckpoint(
 			// predecessor checks while resolving the two immutable views.
 			if (historyHandle.doc() !== history) continue;
 
-			historyHandle.change(
+			await historyHandle.change(
 				(document) => {
 					document.checkpoints[checkpoint.id] ??= checkpoint;
 				},
 				{ message: `Record project checkpoint: ${checkpoint.message}` }
 			);
-			await repo.flush([historyHandle.documentId]);
+
 			return checkpoint.id;
 		}
 	});
 }
 
 export async function forkProjectCheckpoint(
-	repo: Repo,
+	repo: ProjectRepo,
 	historyHandle: DocHandle<ProjectHistoryDocument>,
 	checkpointId: ProjectCheckpointId,
 	name: string
@@ -130,26 +129,16 @@ export async function forkProjectCheckpoint(
 		throw new Error('The project root is unavailable at the selected checkpoint.');
 	}
 
-	const memberUrls = new Map<string, string>();
-	const memberHandles: DocHandle<ProjectMemberDocument>[] = [];
+	const project = structuredClone(rootAtCheckpoint) as ProjectDocument;
 	for (const [memberId, member] of Object.entries(checkpoint.members)) {
 		const source = await repo.find<ProjectMemberDocument>(member.url);
 		const view = source.view(member.heads);
 		if (!isProjectMemberDocument(member.kind, view.doc()))
 			throw new Error(`Project member ${member.path} is unavailable at the checkpoint.`);
-		if (member.kind === 'asset') {
-			memberUrls.set(memberId, member.url);
-			continue;
-		}
-		const clone = repo.clone(view);
-		memberUrls.set(memberId, clone.url);
-		memberHandles.push(clone);
+		project.members[memberId].url =
+			member.kind === 'asset' ? member.url : (await repo.clone(view)).url;
 	}
-
-	const project = structuredClone(rootAtCheckpoint) as ProjectDocument;
-	for (const [memberId, url] of memberUrls) project.members[memberId].url = url as never;
-	const root = repo.create<ProjectDocument>(project);
-	await repo.flush([root.documentId, ...memberHandles.map((handle) => handle.documentId)]);
+	const root = await repo.create<ProjectDocument>(project);
 
 	const branchId = crypto.randomUUID();
 	const createdAt = Date.now();
@@ -160,7 +149,7 @@ export async function forkProjectCheckpoint(
 		branchGraph,
 		`Fork ${name.trim() || 'Branch'}`
 	);
-	historyHandle.change(
+	await historyHandle.change(
 		(history) => {
 			history.branches[branchId] = {
 				name: name.trim() || 'Branch',
@@ -174,12 +163,12 @@ export async function forkProjectCheckpoint(
 		},
 		{ message: `Fork branch ${name.trim() || 'Branch'}` }
 	);
-	await repo.flush([historyHandle.documentId]);
+
 	return branchId;
 }
 
 export async function prepareProjectMerge(
-	repo: Repo,
+	repo: ProjectRepo,
 	historyHandle: DocHandle<ProjectHistoryDocument>,
 	branchId: ProjectBranchId
 ): Promise<ProjectMergePlan> {
@@ -243,7 +232,7 @@ export async function prepareProjectMerge(
 }
 
 export async function commitProjectMerge(
-	repo: Repo,
+	repo: ProjectRepo,
 	historyHandle: DocHandle<ProjectHistoryDocument>,
 	plan: ProjectMergePlan,
 	resolutions: ProjectMergeResolution[]
@@ -322,7 +311,7 @@ export async function commitProjectMerge(
 	);
 
 	const createdAt = Date.now();
-	historyHandle.change(
+	await historyHandle.change(
 		(document) => {
 			const currentSource = document.branches[plan.sourceBranchId];
 			const currentTarget = document.branches[plan.targetBranchId];
@@ -354,20 +343,20 @@ export async function commitProjectMerge(
 		},
 		{ message: `Merge ${sourceBranch.name} into ${targetBranch.name}` }
 	);
-	await repo.flush([historyHandle.documentId]);
+
 	return resultCheckpoint.id;
 }
 
-export function checkoutProjectBranch(
+export async function checkoutProjectBranch(
 	historyHandle: DocHandle<ProjectHistoryDocument>,
 	branchId: ProjectBranchId
-): void {
+): Promise<void> {
 	const branch = historyHandle.doc()?.branches[branchId];
 	assert(
 		branch && branch.deletedAt === undefined && branch.mergedAt === undefined,
 		'Branch is unavailable.'
 	);
-	historyHandle.change(
+	await historyHandle.change(
 		(history) => {
 			history.checkedOutBranchId = branchId;
 		},
@@ -375,26 +364,26 @@ export function checkoutProjectBranch(
 	);
 }
 
-export function renameProjectBranch(
+export async function renameProjectBranch(
 	historyHandle: DocHandle<ProjectHistoryDocument>,
 	branchId: ProjectBranchId,
 	name: string
-): void {
+): Promise<void> {
 	const trimmed = name.trim();
 	assert(trimmed, 'Branch name cannot be empty.');
-	historyHandle.change((history) => {
+	await historyHandle.change((history) => {
 		assert(history.branches[branchId], 'Branch does not exist.');
 		history.branches[branchId].name = trimmed;
 	});
 }
 
-export function deleteProjectBranch(
+export async function deleteProjectBranch(
 	historyHandle: DocHandle<ProjectHistoryDocument>,
 	branchId: ProjectBranchId
-): void {
+): Promise<void> {
 	const branch = historyHandle.doc()?.branches[branchId];
 	assert(branch?.parentBranchId, 'Main cannot be deleted.');
-	historyHandle.change((history) => {
+	await historyHandle.change((history) => {
 		const pending = [branchId];
 		while (pending.length) {
 			const current = pending.pop()!;
@@ -427,7 +416,7 @@ export function branchCheckpoints(
 }
 
 async function checkpointFromGraph(
-	repo: Repo,
+	repo: ProjectRepo,
 	branchId: ProjectBranchId,
 	graph: ProjectGraph,
 	message: string

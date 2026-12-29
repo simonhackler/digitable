@@ -80,7 +80,7 @@
 		{#if projectSession}
 			{#key projectSession.rootUrl}
 				<ProjectBranches session={projectSession} />
-				{#if user}
+				{#if user && !projectSession.readOnly}
 					<ShareProjectPopover session={projectSession} />
 				{/if}
 			{/key}

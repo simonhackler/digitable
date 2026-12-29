@@ -2,12 +2,12 @@ import { parseFsPath, type FsDir } from '$lib/components/file-browser/adapters/a
 import { isValidAutomergeUrl, type AutomergeUrl, type UrlHeads } from '@automerge/automerge-repo';
 import { readText, removeFile, writeFile } from './filesystem';
 
-export const AUTOMERGE_DIR = '.automerge';
-export const AUTOMERGE_STORAGE_DIR = '.automerge/storage';
-export const PROJECT_CONFIG_FILE = '.automerge/config.json';
-export const PENDING_BOOTSTRAP_FILE = '.automerge/pending-bootstrap.json';
-export const PENDING_JOIN_FILE = '.automerge/pending-join.json';
-const PENDING_MATERIALIZATION_DIR = '.automerge/pending-materialization';
+export const AUTOMERGE_DIR = '.automerge/v3';
+export const AUTOMERGE_STORAGE_DIR = `${AUTOMERGE_DIR}/storage`;
+export const PROJECT_CONFIG_FILE = `${AUTOMERGE_DIR}/config.json`;
+export const PENDING_BOOTSTRAP_FILE = `${AUTOMERGE_DIR}/pending-bootstrap.json`;
+export const PENDING_JOIN_FILE = `${AUTOMERGE_DIR}/pending-join.json`;
+const PENDING_MATERIALIZATION_DIR = `${AUTOMERGE_DIR}/pending-materialization`;
 
 export type MaterializedState = {
 	heads: UrlHeads;

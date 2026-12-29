@@ -34,7 +34,11 @@
 	let isSubmitting = $state(false);
 	const isCreateMode = $derived(page.url.searchParams.has('gameName'));
 	const saveStatus = $derived(
-		projectState.reconciliation.state === 'syncing' ? 'Saving locally' : 'Saved locally'
+		projectState.reconciliation.state === 'error'
+			? 'Save failed'
+			: projectState.reconciliation.state === 'syncing'
+				? 'Saving locally'
+				: 'Saved locally'
 	);
 
 	function changeText(field: 'name' | 'description', value: string) {

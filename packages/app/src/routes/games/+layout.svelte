@@ -22,7 +22,6 @@
 	import { page } from '$app/state';
 	import {
 		createPresenceSurfaceRegistry,
-		createProjectNetwork,
 		createDocumentState,
 		createProjectPresenceState,
 		openProjectSession,
@@ -100,8 +99,7 @@
 		if (directory.error) return directory;
 		const options: OpenProjectSessionOptions = {
 			...input,
-			network: createProjectNetwork(window.location.href, Boolean(page.data.user)),
-			saveDebounceMs: 0
+			accountId: page.data.user?.id
 		};
 		const opened = await openProjectSession(directory.data, options);
 		if (opened.error) return opened;
@@ -244,8 +242,7 @@
 			? Promise.resolve(Ok(transfer.session))
 			: openProjectSession(projectDir!.data, {
 					...events,
-					network: createProjectNetwork(window.location.href, Boolean(page.data.user)),
-					saveDebounceMs: 0,
+					accountId: page.data.user?.id,
 					checkpointId: activeCheckpointId
 				});
 		const completion = pending.then(async (opened) => {

@@ -34,7 +34,7 @@
 		presenceRegionId = 'markdown-editor',
 		presenceSpace = 'box',
 		view = $bindable<EditorView | undefined>(),
-		state = $bindable<EditorState | undefined>(),
+		state: boundState = $bindable<EditorState | undefined>(),
 		onchange,
 		readonly = false
 	}: {
@@ -52,6 +52,7 @@
 		id: () => presenceRegionId,
 		space: () => presenceSpace
 	});
+	let saveError = $state('');
 
 	function editorInputRules(): Plugin {
 		const schema = markdownSchemaAdapter.schema;
@@ -74,10 +75,25 @@
 	}
 
 	function mountEditor(root: HTMLDivElement) {
-		const initialized = handle
-			? init(handle as unknown as ProseMirrorDocHandle<unknown>, ['content'], {
-					schemaAdapter: markdownSchemaAdapter
-				})
+		const source = handle;
+		const initialized = source
+			? init(
+					{
+						doc: () => source.doc(),
+						on: source.on.bind(source),
+						off: source.off.bind(source),
+						change: (change: A.ChangeFn<MarkdownFileDocument>) => {
+							void source.change(change).catch(() => {
+								saveError = 'Could not save your rules locally. Reopen this project.';
+								editor.setProps({ editable: () => false });
+							});
+						}
+					} as unknown as ProseMirrorDocHandle<unknown>,
+					['content'],
+					{
+						schemaAdapter: markdownSchemaAdapter
+					}
+				)
 			: { schema: markdownSchemaAdapter.schema, pmDoc: parseMarkdown(initialMarkdown) };
 		const plugins = [
 			editorInputRules(),
@@ -107,12 +123,12 @@
 			dispatchTransaction(transaction) {
 				const next = editor.state.apply(transaction);
 				editor.updateState(next);
-				state = next;
+				boundState = next;
 				if (transaction.docChanged && !handle) onchange?.(serializeMarkdownNode(next.doc));
 			}
 		});
 		view = editor;
-		state = editor.state;
+		boundState = editor.state;
 		let destroyed = false;
 		const recover = () => {
 			queueMicrotask(() => {
@@ -123,7 +139,7 @@
 				if (editor.state.doc.eq(expected)) return;
 				const next = EditorState.create({ schema: initialized.schema, doc: expected, plugins });
 				editor.updateState(next);
-				state = next;
+				boundState = next;
 			});
 		};
 		handle?.on('change', recover);
@@ -137,6 +153,7 @@
 	}
 </script>
 
+{#if saveError}<p class="text-destructive" role="alert">{saveError}</p>{/if}
 <div
 	class="markdown-editor min-h-full outline-none"
 	{@attach presenceRegion}

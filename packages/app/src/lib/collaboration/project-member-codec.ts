@@ -152,16 +152,16 @@ export function serializeProjectMember(
 	return projectMemberCodec(kind).serialize(document);
 }
 
-export function applyProjectMemberBytes(
+export async function applyProjectMemberBytes(
 	kind: ProjectMemberKind,
 	handle: DocHandle<ProjectMemberDocument>,
 	bytes: Uint8Array,
 	context: MaterializerContext,
 	message: string
-): void {
+): Promise<void> {
 	const codec = projectMemberCodec(kind);
 	if (!codec.mutable) throw new Error(`Automerge ${kind} documents are immutable.`);
-	handle.change((document) => codec.apply(document, bytes, context), { message });
+	await handle.change((document) => codec.apply(document, bytes, context), { message });
 }
 
 export function seedProjectMember(
