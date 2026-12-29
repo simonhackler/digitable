@@ -57,6 +57,8 @@
       "packages/db"
       "packages/docs"
       "packages/game-server"
+      "packages/project"
+      "packages/rules-protocol"
       "packages/rules-runtime"
       "packages/sync-server"
       "packages/svgeditor"
@@ -133,6 +135,8 @@
       dirs = [
         "packages/auth"
         "packages/db"
+        "packages/project"
+        "packages/rules-protocol"
         "packages/rules-runtime"
         "packages/svgeditor"
         "packages/table"
@@ -158,6 +162,7 @@
       dirs = [
         "packages/db"
         "packages/game-server"
+        "packages/rules-protocol"
         "packages/rules-runtime"
         "packages/table"
       ];
@@ -170,6 +175,8 @@
     syncServerSource = mkSource {
       name = "digitable-sync-server-source";
       dirs = [
+        "packages/project"
+        "packages/svgeditor"
         "packages/sync-server"
       ];
       files = [
@@ -186,6 +193,8 @@
         "packages/auth"
         "packages/db"
         "packages/game-server"
+        "packages/project"
+        "packages/rules-protocol"
         "packages/rules-runtime"
         "packages/svgeditor"
         "packages/table"
@@ -234,7 +243,7 @@
       dontFixup = true;
       outputHashAlgo = "sha256";
       outputHashMode = "recursive";
-      outputHash = "sha256-mKTXWkBjCss6pkLxm+MDC6VdOhOxWgxcXn1Dxw41aQ0=";
+      outputHash = "sha256-m6sA4QsRUd27hk7LYMck3SLfv9iYqNXNlJ9NxCw8cEg=";
 
       installPhase = ''
         runHook preInstall
@@ -279,7 +288,7 @@
       dontFixup = true;
       outputHashAlgo = "sha256";
       outputHashMode = "recursive";
-      outputHash = "sha256-FlOzh1BQdPSCL9r8XRxSqIPXm+joS3eczplXSfEuQEI=";
+      outputHash = "sha256-mmeX2nhus/SIOZZXOaD0aaAbURIDGcTMV0LZDO1crJE=";
 
       installPhase = ''
         runHook preInstall
@@ -411,7 +420,7 @@
       '';
     };
 
-    rulesWorkspaceDirs = ["boardgame.io" "packages/rules-runtime" "packages/table" "projects/western-cards"];
+    rulesWorkspaceDirs = ["boardgame.io" "packages/rules-protocol" "packages/rules-runtime" "packages/table" "projects/western-cards"];
 
     gameServerPackage = pkgs.stdenv.mkDerivation {
       pname = "digitable-game-server";
@@ -478,6 +487,8 @@
 
         ${setupNodeModules {
         packageNodeModuleDirs = [
+          "packages/project"
+          "packages/svgeditor"
           "packages/sync-server"
         ];
       }}
@@ -492,6 +503,8 @@
 
         mkdir -p $out/packages/sync-server
         cp packages/sync-server/package.json $out/packages/sync-server/package.json
+        cp packages/sync-server/tsconfig.json $out/packages/sync-server/tsconfig.json
+        cp -r packages/sync-server/src $out/packages/sync-server/src
         cp packages/sync-server/tsconfig.json $out/packages/sync-server/tsconfig.json
         cp -r packages/sync-server/build $out/packages/sync-server/build
 
@@ -531,6 +544,7 @@
           "packages/auth"
           "packages/db"
           "packages/game-server"
+          "packages/project"
           "packages/svgeditor"
         ];
       }}
@@ -628,6 +642,8 @@
         cp -r ${appPackage}/packages/app/build $out/packages/app/build
         cp -r packages/auth $out/packages/auth
         cp -r packages/db $out/packages/db
+        cp -r packages/project $out/packages/project
+        cp -r packages/rules-protocol $out/packages/rules-protocol
         cp -r packages/rules-runtime $out/packages/rules-runtime
         cp -r packages/table $out/packages/table
         cp -r projects $out/projects
@@ -638,6 +654,8 @@
         cp -r ${gameServerPackage}/packages/game-server/src $out/packages/game-server/src
         cp -r ${gameServerPackage}/packages/game-server/build $out/packages/game-server/build
         cp ${syncServerPackage}/packages/sync-server/package.json $out/packages/sync-server/package.json
+        cp ${syncServerPackage}/packages/sync-server/tsconfig.json $out/packages/sync-server/tsconfig.json
+        cp -r ${syncServerPackage}/packages/sync-server/src $out/packages/sync-server/src
         cp ${syncServerPackage}/packages/sync-server/tsconfig.json $out/packages/sync-server/tsconfig.json
         cp -r ${syncServerPackage}/packages/sync-server/build $out/packages/sync-server/build
         cp -r packages/svgeditor $out/packages/svgeditor
@@ -734,10 +752,52 @@
       studioDomain = studioProdDomain;
       extraModules = studioDiskoModules;
     };
+
+    # Keep trusted reference code and the game-server harness out of the
+    # deployed package. Use the same built engine, workspaces and dependency
+    # graph as the services being exercised.
+    rulesReference = pkgs.runCommand "rules-reference" {
+      nativeBuildInputs = [bunPackage pkgs.nodejs pkgs.deno];
+    } ''
+      mkdir -p "$out"/{fixtures,e2e/fixtures,packages/game-server/test}
+      cd "$out"
+      ln -s ${studioPackage}/{node_modules,boardgame.io} .
+      ln -s ${studioPackage}/packages/{rules-runtime,rules-protocol,table} packages/
+      ln -s ${studioPackage}/packages/game-server/{src,node_modules,tsconfig.json,package.json} packages/game-server/
+      cp ${../../packages/game-server/test/broker.ts} packages/game-server/test/broker.ts
+      cp ${../../e2e/rules-runtime.ts} e2e/rules-runtime.ts
+      cp ${../../e2e/fixtures/crazy-eights-runtime.ts} e2e/fixtures/crazy-eights-runtime.ts
+      cp ${../../e2e/fixtures/western-runtime.ts} e2e/fixtures/western-runtime.ts
+      cp -r ${studioPackage}/projects .
+      chmod -R u+w projects
+      mkdir -p projects/{crazy-eights/{components/playing,setup},western-cards/components/western}
+      cp ${../../projects/crazy-eights/game.ts} projects/crazy-eights/game.ts
+      cp ${../../projects/crazy-eights/setup/setup.generated.ts} projects/crazy-eights/setup/setup.generated.ts
+      cp ${../../projects/crazy-eights/components/playing/data.csv} projects/crazy-eights/components/playing/data.csv
+      cp ${../../projects/western-cards/components/western/data.csv} projects/western-cards/components/western/data.csv
+      export HOME="$TMPDIR" RULES_FIXTURES="$out/fixtures" DENO_NO_UPDATE_CHECK=1
+      bun run e2e/rules-runtime.ts ${pkgs.deno}/bin/deno
+      cd packages/game-server
+      ./node_modules/.bin/tsx test/broker.ts reference "$RULES_FIXTURES"
+    '';
   in {
     packages.${system} = {
       default = studioPackage;
       studio = studioPackage;
+      rules-broker = (import ../rules {inherit pkgs;}).broker;
+      rules-boundary = import ./tests/rules.nix {inherit pkgs;};
+      rules-sandbox = import ./tests/rules.nix {
+        inherit pkgs;
+        studio = {
+          reference = rulesReference;
+          sops = sops-nix.nixosModules.sops;
+          args = {
+            inherit adminPublicKeys appPort bunPackage gameServerPort gameServerPublicPort studioPackage studioPort syncServerPort;
+            enableAppSecrets = false;
+            studioDomain = "localhost";
+          };
+        };
+      };
     };
 
     nixosConfigurations = {

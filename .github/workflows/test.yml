@@ -7,6 +7,25 @@ on:
     branches: [main, develop]
 
 jobs:
+  rules-sandbox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - name: Require KVM
+        run: |
+          test -c /dev/kvm
+          sudo chmod 0666 /dev/kvm
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+            max-jobs = 2
+      - name: Test rules isolation and hosted execution
+        run: nix build -L --no-link "git+file://$PWD?dir=infrastructure/nix&submodules=1#rules-sandbox"
+
   test:
     runs-on: ubuntu-latest
 
