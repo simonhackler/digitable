@@ -118,6 +118,9 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 
 		this.privateRoomId = options.privateRoomId;
 		this.playtestId = options.playtestId;
+		// Colyseus starts its patch timer before awaiting onCreate.
+		super.onCreate();
+		this.state.phase = 'lobby';
 		const setup = await getPlaytestSetup(this.playtestId, this.privateRoomId);
 		if (!setup) throw new ServerError(403, 'Invalid playtest room');
 		if (setup.legacy) throw new ServerError(503, 'Rules migration required');
@@ -139,8 +142,6 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 		this.passwordHash = password ? hashPassword(password) : null;
 		this.maxClients = maxPlayers;
 
-		super.onCreate();
-		this.state.phase = 'lobby';
 		this.state.roomName = roomName;
 		this.state.minPlayers = minPlayers;
 		this.state.maxPlayers = maxPlayers;
