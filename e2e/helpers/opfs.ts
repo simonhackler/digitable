@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { projectFiles } from './fixtures';
+import { playProjectFiles, projectFiles } from './fixtures';
 
 export async function writeBufferToOPFS(page: Page, dest: string, buf: Buffer) {
 	await writeFilesToOPFS(page, [{ dest, base64: buf.toString('base64') }]);
@@ -49,9 +49,14 @@ async function writeFilesToOPFS(page: Page, files: Array<{ dest: string; base64:
 export async function seedProjectFiles(
 	page: Page,
 	projectName: string,
-	options?: { includeFileAssets?: boolean }
+	options?: { includeFileAssets?: boolean | 'preview' }
 ) {
-	await writeFilesToOPFS(page, await projectFiles(projectName, options?.includeFileAssets ?? true));
+	const assets = options?.includeFileAssets ?? true;
+	const files =
+		assets === 'preview'
+			? await playProjectFiles(page, projectName)
+			: await projectFiles(projectName, assets);
+	await writeFilesToOPFS(page, files);
 }
 
 export async function useBrowserStorage(page: Page) {

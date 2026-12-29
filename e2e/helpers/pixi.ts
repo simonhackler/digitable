@@ -101,25 +101,42 @@ export async function waitForPixi(page: Page) {
 	await page.waitForFunction(() => Boolean((window as PixiBridgeWindow).__PIXI_E2E__));
 }
 
-export async function pixiState(page: Page): Promise<PixiPlayState> {
-	let lastError: unknown;
+async function readPixi<T>(page: Page, read: () => T | undefined): Promise<T> {
+	// Most reads already have a live bridge. Wait only on initial load or reload.
 	for (let attempt = 0; attempt < 3; attempt += 1) {
 		try {
-			await waitForPixi(page);
-			return await page.evaluate(() => (window as PixiBridgeWindow).__PIXI_E2E__!.state());
+			if (attempt > 0) await waitForPixi(page);
+			const value = await page.evaluate(read);
+			if (value !== undefined) return value;
 		} catch (error) {
-			lastError = error;
-			const message = error instanceof Error ? error.message : String(error);
 			if (
-				!message.includes('Execution context was destroyed') &&
-				!message.includes('__PIXI_E2E__')
+				attempt === 2 ||
+				!(error instanceof Error && error.message.includes('Execution context was destroyed'))
 			) {
 				throw error;
 			}
-			await page.waitForTimeout(100);
 		}
 	}
-	throw lastError;
+	throw new Error('Pixi bridge disappeared while reading state');
+}
+
+export function pixiState(page: Page) {
+	return readPixi(page, () => (window as PixiBridgeWindow).__PIXI_E2E__?.state());
+}
+
+export function pixiHand(page: Page) {
+	return readPixi(page, () => (window as PixiBridgeWindow).__PIXI_E2E__?.state().handCardIds);
+}
+
+export async function waitForPixiHand(page: Page, size: number) {
+	let hand: string[] = [];
+	await expect
+		.poll(async () => {
+			hand = await pixiHand(page);
+			return hand;
+		})
+		.toHaveLength(size);
+	return hand;
 }
 
 export async function pixiClick(page: Page, id: string) {
@@ -139,19 +156,20 @@ export async function pixiDragTo(
 	target: { x: number; y: number },
 	options: { key?: string } = {}
 ) {
-	const point = await pixiPoint(page, id);
 	const canvas = page.locator('canvas');
 	await expect(canvas).toBeVisible();
-	const box = await canvas.boundingBox();
+	const { point, x, y } = await canvas.evaluate((element, targetId) => {
+		const point = (window as PixiBridgeWindow).__PIXI_E2E__!.clickPoint(targetId);
+		const { x, y } = element.getBoundingClientRect();
+		return { point, x, y };
+	}, id);
+	if (!point) throw new Error(`No Pixi click point found for "${id}"`);
 
-	if (!box) {
-		throw new Error('Canvas is not visible');
-	}
-
-	await page.mouse.move(box.x + point.x, box.y + point.y);
+	await page.mouse.move(x + point.x, y + point.y);
 	if (options.key) await page.keyboard.down(options.key);
 	await page.mouse.down();
-	await page.mouse.move(box.x + target.x, box.y + target.y, { steps: 12 });
+	// Cross the drag threshold, move the lifted card, then reach the drop target.
+	await page.mouse.move(x + target.x, y + target.y, { steps: 3 });
 	await page.mouse.up();
 	if (options.key) await page.keyboard.up(options.key);
 }
