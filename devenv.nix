@@ -58,6 +58,10 @@
     http://${siteHost}:${toString sitePort}, http://127.0.0.1:${toString sitePort}, http://localhost:${toString sitePort} {
       encode zstd gzip
 
+      handle /app/api/internal/* {
+        respond 404
+      }
+
       handle /app/sync {
         forward_auth 127.0.0.1:${toString appPort} {
           uri /app/api/sync-auth
@@ -327,13 +331,27 @@ in {
   };
 
   tasks."test:timeline" = {
-    exec = "bun run --cwd packages/game-server mocha -r tsx test/timeline_test.ts --exit";
+    exec = "bun run --cwd packages/game-server mocha -r tsx test/timeline_test.ts test/submissions_test.ts --exit";
     showOutput = true;
     before = [ "test:rules-runtime" ];
   };
 
   tasks."test:rules-runtime" = {
-    exec = "bun run e2e/rules-runtime.ts ${lib.getExe pkgs.deno}";
+    exec = ''
+      set -eu
+      export RULES_FIXTURES="''${RULES_FIXTURES:-${config.env.DEVENV_STATE}/rules-fixtures}"
+      mkdir -p "$RULES_FIXTURES"
+      bun run e2e/rules-runtime.ts ${lib.getExe pkgs.deno}
+      bun run --cwd packages/game-server tsx test/broker.ts reference "$RULES_FIXTURES"
+      bun test packages/rules-protocol/test
+      bun run --filter=@svg-table/sync-server test
+    '';
+    showOutput = true;
+    before = [ "test:rules-recovery" ];
+  };
+
+  tasks."test:rules-recovery" = {
+    exec = ''bun run --cwd packages/game-server tsx test/recovery.ts "''${RULES_FIXTURES:-${config.env.DEVENV_STATE}/rules-fixtures}"'';
     showOutput = true;
     before = [ "test:e2e" ];
   };

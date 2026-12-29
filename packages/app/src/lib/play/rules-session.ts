@@ -185,14 +185,12 @@ export function connectRules(options: Options) {
 		leave: () => hand.transition(animator, false),
 		enter: () => hand.transition(animator, true)
 	});
-	const rejected = room.onRejected(update);
 	update();
 	return {
 		...transitions,
 		destroy() {
 			unbind();
 			unsubscribe();
-			rejected();
 			transitions.destroy();
 			for (const pending of textures.values()) void pending.then((value) => value.destroy(true));
 			textures.clear();

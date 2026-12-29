@@ -11,6 +11,9 @@
 	} from '$lib/playtests/feedback';
 	import { exportProjectSnapshotForPlaytest } from '$lib/playtests/project-transfer';
 	import type { PlayMode } from '$lib/playtests/rules-publication';
+	import { rulesPublisher, type Progress } from '$lib/playtests/submit-rules';
+	import { sameHeads } from '$lib/collaboration';
+	import type { PageProps } from './$types';
 	import { requireParam } from '$lib/utils/assert';
 	import { Clipboard, ExternalLink } from '@lucide/svelte';
 	import { onMount } from 'svelte';
@@ -18,6 +21,7 @@
 	import { getActiveProjectContext, getRouteDocuments } from '../../context';
 	import CreateRoomModal from '../../../playtests/[playtestId]/create-room-modal.svelte';
 
+	const { data }: PageProps = $props();
 	const project = getActiveProjectContext();
 	const documents = getRouteDocuments<import('./$types').PageData['projectNeeds']>();
 	const projectName = $derived(requireParam('gameName'));
@@ -35,6 +39,11 @@
 	let statusMessage = $state<string | null>(null);
 	let errorMessage = $state<string | null>(null);
 	let origin = $state('');
+	let publisher: ReturnType<typeof rulesPublisher> | undefined;
+	let pending = $state<ReturnType<ReturnType<typeof rulesPublisher>['current']>>();
+	let stage = $state<Progress>();
+	let retryPassword = $state('');
+	let readiness = $state<{ ready: boolean; message: string }>();
 
 	const sortedPlaytests = $derived(
 		[...playtests].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -107,18 +116,92 @@
 		await importFeedback();
 	}
 
-	// TODO use forms
+	async function checkRules() {
+		readiness = undefined;
+		try {
+			const { rulesReadiness } = await import('$lib/playtests/rules-publication');
+			const captured = await project.session.snapshot();
+			if (captured.error) throw new Error(captured.error.message);
+			const snapshot = captured.data;
+			const { minPlayers, maxPlayers } = rulesReadiness(snapshot);
+			const range = minPlayers === maxPlayers ? minPlayers : `${minPlayers}–${maxPlayers}`;
+			const id = sortedPlaytests.find((playtest) => playtest.checkpointId)?.checkpointId;
+			const previous = id && project.session.getHistory().checkpoints[id];
+			const kinds = [
+				'game-metadata',
+				'code-flow',
+				'component-data',
+				'component-svg',
+				'table-setup',
+				'asset'
+			] as const;
+			const members = kinds.flatMap((kind) => snapshot.members(kind));
+			const changed =
+				previous &&
+				(members.length !==
+					Object.values(previous.members).filter((member) =>
+						kinds.some((kind) => kind === member.kind)
+					).length ||
+					members.some((member) => {
+						const last = previous.members[member.id];
+						return !last || last.path !== member.path || !sameHeads(last.heads, member.heads);
+					}));
+			const comparison = previous
+				? changed
+					? 'Changes since the last publication.'
+					: 'Matches the last publication.'
+				: '';
+			const local = project.playtest.changed(snapshot)
+				? 'Local play is running an older revision.'
+				: '';
+			readiness = {
+				ready: true,
+				message: `Rules ready · ${range} players. ${comparison} ${local}`
+			};
+		} catch (error) {
+			readiness = { ready: false, message: messageFrom(error, 'Could not check the rules.') };
+		}
+	}
+
+	async function publish(name?: string, password?: string) {
+		if (!publisher || isStartingPlaytest) return;
+		isStartingPlaytest = true;
+		statusMessage = null;
+		errorMessage = null;
+		retryPassword = '';
+		try {
+			await publisher.run(
+				(value) => {
+					stage = value;
+					pending = publisher?.current();
+				},
+				name,
+				password
+			);
+			await loadPlaytests();
+		} catch (error) {
+			stage = undefined;
+			errorMessage = !navigator.onLine
+				? 'You are offline. Reconnect to continue publishing.'
+				: messageFrom(error, 'Could not publish the rules.');
+		} finally {
+			pending = publisher?.current();
+			isStartingPlaytest = false;
+		}
+	}
+
 	async function startPlaytest(
 		_name: string,
 		playtestPassword: string | undefined,
-		mode: PlayMode,
-		gameId: string
+		mode: PlayMode
 	) {
 		if (isStartingPlaytest) return;
 		const password = playtestPassword?.trim();
 		const name = _name.trim();
+		if (mode === 'rules') return publish(name, password);
 
 		isStartingPlaytest = true;
+		stage = undefined;
 		statusMessage = null;
 		errorMessage = null;
 
@@ -126,12 +209,7 @@
 			try: async () => {
 				const captured = await project.session.snapshot();
 				if (captured.error) throw new Error(captured.error.message);
-				const publication =
-					mode === 'rules'
-						? await (
-								await import('$lib/playtests/render-rules')
-							).renderRules(projectName, captured.data, gameId)
-						: { files: await exportProjectSnapshotForPlaytest(captured.data) };
+				const files = await exportProjectSnapshotForPlaytest(captured.data);
 				// TODO: This shouldn't be an untyped api call.
 				const response = await fetch(resolve('/api/playtests'), {
 					method: 'POST',
@@ -142,7 +220,7 @@
 						projectName,
 						name,
 						mode,
-						...publication,
+						files,
 						password: password || undefined
 					})
 				});
@@ -180,7 +258,7 @@
 	}
 
 	async function importFeedback() {
-		if (isImportingFeedback) return;
+		if (isImportingFeedback || project.session.readOnly) return;
 
 		isImportingFeedback = true;
 		errorMessage = null;
@@ -203,7 +281,25 @@
 
 	onMount(() => {
 		if (browser) origin = window.location.href;
+		if (data.rulesEnabled && !project.session.readOnly && data.user) {
+			publisher = rulesPublisher(project.session, data.user.id);
+			const active = publisher;
+			void active
+				.resume()
+				.then((job) => {
+					if (publisher !== active) return;
+					pending = job;
+					if (job?.accepted) void publish();
+				})
+				.catch(() => {
+					errorMessage = 'Could not restore a pending publication.';
+				});
+		}
 		void loadPlaytests();
+		return () => {
+			publisher?.stop();
+			publisher = undefined;
+		};
 	});
 </script>
 
@@ -215,7 +311,10 @@
 		</div>
 		<div class="flex flex-wrap gap-2">
 			<CreateRoomModal
-				publication
+				publication={data.rulesEnabled && !!data.user}
+				disabled={isStartingPlaytest || !!pending || project.session.readOnly}
+				rules={readiness}
+				onCheckRules={checkRules}
 				onSubmit={startPlaytest}
 				title="Create Playtest"
 				actionName="Create Playtest"
@@ -224,11 +323,52 @@
 		</div>
 	</div>
 
+	{#if stage}
+		<p class="text-sm" role="status">
+			{stage}
+			{#if pending?.accepted}
+				· You can close this tab and check back later.
+			{:else if stage !== 'Ready'}
+				· Keep this tab open until the build is queued.
+			{/if}
+		</p>
+	{/if}
 	{#if statusMessage}
 		<p class="text-muted-foreground text-sm" aria-live="polite">{statusMessage}</p>
 	{/if}
 	{#if errorMessage}
 		<p class="text-destructive text-sm" aria-live="polite">{errorMessage}</p>
+	{/if}
+	{#if pending && !isStartingPlaytest}
+		<div class="flex flex-wrap items-center gap-3 text-sm">
+			<span>Checkpoint {pending.checkpointId.slice(-8)}</span>
+			{#if pending.needsPassword}
+				<Input
+					class="max-w-xs"
+					type="password"
+					aria-label="Playtest password"
+					placeholder="Re-enter playtest password"
+					bind:value={retryPassword}
+				/>
+			{/if}
+			<Button
+				size="sm"
+				disabled={pending.needsPassword && !retryPassword.trim()}
+				onclick={() => publish(undefined, retryPassword.trim())}
+			>
+				{pending.accepted ? 'Check status' : 'Retry this revision'}
+			</Button>
+			<Button
+				size="sm"
+				variant="outline"
+				onclick={async () => {
+					await publisher?.discard();
+					pending = undefined;
+					errorMessage = null;
+					retryPassword = '';
+				}}>{pending.accepted ? 'Dismiss' : 'Discard retry'}</Button
+			>
+		</div>
 	{/if}
 
 	{#if sortedPlaytests.length === 0}
@@ -251,6 +391,17 @@
 								</Card.Title>
 								<p class="text-muted-foreground text-sm">
 									Started {formatDate(playtest.createdAt)}
+									{#if playtest.checkpointId}
+										· <a
+											class="underline"
+											href={resolve(
+												`/games/[gameName]/code-flow?checkpoint=${encodeURIComponent(playtest.checkpointId)}`,
+												{ gameName: projectName }
+											)}
+										>
+											View checkpoint {playtest.checkpointId.slice(-8)}
+										</a>
+									{/if}
 								</p>
 							</div>
 							<div class="flex gap-2">

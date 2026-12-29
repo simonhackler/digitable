@@ -115,16 +115,27 @@ export class CommandRoom<Metadata = Record<string, unknown>, Auth = unknown> ext
 
 	async onLobbyChanged() {}
 
+	starting = false;
+	protected async prepareStart() {
+		return true;
+	}
+
 	async tryStartGame() {
-		if (this.state.phase !== 'lobby') return;
+		if (this.state.phase !== 'lobby' || this.starting) return;
 
 		const players = Array.from(this.state.players.values());
 		const hasEnoughPlayers = players.length >= this.state.minPlayers;
 		const allReady = players.length > 0 && players.every((player) => player.ready);
 		if (!hasEnoughPlayers || !allReady) return;
 
-		this.state.phase = 'playing';
-		await this.onLobbyChanged();
+		this.starting = true;
+		try {
+			if (!(await this.prepareStart())) return;
+			this.state.phase = 'playing';
+			await this.onLobbyChanged();
+		} finally {
+			this.starting = false;
+		}
 	}
 }
 
@@ -165,7 +176,7 @@ export class ReadyCommand extends Command<CommandRoom, { sessionId: string }> {
 	}
 
 	validate(payload: this['payload']) {
-		if (this.state.phase !== 'lobby') return false;
+		if (this.state.phase !== 'lobby' || this.room.starting) return false;
 		return this.state.players.has(payload.sessionId);
 	}
 }

@@ -2,7 +2,12 @@ import { Decoder, getDecoderStateCallbacks } from '@colyseus/schema';
 import { BoardGameRoomState } from 'boardgame-server/src/sync/schema/MyRoomState';
 import { z } from 'zod';
 import type { TableConnection, TablePresenter } from './room-types';
+import { RulesSubmissions, type Rejected } from './rules-submissions.svelte';
 
+const request = z.object({ revision: z.number().int().nonnegative(), id: z.string() });
+export const rejection = z.object({
+	rejected: request.extend({ code: z.enum(['expired', 'busy', 'unavailable']) })
+});
 const frame = z.object({
 	revision: z.number().int().nonnegative(),
 	timestamp: z.number().nonnegative(),
@@ -12,7 +17,8 @@ export const batch = z.object({
 	seat: z.string(),
 	active: z.array(z.string()),
 	restore: z.array(frame),
-	frames: z.array(frame)
+	frames: z.array(frame),
+	accepted: request.extend({ committedRevision: z.number().int().positive() }).optional()
 });
 
 // One connection for the running table, one decoder for the current perspective.
@@ -22,11 +28,11 @@ export class TablePlayback implements TableConnection {
 	private decoder = new Decoder(new BoardGameRoomState());
 	private change?: () => void;
 	private reset?: () => void;
-	private rejected?: () => void;
 	private presenter?: TablePresenter;
 	private closed = false;
 	callbacks = getDecoderStateCallbacks(this.decoder);
 	sessionId = '';
+	readonly submissions = new RulesSubmissions((request) => this.send('rules:move', request));
 
 	constructor(readonly send: TableConnection['send']) {}
 
@@ -47,15 +53,10 @@ export class TablePlayback implements TableConnection {
 		};
 	}
 
-	onRejected(handler: () => void) {
-		this.rejected = handler;
-		return () => {
-			if (this.rejected === handler) this.rejected = undefined;
-		};
-	}
-
-	reject() {
-		this.rejected?.();
+	reject(outcome: Rejected) {
+		if (!this.submissions.reject(outcome)) return false;
+		this.change?.();
+		return true;
 	}
 
 	leave() {
@@ -67,11 +68,11 @@ export class TablePlayback implements TableConnection {
 		this.change = undefined;
 		this.reset = undefined;
 		this.presenter = undefined;
-		this.rejected = undefined;
 	}
 
 	close() {
 		this.closed = true;
+		this.submissions.reset('closed');
 		this.destroy();
 	}
 
@@ -92,8 +93,10 @@ export class TablePlayback implements TableConnection {
 			const record = this.state.seats.get(seat);
 			if (this.state.seats.size !== 1 || record?.revision !== step.revision)
 				throw new Error('Could not restore the recorded table for this player.');
+			this.submissions.view(record.revision);
 		};
 		if (restore.length) {
+			this.submissions.reset();
 			this.decoder = new Decoder(new BoardGameRoomState());
 			this.sessionId = seat;
 			for (const step of restore) decode(step);

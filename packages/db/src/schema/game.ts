@@ -28,6 +28,7 @@ export const privateRooms = pgTable('private_room', {
 export const rulesMatches = pgTable('rules_match', {
 	roomId: text('room_id').primaryKey(),
 	roomName: text('room_name').notNull(),
+	passwordHash: text('password_hash'),
 	privateRoomId: uuid('private_room_id')
 		.notNull()
 		.references(() => privateRooms.id, { onDelete: 'cascade' }),

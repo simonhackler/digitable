@@ -1,4 +1,5 @@
-import { componentDataTable, type ProjectSnapshot } from '$lib/collaboration';
+import type { ProjectSnapshot } from '$lib/collaboration';
+import { componentDataTable } from '$lib/collaboration/component-data';
 
 // Use the original sheet, including rule columns that aren't part of the SVG.
 export function cardFields(snapshot: ProjectSnapshot, deck: string) {

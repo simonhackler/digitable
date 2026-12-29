@@ -4,8 +4,8 @@ import { tableReferencedDeckNames } from '$lib/play/table-play';
 import type { ProjectSnapshot } from '$lib/collaboration';
 import { createCardLoader } from '$lib/play/pixi-card-loader';
 import { loadRequiredTableSnapshot, type LocalTable } from '$lib/play/table-surface';
-import { exportProjectSnapshotForPlaytest } from './project-transfer';
 import { cardFields } from './card-fields';
+import { backgroundSize } from './rules-publication';
 
 function compactFace(texture: Texture) {
 	const source = texture.source.resource;
@@ -19,11 +19,7 @@ function compactFace(texture: Texture) {
 	return canvas.toDataURL('image/webp', 0.8);
 }
 
-async function renderBackground(
-	projectName: string,
-	snapshot: ProjectSnapshot,
-	{ customTableSvg, table }: LocalTable
-) {
+export function backgroundSvg({ customTableSvg, table }: LocalTable) {
 	if (!customTableSvg) return null;
 	const svg = new DOMParser().parseFromString(customTableSvg, 'image/svg+xml').documentElement;
 	if (!(svg instanceof SVGSVGElement)) throw new Error('Invalid table artwork.');
@@ -37,10 +33,16 @@ async function renderBackground(
 		}
 	}
 	const { width, height } = table.table;
-	const scale = Math.min(2, 2048 / Math.max(width, height));
+	const size = backgroundSize(table.table);
 	if (!svg.hasAttribute('viewBox')) svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-	svg.setAttribute('width', String(Math.max(1, Math.round(width * scale))));
-	svg.setAttribute('height', String(Math.max(1, Math.round(height * scale))));
+	svg.setAttribute('width', String(size.width));
+	svg.setAttribute('height', String(size.height));
+	return svg;
+}
+
+async function renderBackground(projectName: string, snapshot: ProjectSnapshot, local: LocalTable) {
+	const svg = backgroundSvg(local);
+	if (!svg) return null;
 	const renderer = createCardRenderer(projectName, snapshot);
 	try {
 		const canvas = await renderer.render(svg);
@@ -55,7 +57,6 @@ export async function renderRules(projectName: string, snapshot: ProjectSnapshot
 	if (loaded.error) throw new Error(loaded.error.message);
 	const { table } = loaded.data;
 	const background = await renderBackground(projectName, snapshot, loaded.data);
-	const files = await exportProjectSnapshotForPlaytest(snapshot, ['game-metadata']);
 	const loader = createCardLoader(projectName, snapshot);
 	try {
 		const decks = [];
@@ -74,7 +75,7 @@ export async function renderRules(projectName: string, snapshot: ProjectSnapshot
 			);
 			decks.push({ deckName, cards });
 		}
-		return { rules: { gameId, table, decks, background }, files };
+		return { rules: { gameId, table, decks, background } };
 	} finally {
 		loader.destroy();
 	}

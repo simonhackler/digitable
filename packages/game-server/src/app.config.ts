@@ -1,8 +1,9 @@
 import config from '@colyseus/tools';
-import { monitor } from '@colyseus/monitor';
 import { playground } from '@colyseus/playground';
-import { LobbyRoom } from 'colyseus';
+import { LobbyRoom, matchMaker } from 'colyseus';
+import { activeMatches } from '@svg-table/db/rules';
 import { createRequire } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
 
 /**
  * Import your Room files
@@ -18,6 +19,30 @@ const requireFromColyseusCore = createRequire(
 const { WebSocketTransport } = requireFromColyseusCore(
 	'@colyseus/ws-transport'
 ) as typeof import('@colyseus/ws-transport');
+
+// Startup may race the app's private art endpoint. Retry only failed rooms,
+// with one restore in flight, without holding up freeform matchmaking.
+async function restoreMatches() {
+	await matchMaker.onReady;
+	let pending: Awaited<ReturnType<typeof activeMatches>> | undefined;
+	for (const wait of [0, 1000, 5000, 15000]) {
+		if (wait) await delay(wait);
+		pending ??= await activeMatches().catch((): undefined => undefined);
+		if (!pending) continue;
+		const failed: typeof pending = [];
+		for (const { roomId, ...options } of pending) {
+			if (matchMaker.getLocalRoomById(roomId)) continue;
+			try {
+				await matchMaker.handleCreateRoom('private_room', options, undefined, roomId);
+			} catch {
+				failed.push({ roomId, ...options });
+			}
+		}
+		if (!failed.length) return;
+		pending = failed;
+	}
+	console.error('Rules recovery incomplete', { failed: pending?.length });
+}
 
 export default config({
 	initializeTransport: (options) => {
@@ -77,18 +102,9 @@ export default config({
 		if (process.env.NODE_ENV !== 'production') {
 			app.use('/', playground());
 		}
-
-		/**
-		 * Use @colyseus/monitor
-		 * It is recommended to protect this route with a password
-		 * Read more: https://docs.colyseus.io/tools/monitor/#restrict-access-to-the-panel-using-a-password
-		 */
-		app.use('/monitor', monitor());
 	},
 
 	beforeListen: () => {
-		/**
-		 * Before before gameServer.listen() is called.
-		 */
+		if (process.env.RULES_ENABLED === '1') void restoreMatches();
 	}
 });

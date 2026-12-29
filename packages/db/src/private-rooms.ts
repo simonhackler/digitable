@@ -20,7 +20,7 @@ export function hashPassword(password: string) {
 	return `${PASSWORD_HASH_PREFIX}$${salt}$${hash}`;
 }
 
-function verifyPassword(password: string, passwordHash: string) {
+export function verifyPassword(password: string, passwordHash: string) {
 	const [prefix, salt, hash] = passwordHash.split('$');
 	if (prefix !== PASSWORD_HASH_PREFIX || !salt || !hash) return false;
 

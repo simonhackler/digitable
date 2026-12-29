@@ -2,13 +2,24 @@ import { building } from '$app/environment';
 import { resolve as resolvePath } from '$app/paths';
 import { svelteKitHandler } from 'better-auth/svelte-kit';
 import { trace, SpanStatusCode } from '@opentelemetry/api';
-import { redirect, type Handle, type HandleServerError } from '@sveltejs/kit';
+import { redirect, type Handle, type HandleServerError, type ServerInit } from '@sveltejs/kit';
 import { getMissingCurrentPolicies } from '@svg-table/db/policies';
 
 import { auth } from '$lib/server/auth';
 import { logError, logInfo, toError } from '$lib/server/otel-log';
 
 const APP_BASE = '/app';
+
+export const init: ServerInit = async () => {
+	if (!building && process.env.RULES_ENABLED === '1' && process.env.DATABASE_URL) {
+		if (process.env.RULES_BACKFILL) {
+			const { backfill } = await import('$lib/server/rules-backfill');
+			await backfill(process.env.RULES_BACKFILL);
+		}
+		const { startConsumer } = await import('$lib/server/rules-consumer');
+		startConsumer();
+	}
+};
 
 const publicPathPrefixes = [
 	`${APP_BASE}/api/auth`,
@@ -43,6 +54,9 @@ function addTracewayHeader(response: Response, traceId: string | null) {
 }
 
 export const handle: Handle = async ({ event, resolve }) => {
+	// Service credentials only. Never pass the internal bearer token through
+	// browser session middleware, tracing or request logs.
+	if (event.route.id === '/api/internal/rules/art/[digest]') return resolve(event);
 	const route = routeName(event);
 	const method = event.request.method;
 	const frontendTraceId = event.request.headers.get('traceway-trace-id');

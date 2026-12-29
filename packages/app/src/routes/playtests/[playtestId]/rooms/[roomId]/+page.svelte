@@ -29,6 +29,7 @@
 
 	let { data }: PageProps = $props();
 	let status = $state('Joining room...');
+	let unavailable = $state(false);
 	let failure = $state<string | null>(null);
 	let room = $state<PlayRoom | null>(null);
 	let roomName = $state('Room');
@@ -109,6 +110,9 @@
 		}
 
 		room = playRoom;
+		playRoom.onMessage('rules:unavailable', () => {
+			unavailable = true;
+		});
 		setPlaytestReconnectToken(data.privateRoomId, data.roomId, playRoom.reconnectionToken);
 		const callbacks = getStateCallbacks(playRoom);
 		callbacks(playRoom.state).onChange(() => refreshLobbyState(playRoom));
@@ -142,6 +146,7 @@
 	}
 
 	function readyUp() {
+		unavailable = false;
 		room?.send('cmd', { commandType: 'ready', payload: {} });
 	}
 
@@ -198,6 +203,11 @@
 				</p>
 			</header>
 
+			{#if unavailable}
+				<p class="text-destructive text-sm" role="alert">
+					Rules could not start. Ready up again to retry.
+				</p>
+			{/if}
 			{#if failure}
 				<p class="text-destructive text-sm" role="alert">{failure}</p>
 				<a

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { game as draft } from '../packages/game-server/src/rules/draft.mts';
@@ -8,6 +8,14 @@ import { children, type TableState } from '../packages/table/src';
 import { compileTable } from '../packages/table/src/setup';
 import { game as western } from '../projects/western-cards/game';
 import { table } from '../projects/western-cards/setup/setup.generated';
+import { table as crazy } from '../projects/crazy-eights/setup/setup.generated';
+
+// CI can hand these trusted, seeded expectations to the two service identities
+// in the integration VM. No source from a live project enters this harness.
+function fixture(name: string, setup: TableState, states: unknown[]) {
+	const root = process.env.RULES_FIXTURES;
+	if (root) writeFileSync(join(root, `${name}.json`), JSON.stringify({ setup, states }));
+}
 
 // Crazy Eights is an ordinary project, not a Bun workspace. Resolve its imports
 // from the same pinned packages as the runtime.
@@ -60,6 +68,7 @@ function inspection<G extends TableGameState & { rows: string[]; finished: strin
 ) {
 	const runtime = createRuntime(game);
 	let start = runtime.initialize({ table, numPlayers: 2, seed: 'inspection' });
+	const states = [start];
 	while (start.checkpoint.state.ctx.phase !== 'inspect') {
 		const { ctx, _stateID: revision } = start.checkpoint.state;
 		assert.ok(revision < 16, 'Failed to reach inspection');
@@ -77,6 +86,7 @@ function inspection<G extends TableGameState & { rows: string[]; finished: strin
 		const next = runtime.move(start.checkpoint, { seat, revision, action });
 		assert.ok(next, `Rejected reordered ${move} arguments`);
 		start = next;
+		states.push(start);
 	}
 
 	const { G } = start.checkpoint.state;
@@ -132,10 +142,12 @@ function inspection<G extends TableGameState & { rows: string[]; finished: strin
 				if (move === 'look') assert.deepEqual(new Set(both.seats[seat].policy.faceUp), visible);
 			}
 			result = both;
+			if (order[0] === '0') states.push(one, both);
 		}
 		assert.deepEqual(result.checkpoint.state.G.finished, order);
 		assert.notEqual(result.checkpoint.state.ctx.phase, 'inspect');
 	}
+	fixture(game.name!, table, states);
 	console.log(`${game.name}: simultaneous inspection matched across Bun and Deno.`);
 }
 
@@ -148,6 +160,11 @@ try {
 	inspection(draft, setup);
 	const cards = await deck('crazy-eights', 'playing');
 	const reference = run(['bun'], { cards, until: 200 });
+	fixture(
+		'crazy-eights',
+		compileTable(structuredClone(crazy), [{ deckName: 'playing', cards }]),
+		reference.map((line) => JSON.parse(line))
+	);
 	const first = run(deno, { cards, until: 50 });
 	const { checkpoint } = JSON.parse(first.at(-1)!);
 	assert.equal(checkpoint.state._stateID, 50);

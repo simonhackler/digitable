@@ -91,7 +91,7 @@
 		setPlaytestReconnectToken
 	} from './playtest-room-helpers';
 	import { multiplayer, type PlayRoom, type TableConnection } from './room-types';
-	import type { RulesChoice, RulesLayout, RulesRequest, RulesView } from '@svg-table/table/rules';
+	import type { RulesChoice, RulesLayout, RulesView } from '@svg-table/table/rules';
 	import { connectRules } from './rules-session';
 
 	type PlayRoomConnection =
@@ -155,7 +155,8 @@
 			.filter((choice) => choice.type === 'button')
 			.filter((choice) => !firstCard || choice.cardIds?.[0] === firstCard)
 	);
-	let pending = $state(false);
+	let submissions = $state.raw<TableConnection['submissions']>();
+	const blocked = $derived(locked || submissions?.blocked);
 
 	function playerAnchor(id: string) {
 		const marker = markers.get(id);
@@ -219,7 +220,7 @@
 	let hoverItem: BoardGameItemNew | null = null;
 	let selectionManager = new SelectionManager();
 	function highlightChoices() {
-		if (!rulesView || pending || locked) return;
+		if (!rulesView || blocked) return;
 		const targets: BoardGameItemNew[] = [];
 		for (const choice of offered) {
 			const id = choice.cardIds?.[firstCard ? 1 : 0];
@@ -343,11 +344,10 @@
 	}
 
 	function submitChoice(choice: RulesChoice) {
-		if (pending || locked || !rulesView?.choices.includes(choice)) return;
+		if (blocked || !rulesView?.choices.includes(choice)) return;
 		if (drag && choice.type === 'button') return;
-		pending = true;
 		resetRulesSelection();
-		room.send('rules:move', { revision: rulesView.revision, id: choice.id } satisfies RulesRequest);
+		room.submissions.submit({ revision: rulesView.revision, id: choice.id });
 	}
 
 	function playAt(item: BoardGameItemNew, point: Point) {
@@ -1170,7 +1170,7 @@
 		app.stage.on('pointerdown', (e) => {
 			const boardItem = findTopLevelItem(e.target);
 			if (rulesLayout) {
-				if (pending || locked || drag || e.button !== 0) return;
+				if (blocked || drag || e.button !== 0) return;
 				if (!boardItem || !handContainer.hasItem(boardItem)) {
 					if (firstCard || offered.some((choice) => choice.cardIds?.length)) {
 						const matches = offered.filter(
@@ -1308,7 +1308,7 @@
 				roomConnection.kind === 'privatePlaytest' && roomConnection.room,
 				'Rules require a playtest room'
 			);
-			const connection = multiplayer(roomConnection.room);
+			const connection = multiplayer(roomConnection.room, roomConnection.privateRoomId);
 			connectSurface(connection, new Map());
 			return connection;
 		}
@@ -1449,6 +1449,7 @@
 			}
 		};
 		if (!s) {
+			submissions = room.submissions;
 			transitions = connectRules({
 				...shared,
 				animator,
@@ -1469,7 +1470,6 @@
 					hoverItem = null;
 					previewer.hidePreview();
 					rulesView = view;
-					pending = false;
 				}
 			});
 			return;
@@ -1685,6 +1685,26 @@
 				class="bg-background/90 absolute top-3 right-3 flex max-h-[75dvh] max-w-xs flex-wrap items-center gap-2 overflow-auto rounded-md border px-3 py-2 text-sm shadow-sm"
 			>
 				<span role="status" aria-label="Game status">{rulesView.status}</span>
+				{#if submissions && submissions.status !== 'ready'}
+					<span role="status" aria-label="Move status">
+						{#if submissions.status === 'closed'}
+							Connection lost.
+							<button type="button" class="underline" onclick={() => location.reload()}>
+								Reconnect
+							</button>
+						{:else if submissions.status === 'reconnecting'}
+							Reconnecting…
+						{:else if submissions.status === 'pending'}
+							Submitting move…
+						{:else if submissions.status === 'expired'}
+							That choice expired. Choose again.
+						{:else if submissions.status === 'retry'}
+							Move unavailable. Choose again to retry.
+						{:else}
+							Move unavailable. Try again shortly.
+						{/if}
+					</span>
+				{/if}
 				{#if firstCard}
 					<button type="button" class="underline" onclick={resetRulesSelection}
 						>Cancel selection</button
@@ -1694,7 +1714,7 @@
 					<button
 						type="button"
 						class="bg-primary text-primary-foreground rounded-sm px-3 py-1 disabled:opacity-50"
-						disabled={pending || locked}
+						disabled={blocked}
 						onclick={() => submitChoice(choice)}>{choice.label}</button
 					>
 				{/each}

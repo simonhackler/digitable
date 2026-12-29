@@ -1,6 +1,7 @@
 CREATE TABLE "rules_match" (
 	"room_id" text PRIMARY KEY NOT NULL,
 	"room_name" text NOT NULL,
+	"password_hash" text,
 	"private_room_id" uuid NOT NULL,
 	"publication_id" uuid NOT NULL,
 	"fence" uuid NOT NULL,

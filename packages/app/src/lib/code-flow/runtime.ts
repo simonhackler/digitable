@@ -14,7 +14,7 @@ import { Encoder } from '@colyseus/schema';
 import { BoardGameRoomState, Player } from 'boardgame-server/src/sync/schema/MyRoomState';
 import { register } from 'boardgame-server/src/sync/runtime';
 import { recordTimeline } from 'boardgame-server/src/sync/timeline';
-import type { RulesSetup } from '@svg-table/table/rules';
+import type { RulesRequest, RulesSetup } from '@svg-table/table/rules';
 
 type Loader = (exports: Record<string, Game>, require: (id: string) => unknown) => void;
 type Options = { preview?: PreviewTable; playerCount?: number; physical?: RulesSetup };
@@ -145,8 +145,9 @@ function runTable(game: TableGame<TableGameState>, setup: RulesSetup, count: num
 	const active = () => [...room.seats.values()].filter((s) => s.active).map((s) => s.seat);
 	let seat = active()[0] ?? '0';
 
-	self.onmessage = ({ data }) => {
-		if ('seat' in data && rules.views.has(data.seat)) {
+	self.onmessage = ({ data }: MessageEvent<RulesRequest | { seat: string; cursor?: number }>) => {
+		if ('seat' in data) {
+			if (!rules.views.has(data.seat)) throw new Error('Unknown player.');
 			seat = data.seat;
 			const batch =
 				data.cursor === undefined
@@ -155,9 +156,18 @@ function runTable(game: TableGame<TableGameState>, setup: RulesSetup, count: num
 			postMessage({ seat, active: active(), ...batch });
 			return;
 		}
-		if (!rules.submit(seat, data, seat)) return postMessage({ rejected: true });
+		const { revision, id } = data;
+		if (!rules.submit(seat, data, seat))
+			return postMessage({ rejected: { revision, id, code: 'expired' } });
 		timeline.record();
-		postMessage({ seat, active: active(), restore: [], frames: [timeline.latest(seat)] });
+		const frame = timeline.latest(seat);
+		postMessage({
+			seat,
+			active: active(),
+			restore: [],
+			frames: [frame],
+			accepted: { revision, id, committedRevision: frame.revision }
+		});
 	};
 	postMessage({ seat, active: active(), restore: [timeline.latest(seat)], frames: [] });
 }

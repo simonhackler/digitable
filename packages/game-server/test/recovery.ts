@@ -1,0 +1,112 @@
+// Integration check against the migrated worktree database. Only generated
+// fixture rows are touched. No sandbox execution or uploaded code is needed.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { eq } from 'drizzle-orm';
+import { db } from '@svg-table/db/client';
+import {
+	privateRooms,
+	rulesBundles,
+	rulesPublications,
+	type RulesManifest
+} from '@svg-table/db/schema';
+import {
+	claimMatch,
+	loadPublication,
+	manifestDigest,
+	saveMatch,
+	sha256
+} from '@svg-table/db/rules';
+import type { Execution } from '@digitable/rules-runtime';
+import { tableLayout } from '@svg-table/table/rules';
+import { table } from '@digitable/western-cards/setup';
+
+async function recovery() {
+	assert.ok(['127.0.0.1', 'localhost'].includes(new URL(process.env.DATABASE_URL!).hostname));
+	const fixture = JSON.parse(readFileSync(join(process.argv[2], 'western-cards.json'), 'utf8'));
+	const states: Execution[] = fixture.states;
+	const id = randomUUID();
+	const roomId = randomUUID();
+	const bytes = Buffer.from(randomUUID());
+	const bundleDigest = sha256(bytes);
+	const setup = { gameId: 'western-cards', table: fixture.setup, art: {} };
+	const layout = tableLayout(table, null);
+	process.env.RULES_ENABLED = '1';
+	const manifest: RulesManifest = {
+		id,
+		projectId: null,
+		game: setup.gameId,
+		version: 1,
+		protocol: 1,
+		checkpoint: 1,
+		minPlayers: 2,
+		maxPlayers: 2,
+		bundleDigest,
+		images: {},
+		background: null,
+		checkpointId: randomUUID(),
+		pinDigest: sha256('{}'),
+		archiveDigest: sha256('archive'),
+		setupDigest: sha256(JSON.stringify(setup)),
+		layoutDigest: sha256(JSON.stringify(layout)),
+		runnerDigest: (process.env.RULES_RUNNER_DIGEST = sha256('runner')),
+		builderDigest: (process.env.RULES_BUILDER_DIGEST = sha256('builder'))
+	};
+	const claim = () => claimMatch(id, id, roomId, 'Test');
+	const snapshot = (revision: number) => ({
+		roster: ['a', 'b'],
+		names: ['A', 'B'],
+		seed: 'inspection',
+		execution: states[revision]
+	});
+	try {
+		await db.insert(rulesBundles).values({ digest: bundleDigest, bytes });
+		await db.insert(rulesPublications).values({
+			id,
+			manifest,
+			manifestDigest: manifestDigest(manifest),
+			pin: {},
+			projectName: 'Test',
+			setup,
+			layout,
+			bundleDigest
+		});
+		await db
+			.insert(privateRooms)
+			.values({ id, publicationId: id, ownerUserId: 'a', inviteCode: randomUUID() });
+		assert.deepEqual((await loadPublication(id)).bundle, bytes);
+		const first = await claimMatch(id, id, roomId, 'Test', 'saved-hash');
+		await saveMatch(roomId, first.fence, null, snapshot(0));
+		const writes = await Promise.allSettled(
+			[0, 1].map(() => saveMatch(roomId, first.fence, 0, snapshot(1)))
+		);
+		assert.equal(writes.filter((w) => w.status === 'fulfilled').length, 1);
+		// Simulated process loss between SQL commit and broadcast.
+		const restored = await claim();
+		assert.equal(restored.passwordHash, 'saved-hash');
+		assert.deepEqual(restored.match, snapshot(1));
+		assert.equal(JSON.stringify(restored.match?.execution), JSON.stringify(states[1]));
+		await assert.rejects(saveMatch(roomId, first.fence, 1, snapshot(2)));
+		await assert.rejects(
+			saveMatch(roomId, restored.fence, 1, { ...snapshot(2), roster: ['b', 'a'] })
+		);
+		await saveMatch(roomId, restored.fence, 1, snapshot(2));
+		assert.equal((await claimMatch(id, id, randomUUID(), 'Another')).match, undefined);
+		const latest = await claim();
+		assert.deepEqual(latest.match, snapshot(2));
+		await db
+			.update(rulesPublications)
+			.set({ revokedAt: new Date() })
+			.where(eq(rulesPublications.id, id));
+		await assert.rejects(loadPublication(id));
+		await assert.rejects(saveMatch(roomId, latest.fence, 2, snapshot(3)));
+		console.log('Recovered committed revision; rejected conflicting, fenced and revoked writes.');
+	} finally {
+		await db.delete(privateRooms).where(eq(privateRooms.id, id));
+		await db.delete(rulesPublications).where(eq(rulesPublications.id, id));
+		await db.delete(rulesBundles).where(eq(rulesBundles.digest, bundleDigest));
+	}
+}
+void recovery().finally(() => db.$client.end());

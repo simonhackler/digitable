@@ -166,15 +166,16 @@ export async function claimMatch(
 	privateRoomId: string,
 	publicationId: string,
 	roomId: string,
-	roomName: string
-): Promise<{ fence: string; match?: Match }> {
+	roomName: string,
+	passwordHash: string | null = null
+): Promise<{ fence: string; passwordHash: string | null; match?: Match }> {
 	return db.transaction(async (tx) => {
 		const publication = await activePublication(tx, privateRoomId);
 		if (publication.id !== publicationId) throw new Error('Publication mismatch');
 		const fence = randomUUID();
 		const [row] = await tx
 			.insert(rulesMatches)
-			.values({ roomId, roomName, privateRoomId, publicationId, fence })
+			.values({ roomId, roomName, privateRoomId, publicationId, fence, passwordHash })
 			.onConflictDoUpdate({
 				target: rulesMatches.roomId,
 				set: { fence },
@@ -187,7 +188,8 @@ export async function claimMatch(
 			.returning();
 		if (!row) throw new Error('Match publication mismatch');
 		const { revision, roster, names, seed, execution } = row;
-		if (revision === null && !execution && !roster && !names && seed === null) return { fence };
+		if (revision === null && !execution && !roster && !names && seed === null)
+			return { fence, passwordHash: row.passwordHash };
 		if (
 			!roster ||
 			!names ||
@@ -200,7 +202,7 @@ export async function claimMatch(
 			new Set(roster).size !== roster.length
 		)
 			throw new Error('Corrupt saved match');
-		return { fence, match: { roster, names, seed, execution } };
+		return { fence, passwordHash: row.passwordHash, match: { roster, names, seed, execution } };
 	});
 }
 

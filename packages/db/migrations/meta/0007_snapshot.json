@@ -635,6 +635,12 @@
 					"primaryKey": false,
 					"notNull": true
 				},
+				"password_hash": {
+					"name": "password_hash",
+					"type": "text",
+					"primaryKey": false,
+					"notNull": false
+				},
 				"private_room_id": {
 					"name": "private_room_id",
 					"type": "uuid",

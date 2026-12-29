@@ -94,7 +94,7 @@ export class LocalPlaytestSession {
 					{ renderRules },
 					{ compileTable, setupReferences },
 					{ tableLayout, cardArtwork },
-					{ TablePlayback, batch }
+					{ TablePlayback, batch, rejection }
 				] = await Promise.all([
 					import('./sandbox'),
 					import('$lib/playtests/render-rules'),
@@ -152,13 +152,27 @@ export class LocalPlaytestSession {
 					},
 					(data) => {
 						if (generation !== this.generation) return true;
-						if (data && typeof data === 'object' && 'rejected' in data) {
+						const failure = rejection.safeParse(data);
+						if (failure.success) {
+							if (!connection.reject(failure.data.rejected)) return 'ignore';
 							this.busy = false;
-							connection.reject();
 							return true;
 						}
 						const parsed = batch.safeParse(data);
 						if (!parsed.success) return false;
+						const { accepted, frames, restore } = parsed.data;
+						// Only a requested handoff or initial load can replace the decoder.
+						// A move always carries its receipt and one committed frame together.
+						if (accepted) {
+							if (
+								restore.length ||
+								frames.length !== 1 ||
+								frames[0].revision !== accepted.committedRevision
+							)
+								return false;
+							if (!connection.submissions.accept(accepted)) return 'ignore';
+						} else if (!restore.length || connection.submissions.status === 'pending')
+							return 'ignore';
 						void present(parsed.data).catch((cause) => fail(extractErrorMessage(cause)));
 						return true;
 					},

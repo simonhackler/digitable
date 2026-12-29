@@ -136,7 +136,7 @@ function getEndpoint() {
 	return s3Endpoint;
 }
 
-function getS3Config() {
+export function getS3Config() {
 	const endpoint = getEndpoint();
 	const accessKeyId = env.S3_ACCESS_KEY_ID ?? env.MINIO_ROOT_USER;
 	const secretAccessKey = env.S3_SECRET_ACCESS_KEY ?? env.MINIO_ROOT_PASSWORD;
@@ -162,16 +162,20 @@ function getS3Config() {
 
 async function ensureBucket() {
 	const { bucket, client } = getS3Config();
+	const options = { abortSignal: AbortSignal.timeout(10_000) };
 	try {
-		await client.send(new HeadBucketCommand({ Bucket: bucket }));
+		await client.send(new HeadBucketCommand({ Bucket: bucket }), options);
 	} catch (cause) {
 		if (!isMissingBucketError(cause)) throw cause;
-		await client.send(new CreateBucketCommand({ Bucket: bucket }));
+		await client.send(new CreateBucketCommand({ Bucket: bucket }), options);
 	}
 }
 
-async function ensureBucketOnce() {
-	bucketReady ??= ensureBucket();
+export async function ensureBucketOnce() {
+	bucketReady ??= ensureBucket().catch((cause) => {
+		bucketReady = null;
+		throw cause;
+	});
 	await bucketReady;
 }
 
@@ -354,6 +358,11 @@ export async function savePlaytestProject(input: {
 }
 
 export async function loadPlaytestMetadata(playtestId: string): Promise<PlaytestMetadata | null> {
+	if (process.env.RULES_ENABLED === '1') {
+		const { rulesMetadata } = await import('./rules-store');
+		const metadata = await rulesMetadata(normalizePlaytestId(playtestId));
+		if (metadata) return metadata;
+	}
 	await ensureBucketOnce();
 	const { bucket, client } = getS3Config();
 
@@ -377,6 +386,7 @@ async function loadPlaytestProjectFromS3(
 ): Promise<LoadedPlaytestProject | null> {
 	const metadata = await loadPlaytestMetadata(playtestId);
 	if (!metadata) return null;
+	if (!metadata.files.length) return { metadata, files: [] };
 
 	const { bucket, client } = getS3Config();
 	const prefix = projectPrefix(normalizePlaytestId(playtestId));
