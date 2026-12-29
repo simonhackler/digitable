@@ -253,6 +253,9 @@
 
         bun install --frozen-lockfile --ignore-scripts
         (cd svgedit && bun install --frozen-lockfile --ignore-scripts)
+        # Jest installs two npm aliases for react-is. Bun races their shared
+        # fallback link; keep the version used to hash this closure.
+        ln -sfn ../react-is@19.3.1/node_modules/react-is node_modules/.bun/node_modules/react-is
         rm -f node_modules/studio node_modules/boardgame-server
         rm -f node_modules/@svg-table/app node_modules/@svg-table/auth node_modules/@svg-table/db
         rm -f node_modules/@svg-table/svgeditor node_modules/@svg-table/sync-server
