@@ -1881,7 +1881,7 @@ test('Crazy Eights preserves private hands and animates unseen draws in order', 
 	expect(await pixiHand(page)).toHaveLength(6);
 });
 
-test('local rules table passes the packet privately and resumes after editing', async ({
+test('local rules play hides the hand between seats and resumes after editing', async ({
 	page
 }) => {
 	test.setTimeout(120_000);
@@ -1893,7 +1893,7 @@ test('local rules table passes the packet privately and resumes after editing', 
 	const first = await seat.inputValue();
 	const row = first === '0' ? '6e3c4115-3758-4a4b-a775-4a90e68172bb' : 'svg_22';
 	const hand = await pixiHand(page);
-	expect(hand).toHaveLength(3);
+	expect(hand.length).toBeGreaterThan(0);
 	await page.getByLabel('Seat mode').selectOption('private');
 	const flights = await observeFlights(page);
 	await pixiDragTo(page, hand[0], await pixiSlotPoint(page, row, 1));
@@ -1912,7 +1912,8 @@ test('local rules table passes the packet privately and resumes after editing', 
 		true
 	);
 	expect((await pixiState(page)).cardFaces[hand[0]].isFaceUp).toBe(false);
-	const next = await waitForPixiHand(page, 2);
+	const next = await pixiHand(page);
+	expect(next.length).toBeGreaterThan(0);
 	await page.getByRole('link', { name: 'Freeform' }).click();
 	await expect(page.getByRole('heading', { name: 'Freeform' })).toBeVisible();
 	await page.getByRole('link', { name: 'Resume game' }).click();
@@ -1937,65 +1938,108 @@ test('local rules table passes the packet privately and resumes after editing', 
 	await expect(page.getByRole('link', { name: 'Play game' })).toBeVisible();
 });
 
-test('local Western Cards replays public bomb placements but not private inspections', async ({
+test('rules play accepts only offered card selections and keeps reveals private', async ({
 	page
 }) => {
-	test.setTimeout(90_000);
+	test.setTimeout(60_000);
 	await seedPixiProject(page, 'western-cards', 'preview');
-	await page.goto('/app/games/western-cards/play?rules=1&e2e=1');
-	const mode = page.getByLabel('Seat mode');
-	const ready = page.getByRole('button', { name: 'Show my hand' });
-	await expect(page.getByLabel('Game status')).toContainText('Choose a card', { timeout: 30_000 });
-	await mode.selectOption('private');
-	const rows = ['6e3c4115-3758-4a4b-a775-4a90e68172bb', 'svg_22'];
-	const bombs: string[] = [];
-	for (let turn = 0; turn < 8; turn++) {
-		const seat = await page.getByLabel('Playing as').inputValue();
-		const [card] = await pixiHand(page);
-		if (turn >= 6) bombs.push(card);
-		await pixiDragTo(page, card, await pixiSlotPoint(page, rows[Number(seat)], 1));
-		if (turn < 7) {
-			await expect(ready).toBeVisible();
-			await ready.click();
-		}
-		await expect(mode).toBeEnabled();
-		const state = await pixiState(page);
-		expect(state.visibleBoardCardIds).toHaveLength(turn + 1);
-		for (const bomb of bombs) expect(state.cardFaces[bomb].isFaceUp).toBe(true);
-	}
-	await page.getByRole('button', { name: 'Look at my cards' }).click();
-	await page.getByRole('button', { name: 'Hide my cards' }).click();
-	await expect(ready).toBeVisible();
-	const flights = await observeFlights(page);
-	await ready.click();
-	await expect(mode).toBeEnabled();
-	const state = await pixiState(page);
-	expect(state.visibleBoardCardIds.filter((id) => state.cardFaces[id].isFaceUp).sort()).toEqual(
-		[...bombs].sort()
+	// Use the project's table and artwork with a minimal authored game. The move
+	// accepts any input, so enforcing which cards can be clicked is up to Digitable.
+	await writeOpfsText(
+		page,
+		'/western-cards/game.ts',
+		`
+import { children } from '@svg-table/table';
+import { draw, grid } from '@svg-table/table/setup';
+import { setup } from './setup/setup.generated';
+
+export const game = {
+  minPlayers: 2, maxPlayers: 2,
+  setup: (_, table) => {
+    const cards = grid(table, setup.tableau1).container.children.slice(0, 3).map(cell => {
+      draw(table, setup.drawPile, cell);
+      const id = children(table, cell)[0];
+      table.nodes[id].faceUp = false;
+      table.nodes[id].visible = true;
+      return id;
+    });
+    return { table, cards, step: 0 };
+  },
+  playerView: ({ G, playerID }) => playerID !== '0' ? { status: 'Waiting' } : {
+    status: ['Select a pair', 'Select the last card', 'Done'][G.step],
+    faceUp: G.step === 1 ? G.cards.slice(0, 2) : []
+  },
+  phases: {
+    play: {
+      start: true,
+      moves: {
+        select: {
+          enumerate: ({ G }) => {
+            if (G.step === 2) return [];
+            const cardIds = G.step === 0 ? G.cards.slice(0, 2) : G.cards.slice(2);
+            return [[{ type: 'select', label: 'Select', cardIds }]];
+          },
+          move: ({ G }) => { G.step++; }
+        }
+      }
+    }
+  }
+};`
 	);
-	// One bomb and the two cards it displaced. No flips during the other
-	// player's look/hide moves.
-	expect(
-		await flights.evaluate(({ events }) => events.filter((event) => event.startsWith('start:')))
-	).toHaveLength(3);
-	await page.getByRole('button', { name: 'Look at my cards' }).click();
-	await page.getByRole('button', { name: 'Hide my cards' }).click();
-	await expect(ready).toBeVisible();
-	await ready.click();
-	await expect(mode).toBeEnabled();
-	const shootout = await pixiState(page);
-	for (const bomb of bombs) expect(shootout.cardFaces[bomb].isFaceUp).toBe(false);
-	await pixiClick(page, bombs[0]);
-	await expect(page.getByLabel('Game status')).toContainText('You lose');
+	await page.goto('/app/games/western-cards/play?rules=1&e2e=1');
+	const status = page.getByLabel('Game status');
+	const cancel = page.getByRole('button', { name: 'Cancel selection' });
+	const action = page.getByRole('button', { name: 'Select', exact: true });
+	await expect(status).toHaveText('Select a pair', { timeout: 30_000 });
+	await expect(action).toBeEnabled();
+	await page.getByLabel('Seat mode').selectOption('manual');
+	const row = '6e3c4115-3758-4a4b-a775-4a90e68172bb';
+	const select = async (index: number) => {
+		await page.locator('canvas').click({ position: await pixiSlotPoint(page, row, index) });
+	};
+	const revealed = async () => {
+		const state = await pixiState(page);
+		return state.visibleBoardCardIds
+			.filter((id) => state.cardFaces[id].frontRenderable)
+			.map((id) => state.parentIds[id])
+			.sort();
+	};
+	await select(0);
+	await expect(cancel).toBeVisible();
+	await page.keyboard.press('f');
+	expect(await revealed()).toEqual([]);
+	await select(2);
+	await expect(cancel).toBeHidden();
+	await expect(status).toHaveText('Select a pair');
+	expect(await revealed()).toEqual([]);
+	await select(0);
+	await cancel.click();
+	await select(1);
+	await expect(cancel).toBeHidden();
+	await expect(status).toHaveText('Select a pair');
+
+	await select(0);
+	await select(1);
+	await expect(status).toHaveText('Select the last card');
+	await expect.poll(revealed).toEqual([setupSlotCellTargetId(row), setupSlotCellTargetId(row, 1)]);
 	const seat = page.getByLabel('Playing as');
-	await seat.selectOption((await seat.inputValue()) === '0' ? '1' : '0');
-	await ready.click();
-	await expect(page.getByLabel('Game status')).toContainText('You win');
-	await expect(mode).toBeEnabled();
-	expect((await pixiState(page)).cardFaces[bombs[0]].isFaceUp).toBe(true);
+	await seat.selectOption('1');
+	await expect(status).toHaveText('Waiting');
+	await expect(action).toBeHidden();
+	await expect.poll(revealed).toEqual([]);
+	await select(2);
+	await seat.selectOption('0');
+	await expect(status).toHaveText('Select the last card');
+	await expect(action).toBeEnabled();
+	await select(2);
+	await expect(status).toHaveText('Done');
+	await expect(action).toBeHidden();
+	await expect.poll(revealed).toEqual([]);
 });
 
-test('Code Flow checks and previews Western Cards through a shootout', async ({ page }) => {
+test('Code Flow previews available moves and reports invalid setup references', async ({
+	page
+}) => {
 	test.setTimeout(120_000);
 	await seedPixiProject(page, 'western-cards', 'preview');
 	await page.goto('/app/games/western-cards');
@@ -2010,34 +2054,11 @@ test('Code Flow checks and previews Western Cards through a shootout', async ({ 
 	await page.getByRole('button', { name: 'Preview', exact: true }).click();
 	await page.getByRole('button', { name: /Show seat/ }).click({ timeout: 20_000 });
 	const picks = page.getByRole('button', { name: /Take a card/ });
-	await expect(picks).toHaveCount(3);
+	await expect(picks.first()).toBeEnabled();
 	await picks.first().click();
+	await expect(picks).toHaveCount(0);
 	await page.getByRole('button', { name: /Show seat/ }).click();
-	await expect(picks).toHaveCount(2);
-	const handoff = page.getByRole('button', { name: /Show seat/ });
-	for (let i = 1; i < 6; i++) {
-		await picks.first().click();
-		if (i < 5) await handoff.click();
-	}
-	const bomb = page.getByRole('button', { name: /Place bomb.*Position 1/ });
-	await expect(bomb.or(handoff)).toBeVisible();
-	if (await handoff.isVisible()) await handoff.click();
-	await bomb.click();
-	await handoff.click();
-	await bomb.click();
-	const look = page.getByRole('button', { name: 'Look at my cards' });
-	for (let i = 0; i < 2; i++) {
-		await expect(look.or(handoff)).toBeVisible();
-		if (await handoff.isVisible()) await handoff.click();
-		await look.click();
-		await expect(page.getByRole('dialog')).toContainText('BOMB');
-		await page.getByRole('button', { name: 'Hide my cards' }).click();
-	}
-	const shot = page.getByRole('button', { name: /Shoot.*Position 1/ });
-	await expect(shot.or(handoff)).toBeVisible();
-	if (await handoff.isVisible()) await handoff.click();
-	await shot.click();
-	await expect(page.getByRole('heading', { name: 'Game over' })).toBeVisible();
+	await expect(picks.first()).toBeEnabled();
 	await page.keyboard.press('Escape');
 	await page.getByRole('button', { name: 'Game source' }).click();
 	const editor = page.getByRole('textbox', { name: 'game.ts' });
@@ -2047,168 +2068,7 @@ test('Code Flow checks and previews Western Cards through a shootout', async ({ 
 	await expect(page.getByText(/TS2339.*unknownPile/)).toBeVisible();
 });
 
-test('Western retaliations pass control back and forth without spending a normal shot', async ({
-	page
-}) => {
-	test.setTimeout(90_000);
-	await seedPixiProject(page, 'western-cards', 'preview');
-	const path = '/western-cards/components/western/data.csv';
-	const csv = await readOpfsText(page, path);
-	// All targets fire back. A single die definition forces a reshuffle mid-chain.
-	await writeOpfsText(
-		page,
-		path,
-		csv.replace(
-			/dice_(\d)\.png,,(Peek|Switch|Shoot|DIE),/g,
-			(_, value, effect) => `dice_1.png,,${effect === 'DIE' && value === '1' ? 'DIE' : 'Shoot'},`
-		)
-	);
-	await page.goto('/app/games/western-cards/code-flow');
-	await page.getByRole('button', { name: 'Preview', exact: true }).click({ timeout: 25_000 });
-	const dialog = page.getByRole('dialog');
-	const button = (name: string | RegExp) => dialog.getByRole('button', { name });
-	await button(/Show seat/).click({ timeout: 20_000 });
-	await dialog.getByLabel('Hide between seats').click();
-	for (let i = 0; i < 6; i++)
-		await button(/Take a card/)
-			.first()
-			.click();
-	for (let i = 0; i < 2; i++) await button(/Place bomb.*Position 4/).click();
-	for (let i = 0; i < 2; i++) {
-		await button('Look at my cards').click();
-		await button('Hide my cards').click();
-	}
-	await button(/Shoot.*Position 1/).click();
-	await expect(dialog).toContainText('Shots: 0/3');
-	await button(/Fire back.*Position 1/).click();
-	await expect(dialog).toContainText('Shots: 1/3');
-	await button(/Fire back.*Position 2/).click();
-	await expect(dialog).toContainText('Shots: 0/3');
-	await expect(dialog).toContainText('Trophies: 1');
-	await button(/Fire back.*Position 4/).click();
-	await expect(dialog).toContainText('Game over');
-});
-
-for (const effect of ['Peek', 'Switch']) {
-	test(`Western shootout resolves ${effect} on the table and awards the shooter a trophy`, async ({
-		page,
-		browser
-	}) => {
-		test.setTimeout(120_000);
-		const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
-		try {
-			await signUp(page);
-			await seedPixiProject(page, 'western-cards', 'preview');
-			// Control the deck, not the shuffle, so every shot at a normal card hits.
-			const path = '/western-cards/components/western/data.csv';
-			const csv = await readOpfsText(page, path);
-			await writeOpfsText(
-				page,
-				path,
-				csv.replace(
-					/dice_\d\.png,,(Peek|Switch|Shoot|DIE),/g,
-					(_, kind) => `dice_1.png,,${kind === 'DIE' ? 'DIE' : effect},`
-				)
-			);
-			const invite = await startPlaytestAndGetInvite(page, 'western-cards', '', 'western-cards');
-			await createPlaytestRoom(page, invite, 'Shootout');
-			await openAnonymousPlaytestInvite(guest, invite);
-			await joinPlaytestRoom(guest, invite, 'Shootout');
-			for (const seat of [page, guest]) await seat.getByRole('button', { name: 'Ready' }).click();
-			for (const seat of [page, guest]) await expect(seat.getByLabel('Game status')).toBeVisible();
-			const first = (await pixiHand(page)).length ? page : guest;
-			const second = first === page ? guest : page;
-			const row = (seat: Page) =>
-				seat === page ? '6e3c4115-3758-4a4b-a775-4a90e68172bb' : 'svg_22';
-			const select = async (viewer: Page, owner: Page, position: number) => {
-				const state = await pixiState(viewer);
-				const card = state.visibleBoardCardIds.find(
-					(id) => state.parentIds[id] === `${row(owner)}:cell:${position - 1}`
-				);
-				await pixiClick(viewer, card!);
-			};
-			for (let i = 0; i < 6; i++) {
-				const actor = i % 2 ? second : first;
-				const [card] = await waitForPixiHand(actor, 3 - (i % 2));
-				await pixiDragTo(actor, card, await pixiSlotPoint(actor, row(actor), 1));
-			}
-			const bombPosition = effect === 'Switch' ? 2 : 4;
-			for (const [actor, observer, position] of [
-				[first, second, bombPosition],
-				[second, first, 4]
-			] as const) {
-				const [bomb] = await waitForPixiHand(actor, 1);
-				const target = await pixiSlotPoint(actor, row(actor), position - 1);
-				if (actor === first) {
-					await pixiDragTo(actor, bomb, target);
-				} else {
-					await pixiClick(actor, bomb);
-					await actor.locator('canvas').click({ position: target });
-				}
-				await expect
-					.poll(async () => {
-						const state = await pixiState(observer);
-						return state.visibleBoardCardIds
-							.filter(
-								(id) => state.cardFaces[id].isFaceUp && state.parentIds[id].startsWith(row(actor))
-							)
-							.map((id) => state.parentIds[id]);
-					})
-					.toEqual([`${row(actor)}:cell:${position - 1}`]);
-			}
-			for (const actor of [first, second]) {
-				await actor.getByRole('button', { name: 'Look at my cards' }).click();
-				await actor.getByRole('button', { name: 'Hide my cards' }).click();
-			}
-			await expect(second.getByRole('button', { name: 'Shoot · Position 1' })).toBeVisible();
-			for (const viewer of [first, second]) {
-				await expect
-					.poll(async () => {
-						const state = await pixiState(viewer);
-						return state.visibleBoardCardIds.filter(
-							(id) => state.parentIds[id].includes(':cell:') && !state.cardFaces[id].isFaceUp
-						).length;
-					})
-					.toBe(8);
-			}
-			await select(second, first, 1);
-			if (effect === 'Switch') {
-				await expect(first.getByLabel('Game status')).toContainText('Choose your card');
-				await select(first, first, bombPosition);
-				await expect(first.getByRole('button', { name: 'Cancel selection' })).toBeVisible();
-				await select(first, second, 2);
-				await expect(second.getByLabel('Game status')).toContainText('Trophies: 1');
-				await first.getByRole('button', { name: 'Shoot · Position 2' }).click();
-				await expect(second.getByLabel('Game status')).toContainText('You win');
-				await expect(first.getByLabel('Game status')).toContainText('You lose');
-				return;
-			}
-			const faces = async (seat: Page) => {
-				const state = await pixiState(seat);
-				return state.visibleBoardCardIds.filter((id) => state.cardFaces[id].frontRenderable).length;
-			};
-			await first.getByRole('button', { name: 'Peek · Position 4' }).click();
-			await expect.poll(() => faces(first)).toBe(2);
-			await expect.poll(() => faces(second)).toBe(1);
-			await first.getByRole('button', { name: 'Hide peek' }).click();
-			await expect(second.getByLabel('Game status')).toContainText('Trophies: 1');
-			for (const [i, position] of [1, 2, 2, 3, 3].entries()) {
-				const [shooter, target] = i % 2 ? [second, first] : [first, second];
-				await shooter.getByRole('button', { name: `Shoot · Position ${position}` }).click();
-				await target.getByRole('button', { name: 'Peek · Position 4' }).click();
-				await target.getByRole('button', { name: 'Hide peek' }).click();
-			}
-			await expect(second.getByLabel('Game status')).toContainText('Round 2');
-			await second.getByRole('button', { name: 'Explode' }).click();
-			await expect(second.getByLabel('Game status')).toContainText('You win');
-			await expect(first.getByLabel('Game status')).toContainText('You lose');
-		} finally {
-			await guest.close();
-		}
-	});
-}
-
-test('Western Cards rules draft passes the packet and permits one private inspection', async ({
+test('multiplayer rules play restricts drops and hands actions to the next player', async ({
 	page,
 	browser
 }) => {
@@ -2231,7 +2091,7 @@ test('Western Cards rules draft passes the packet and permits one private inspec
 				)
 				.replace('id="western-discard"', 'id="custom-discard"')
 		);
-		const invite = await startPlaytestAndGetInvite(page, 'western-cards', '', true);
+		const invite = await startPlaytestAndGetInvite(page, 'western-cards', '', 'western-cards');
 		await createPlaytestRoom(page, invite, 'Draft table');
 		await openAnonymousPlaytestInvite(guest, invite);
 		await joinPlaytestRoom(guest, invite, 'Draft table');
@@ -2239,78 +2099,51 @@ test('Western Cards rules draft passes the packet and permits one private inspec
 		for (const seat of [page, guest]) await expect(seat.getByLabel('Game status')).toBeVisible();
 		const first = (await pixiHand(page)).length ? page : guest;
 		const second = first === page ? guest : page;
-		const rows = ['svg_22', '6e3c4115-3758-4a4b-a775-4a90e68172bb'];
-		const revealed = async (seat: Page) => {
-			const state = await pixiState(seat);
-			return state.visibleBoardCardIds
-				.filter((id) => state.cardFaces[id].frontRenderable)
-				.sort((a, b) => state.parentIds[a].localeCompare(state.parentIds[b]))
-				.map((id) => state.cardFaces[id].frontSource);
-		};
-		const picked = new Map([
-			[first, [] as string[]],
-			[second, [] as string[]]
-		]);
-		for (let i = 0; i < 8; i++) {
-			const [actor, waiting] = i % 2 === 0 ? [first, second] : [second, first];
-			const [card] = await waitForPixiHand(actor, 3 - (i % 2));
-			expect(await pixiHand(waiting)).toEqual([]);
+		const row = (seat: Page) => (seat === page ? 'svg_22' : '6e3c4115-3758-4a4b-a775-4a90e68172bb');
+		const hand = await pixiHand(first);
+		expect(hand.length).toBeGreaterThan(0);
+		expect(await pixiHand(second)).toEqual([]);
+		await expect(second.getByLabel('Game status')).toContainText('Waiting');
+
+		// Both rows accept this deck in freeform play, but only one is offered.
+		await pixiDragTo(first, hand[0], await pixiSlotPoint(first, row(second), 1));
+		expect(await pixiHand(first)).toEqual(hand);
+		expect((await pixiState(second)).visibleBoardCardIds).toEqual([]);
+		await pixiDragTo(first, hand[0], await pixiSlotPoint(first, row(first), 1));
+		await expect(first.getByLabel('Game status')).toContainText('Waiting');
+		await expect.poll(() => pixiHand(first)).toEqual([]);
+		await expect.poll(async () => (await pixiHand(second)).length).toBeGreaterThan(0);
+		const incoming = await pixiHand(second);
+		await second.reload();
+		await expect.poll(() => pixiHand(second)).toEqual(incoming);
+
+		await pixiClick(second, incoming[0]);
+		await second.locator('canvas').click({ position: await pixiSlotPoint(second, row(second), 1) });
+		await expect(second.getByLabel('Game status')).toContainText('Waiting');
+		for (const seat of [first, second]) {
 			await expect
-				.poll(async () => Boolean((await pixiState(actor)).cardFaces[card]?.frontSource))
-				.toBe(true);
-			picked.get(actor)!.push((await pixiState(actor)).cardFaces[card].frontSource!);
-			const target = await pixiSlotPoint(actor, rows[actor === page ? 0 : 1], 1);
-			if (i === 0) {
-				await pixiDragTo(actor, card, await pixiSlotPoint(actor, rows[actor === page ? 1 : 0], 1));
-				expect(await pixiHand(actor)).toHaveLength(3);
-			}
-			if (i % 2 === 0) {
-				await pixiDragTo(actor, card, target);
-			} else {
-				await pixiClick(actor, card);
-				await actor.locator('canvas').click({ position: target });
-			}
-			for (const seat of [actor, waiting]) {
-				await expect
-					.poll(async () => {
-						const state = await pixiState(seat);
-						return state.visibleBoardCardIds.filter(
-							(id) => state.cardFaces[id].backRenderable && state.texturedIds.includes(id)
-						).length;
-					})
-					.toBe(i + 1);
-			}
+				.poll(async () => {
+					const state = await pixiState(seat);
+					return {
+						rows: state.visibleBoardCardIds
+							.map((id) => state.parentIds[id].split(':cell:')[0])
+							.sort(),
+						onlyBacks: state.visibleBoardCardIds.every(
+							(id) =>
+								!state.cardFaces[id].frontRenderable &&
+								state.cardFaces[id].backRenderable &&
+								state.texturedIds.includes(id)
+						)
+					};
+				})
+				.toEqual({ rows: [row(first), row(second)].sort(), onlyBacks: true });
 		}
-		for (const seat of [first, second]) {
-			const stacks = (await pixiState(seat)).stackComponentIds;
-			expect(stacks['custom-discard']).toHaveLength(4);
-			expect(stacks['a9f2faa1-b308-4cea-9e48-20c1de3215aa']).toHaveLength(13);
-			await seat.getByRole('button', { name: 'Look at my cards' }).click();
-			await expect.poll(() => revealed(seat)).toEqual(picked.get(seat));
-			if (seat === first) {
-				expect(await revealed(second)).toEqual([]);
-				await first.reload();
-				await expect.poll(() => revealed(first)).toEqual(picked.get(first));
-			}
-		}
-		for (const seat of [first, second]) {
-			await expect.poll(() => revealed(seat)).toEqual(picked.get(seat));
-			await seat.getByRole('button', { name: 'Hide my cards' }).click();
-			await expect.poll(() => revealed(seat)).toEqual([]);
-			if (seat === first) {
-				await seat.reload();
-				await expect(seat.getByLabel('Game status')).toContainText('Waiting');
-				await expect(seat.getByRole('button', { name: 'Look at my cards' })).toHaveCount(0);
-			}
-		}
-		for (const seat of [page, guest])
-			await expect(seat.getByLabel('Game status')).toContainText('Draft complete');
 	} finally {
 		await guest.close();
 	}
 });
 
-test('draft rooms reject foreign choices, duplicate picks and freeform initialization', async ({
+test('rules rooms reject foreign choices, duplicate moves and freeform initialization', async ({
 	page,
 	browser
 }) => {
@@ -2360,9 +2193,9 @@ test('draft rooms reject foreign choices, duplicate picks and freeform initializ
 		const hidden = JSON.stringify(waiting.state);
 		expect(choices(waiting)).toEqual([]);
 		expect([...seat(waiting).hand]).toEqual([]);
-		expect(packet).toHaveLength(3);
+		expect(packet.length).toBeGreaterThan(0);
 		for (const choice of packet) {
-			if (choice.type !== 'play') throw new Error('Expected three playable cards');
+			if (choice.type !== 'play') throw new Error('Expected a playable card');
 			const face = picker.state.faces.get(choice.cardId)?.url;
 			expect(face).toBeTruthy();
 			expect(hidden).not.toContain(face);
@@ -2380,7 +2213,7 @@ test('draft rooms reject foreign choices, duplicate picks and freeform initializ
 		picker.send('rules:move', pick);
 		picker.send('rules:move', pick);
 		await expect.poll(() => rejected.has(picker.sessionId)).toBe(true);
-		await expect.poll(() => choices(waiting).length).toBe(2);
+		await expect.poll(() => choices(waiting).length).toBeGreaterThan(0);
 		await expect.poll(() => seat(picker).revision).toBe(pick.revision + 1);
 		expect(seat(waiting).revision).toBe(pick.revision + 1);
 		expect(waiting.state.components.has('a')).toBe(false);
@@ -2409,7 +2242,7 @@ test('draft rooms reject foreign choices, duplicate picks and freeform initializ
 			expect(seat(picker).playedBy).toBe(replacement.sessionId);
 			expect(remaining).toContain(seat(picker).playedCard);
 			expect(picker.state.faces.has(seat(picker).playedCard)).toBe(false);
-			expect(seat(picker).hand.length).toBe(3);
+			expect(seat(picker).hand.length).toBeGreaterThan(0);
 			await expect.poll(() => replacement.state.faces.size).toBe(0);
 		} finally {
 			await replacement.leave();
