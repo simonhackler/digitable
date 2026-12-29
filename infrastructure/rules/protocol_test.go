@@ -36,11 +36,17 @@ func TestExecution(t *testing.T) {
 func TestJSONLimits(t *testing.T) {
 	for _, b := range []string{
 		`{"v":1,"v":1}`, `[] []`, `["\ud800"]`, `1e-500`, `9007199254740992`,
+		`1.00000000000000001`, `{"nested":{"\u005f_proto__":1}}`, `{"x\n":1}`,
 		strings.Repeat("[", 65) + strings.Repeat("]", 65),
 		"[" + strings.Repeat("0,", 99999) + "0]",
 	} {
 		if boundedJSON([]byte(b)) {
 			t.Fatal("invalid JSON accepted")
+		}
+	}
+	for _, b := range []string{`{"id":"constructor"}`, `"valueOf"`, `1.250`, `1.00e1`, `-0e-500`, `-300e-2`} {
+		if !boundedJSON([]byte(b)) {
+			t.Fatalf("rejected valid JSON: %s", b)
 		}
 	}
 }

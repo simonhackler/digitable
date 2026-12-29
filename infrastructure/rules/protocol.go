@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -120,6 +121,38 @@ func (h header) prefix() string {
 	return `{"v":1,"op":"` + op + `","input":`
 }
 
+// Match the protocol client's safeKey check before the JS consumer ever
+// materializes an object from a worker response.
+func safeKey(key string) bool {
+	switch key {
+	case "prototype", "__proto__", "constructor", "toString", "toLocaleString",
+		"valueOf", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable",
+		"__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__":
+		return false
+	}
+	return len(key) <= 1024 && strings.IndexFunc(key, unicode.IsControl) < 0
+}
+
+func validNumber(s string) bool {
+	if len(s) > 64 {
+		return false
+	}
+	n, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.Abs(n) > 9007199254740991 {
+		return false
+	}
+	if math.Trunc(n) != n || !strings.ContainsAny(s, ".eE") {
+		return true
+	}
+	// Refuse any nonzero fractional part rounded to an integer, including
+	// underflow. The token length bound makes larger exponents equivalent.
+	mantissa, exponent, _ := strings.Cut(strings.ToLower(s), "e")
+	e, _ := strconv.ParseInt(exponent, 10, 8)
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := whole + fraction
+	return !strings.ContainsAny(digits[min(len(digits), max(0, len(whole)+int(e))):], "123456789")
+}
+
 // jsontext checks UTF-8, surrogate pairs, grammar and duplicate (including
 // escaped) object names as we go. Bound work before unmarshalling anything.
 func boundedJSON(b []byte) bool {
@@ -132,20 +165,13 @@ func boundedJSON(b []byte) bool {
 		switch t.Kind() {
 		case '}', ']':
 			count--
+		case '"':
+			if kind, i := d.StackIndex(d.StackDepth()); kind == '{' && i%2 == 1 && !safeKey(t.String()) {
+				return false
+			}
 		case '0':
-			s := t.String()
-			if len(s) > 64 {
+			if !validNumber(t.String()) {
 				return false
-			}
-			n, err := strconv.ParseFloat(s, 64)
-			if err != nil || math.Abs(n) > 9007199254740991 {
-				return false
-			}
-			if n == 0 {
-				mantissa, _, _ := strings.Cut(strings.ToLower(s), "e")
-				if strings.ContainsAny(mantissa, "123456789") {
-					return false
-				}
 			}
 		}
 		count++
@@ -203,8 +229,10 @@ func validInput(kind byte, b []byte) bool {
 			Args jsontext.Value `json:"args"`
 		} `json:"action"`
 	}
+	var args []jsontext.Value
 	return exact(b, "checkpoint", "submission") && json.Unmarshal(in.Submission, &sub, json.RejectUnknownMembers(true)) == nil &&
-		sub.Revision != nil && sub.Seat != "" && sub.Action.Move != "" && sub.Action.Args.Kind() == '['
+		sub.Revision != nil && sub.Seat != "" && safeKey(sub.Seat) && sub.Action.Move != "" && safeKey(sub.Action.Move) &&
+		sub.Action.Args.Kind() == '[' && json.Unmarshal(sub.Action.Args, &args) == nil && len(args) <= 1
 }
 
 type dimensions struct {

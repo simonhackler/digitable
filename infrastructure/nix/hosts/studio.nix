@@ -249,6 +249,7 @@ in {
 
   systemd.services.db-migrate = {
     description = "Digitable database migrations";
+    path = [pkgs.nodejs];
     wantedBy = ["multi-user.target"];
     after = ["postgresql.service"];
     wants = ["postgresql.service"];

@@ -243,7 +243,7 @@
       dontFixup = true;
       outputHashAlgo = "sha256";
       outputHashMode = "recursive";
-      outputHash = "sha256-m6sA4QsRUd27hk7LYMck3SLfv9iYqNXNlJ9NxCw8cEg=";
+      outputHash = "sha256-UfN/QStDReyGI1Y3x6XUlmcurzb04hReCdJqlIuR2es=";
 
       installPhase = ''
         runHook preInstall
@@ -288,7 +288,7 @@
       dontFixup = true;
       outputHashAlgo = "sha256";
       outputHashMode = "recursive";
-      outputHash = "sha256-mmeX2nhus/SIOZZXOaD0aaAbURIDGcTMV0LZDO1crJE=";
+      outputHash = "sha256-Yd0+cvRD5mS2H2tyTIzVzpvsaDgt9CXGnkfykmA2L88=";
 
       installPhase = ''
         runHook preInstall
@@ -505,7 +505,6 @@
         cp packages/sync-server/package.json $out/packages/sync-server/package.json
         cp packages/sync-server/tsconfig.json $out/packages/sync-server/tsconfig.json
         cp -r packages/sync-server/src $out/packages/sync-server/src
-        cp packages/sync-server/tsconfig.json $out/packages/sync-server/tsconfig.json
         cp -r packages/sync-server/build $out/packages/sync-server/build
 
         runHook postInstall
@@ -656,7 +655,6 @@
         cp ${syncServerPackage}/packages/sync-server/package.json $out/packages/sync-server/package.json
         cp ${syncServerPackage}/packages/sync-server/tsconfig.json $out/packages/sync-server/tsconfig.json
         cp -r ${syncServerPackage}/packages/sync-server/src $out/packages/sync-server/src
-        cp ${syncServerPackage}/packages/sync-server/tsconfig.json $out/packages/sync-server/tsconfig.json
         cp -r ${syncServerPackage}/packages/sync-server/build $out/packages/sync-server/build
         cp -r packages/svgeditor $out/packages/svgeditor
         mkdir -p $out/svgedit/packages

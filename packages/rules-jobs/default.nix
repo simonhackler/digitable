@@ -1,4 +1,7 @@
 {pkgs}: let
+  # Avoid hasInfix's whole-string regex: bun.lock exceeds the evaluator stack.
+  lock = builtins.readFile ../../bun.lock;
+  locked = text: builtins.replaceStrings [text] [""] lock != lock;
   # Only these dependencies of the headless reducer have runtime imports.
   # Fetch the locked tarballs during Nix realization, without install scripts.
   dependency = name: version: hash: let
@@ -7,8 +10,8 @@
       inherit hash;
     };
   in
-    assert pkgs.lib.hasInfix ''"${name}@${version}"'' (builtins.readFile ../../bun.lock);
-    assert pkgs.lib.hasInfix hash (builtins.readFile ../../bun.lock); ''
+    assert locked ''"${name}@${version}"'';
+    assert locked hash; ''
       mkdir -p node_modules/${name}
       tar xzf ${src} --strip-components=1 -C node_modules/${name}
     '';

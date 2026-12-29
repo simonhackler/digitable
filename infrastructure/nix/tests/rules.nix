@@ -46,6 +46,9 @@ in
       };
       # Use the hardware-assisted clock for cold-start measurements.
       boot.kernelParams = lib.mkAfter ["clocksource=kvm-clock"];
+      # The test driver normally panics even on a *local* memory.max event.
+      # Exercise the production kernel's cgroup OOM kill and subsequent reuse.
+      boot.kernel.sysctl."vm.panic_on_oom" = lib.mkForce 0;
       environment.systemPackages = [pkgs.nodejs pkgs.python3];
       systemd.services = lib.optionalAttrs (studio == null) {
         app = dummy;
@@ -64,14 +67,22 @@ in
       def hostile(mode: str) -> str:
           return "python3 ${hostile} " + mode + " ${rules.runnerDigest}"
       def services() -> None:
-          server.succeed("systemctl is-active rules-token app game-server sync-server")
-          if ${if studio == null then "False" else "True"}:
+          for unit in ["rules-token", "app", "game-server", "sync-server"]:
+              server.succeed("systemctl is-active " + unit)
+          if ${
+        if studio == null
+        then "False"
+        else "True"
+      }:
               server.succeed("psql -U postgres -d app -c 'select count(*) from session'")
               server.succeed("curl -fsS http://localhost/app/api/auth/get-session")
               server.succeed("test $(curl -s -o /dev/null -w '%{http_code}' -XPOST http://127.0.0.1:3003/internal/rules/export) = 403")
       ${pkgs.lib.optionalString (studio != null) ''
         for port in [80, 3001, 3002, 3003]:
-            server.wait_for_open_port(port)
+            server.wait_for_open_port(port, timeout=90)
+        # Load the production SSR module (including TypeScript) without an
+        # authenticated session or starting an actual publication.
+        server.succeed("test $(curl -s -o /dev/null -w '%{http_code}' -XPOST -H 'Content-Type: application/json' http://localhost/app/api/playtests/rules) = 401")
         server.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://localhost/app/api/internal/rules/art/test) = 404")
         server.succeed("test $(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Encoding:gzip' -XPOST http://localhost/app/api/playtests/rules) = 415")
         server.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/app/api/internal/rules/art/test) = 401")
@@ -87,7 +98,7 @@ in
           server.succeed("runuser -u app -g rules-play -- " + hostile("wrong-peer"))
           server.succeed(game + hostile("play"))
           server.succeed(app + hostile("hang") + " >/dev/null 2>&1 &")
-          server.wait_until_succeeds("systemctl is-active rules-publish0")
+          server.wait_until_succeeds("systemctl is-active rules-publish0", timeout=5)
           # Force exhaustion of the actual private mount backing /tmp. Check
           # it exists first so a missing path cannot masquerade as a limit.
           pid = server.succeed("systemctl show -p MainPID --value rules-publish0").strip()
@@ -98,10 +109,10 @@ in
           server.succeed(game + hostile("available"))
           services()
           server.succeed("systemctl kill -s KILL rules-broker")
-          server.wait_until_fails("systemctl is-active rules-publish0")
+          server.wait_until_fails("systemctl is-active rules-publish0", timeout=4)
           server.fail("test -e " + scratch)
           server.wait_for_unit("rules-broker.service")
-          server.wait_until_succeeds(game + hostile("available"))
+          server.wait_until_succeeds(game + hostile("available"), timeout=30)
           server.fail("journalctl -u 'rules-*' | grep canary-private-error")
       with subtest("offline build and isolated image conversion"):
           server.succeed(app + hostile("publish") + " ${fixture}")
