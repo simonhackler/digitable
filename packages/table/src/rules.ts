@@ -1,4 +1,4 @@
-import type { PlayAction, TableState } from './index';
+import type { PlayAction, TableNode, TableState } from './index';
 import type { LoadedDeck, Table, TableSlot } from './setup';
 
 export type CardArt<Image = string> = { width: number; height: number; front?: Image; back: Image };
@@ -23,6 +23,15 @@ export type RulesView = {
 };
 export type RulesRequest = { revision: number; id: string };
 export type RulesLayout = { table: Table; customTableSvg: string | null };
+
+// Only public containers with a physical position can receive a play.
+export function isPlayTarget(node: TableNode | undefined, rootId: string) {
+	if (!node?.container || node.hand || node.visible === false) return false;
+	if (node.stack && !node.container.children.length) return false;
+	return (
+		node.id !== rootId || !node.locked || node.width !== undefined || node.height !== undefined
+	);
+}
 
 export function cardArtwork(decks: LoadedDeck<{ id: string } & Required<CardArt>>[]) {
 	const art: RulesSetup['art'] = Object.create(null);

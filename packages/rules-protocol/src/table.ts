@@ -1,5 +1,5 @@
 import type { TableNode, TableState } from '@svg-table/table';
-import type { RulesSetup } from '@svg-table/table/rules';
+import { isPlayTarget, type RulesSetup } from '@svg-table/table/rules';
 import { bytes, check, sameJson } from './json';
 import { id, ids, integer, record, shape } from './schema';
 
@@ -195,19 +195,14 @@ export function validateTable(
 		}
 		const children = node.container!.children;
 		for (const key of children) pending.push({ node: nodes[key], depth: depth + 1 });
-		if (node.stack) {
-			if (!children.length) continue;
-			piles.add(artwork(samples.get(node.deckName)).back);
-		}
-		if (node.hand || node.visible === false) continue;
-		if (node !== root || !root.locked || root.width !== undefined || root.height !== undefined)
-			targets.add(node.id);
+		if (node.stack && children.length) piles.add(artwork(samples.get(node.deckName)).back);
+		if (isPlayTarget(node, root.id)) targets.add(node.id);
 	}
 	for (const node of Object.values(nodes)) if (node.card && !parents.has(node.id)) visited++;
 	check(visited === entries.length);
 
 	// Charge a face for each exposed instance but each shared back only once
-	// per seat. The room also checks the actual encoded snapshots before commit.
+	// per seat. Hosted play supplies the actual data URLs; preflight uses digests.
 	let total = 0;
 	function budget(seat: string, reveals: Set<string>, hidden: Set<string>, choiceBytes: number) {
 		let size = choiceBytes;

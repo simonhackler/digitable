@@ -180,8 +180,9 @@ browser cache key as proof of ownership or expose it to players.
    dynamic imports, installation, project build scripts or arbitrary packages.
 3. **Preflight the exact bytes.** In fresh execution jobs, initialize every
    supported player count (2, 3 and 4 for Crazy Eights). Validate the complete
-   state, seat policies, offers and projected sizes as in real play. Discard
-   preflight seeds and states. This tests startup, not correctness of all moves.
+   state, seat policies and legal actions against the pinned setup and artwork
+   references. Discard preflight seeds and states. Only live matches project
+   the table and synchronize players.
 4. **Seal the publication.** The trusted caller hashes outputs and records
    an immutable manifest binding the source pin, `game.js`, setup, bindings,
    card data, art index, player limits, toolchain, engine, table library,

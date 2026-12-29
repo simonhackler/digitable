@@ -73,7 +73,7 @@ function inspect() {
 			commits.push(base);
 		},
 		broadcast: timeline.record,
-		recover: () => assert.fail('Unexpected recovery')
+		stop: () => assert.fail('Unexpected match failure')
 	};
 	return { host, room, match, setup, timeline, commits, results, sender, request };
 }
@@ -189,7 +189,7 @@ describe('hosted offer transactions', () => {
 	it('stops both seats on an ambiguous write and never guesses the durable revision', async () => {
 		const { host, match, sender, request, results } = inspect();
 		const before = match.execution;
-		const recovered: (Execution | undefined)[] = [];
+		const failures: string[] = [];
 		let saves = 0;
 		const queue = submissions(match, {
 			...host,
@@ -197,26 +197,24 @@ describe('hosted offer transactions', () => {
 				saves++;
 				throw new Error('lost commit response');
 			},
-			recover: (value) => recovered.push(value)
+			stop: (reason) => failures.push(reason)
 		});
 		for (const seat of ['0', '1']) queue.submit(seat, sender(seat), request(seat));
 		await queue.drain();
 		assert.equal(match.execution, before);
 		assert.equal(saves, 1);
-		assert.deepEqual(recovered, [undefined]);
+		assert.deepEqual(failures, ['save']);
 		assert.deepEqual(results, []);
 	});
 
-	it('recovers the durable revision without broadcasting a partially applied graph', async () => {
+	it('stops the match without broadcasting a partially applied graph after commit', async () => {
 		const { host, room, match, commits, sender, request } = inspect();
-		let recovered: Execution | undefined;
+		const failures: string[] = [];
 		let sent = 0;
 		const queue = submissions(match, {
 			...host,
 			broadcast: () => sent++,
-			recover: (value) => {
-				recovered = value;
-			}
+			stop: (reason) => failures.push(reason)
 		});
 		Object.defineProperty(room.seats.get('1')!, 'revision', {
 			set() {
@@ -227,6 +225,6 @@ describe('hosted offer transactions', () => {
 		await queue.drain();
 		assert.deepEqual(commits, [8]);
 		assert.equal(sent, 0);
-		assert.equal(recovered?.checkpoint.state._stateID, 9);
+		assert.deepEqual(failures, ['projection']);
 	});
 });

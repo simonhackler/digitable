@@ -13,7 +13,7 @@ type Host = {
 	move(base: Execution, submission: Submission, signal: AbortSignal): Promise<Execution | null>;
 	save(base: number, next: Execution): Promise<void>;
 	broadcast(): void;
-	recover(committed?: Execution): void;
+	stop(reason: 'save' | 'projection'): void;
 };
 
 // Each pending entry holds references to one validated offer. No history of
@@ -79,7 +79,7 @@ export function submissions(match: Match, host: Host, clock = () => performance.
 				return { committedRevision: revision + 1 };
 			} catch {
 				close();
-				host.recover(durable ? next : undefined);
+				host.stop(durable ? 'projection' : 'save');
 				return { code: 'unavailable' };
 			} finally {
 				saving = false;

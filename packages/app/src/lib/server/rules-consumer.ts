@@ -90,7 +90,6 @@ async function claim() {
 async function normalize(input: Input, slots: StagedSlot[], signal: AbortSignal) {
 	const bound = bindArtwork(input, slots);
 	const normalized = new Map<string, string>();
-	const sizes = new Map<string, number>();
 	const images: Record<string, Raster> = {};
 	const art: RulesSetup['art'] = Object.create(null);
 	let total = 0;
@@ -104,11 +103,10 @@ async function normalize(input: Input, slots: StagedSlot[], signal: AbortSignal)
 			if (bytes.byteLength !== slot.size) throw new JobError('invalid');
 			const raster = slot.reuse ? bytes : await job('image', { width, height }, bytes, { signal });
 			const digest = sha256(raster);
-			if (!sizes.has(digest)) {
+			if (!images[digest]) {
 				total += raster.byteLength;
 				if (total > 8 * 1024 ** 2) throw new JobError('limit');
 				if (!slot.reuse) await writeObject('art', raster, signal);
-				sizes.set(digest, raster.byteLength);
 				images[digest] = { width, height, size: raster.byteLength };
 			}
 			if (images[digest].width !== width || images[digest].height !== height)
@@ -134,7 +132,7 @@ async function normalize(input: Input, slots: StagedSlot[], signal: AbortSignal)
 	for (const card of Object.values(art)) {
 		if (!card.front || !card.back) throw new JobError('invalid');
 	}
-	return { art, sizes, images, background, layout: tableLayout(input.layout.table, dataUrl) };
+	return { art, images, background, layout: tableLayout(input.layout.table, dataUrl) };
 }
 
 type Source = {
@@ -154,9 +152,9 @@ async function prepare(
 	signal: AbortSignal,
 	progress: (stage: 'building' | 'checking') => Promise<void>
 ) {
-	const { art, images, sizes, background, layout } = await normalize(input, slots, signal);
+	const { art, images, background, layout } = await normalize(input, slots, signal);
 	await progress('building');
-	const { game, bundle, bundleDigest } = await buildPublication(input, art, signal, sizes, () =>
+	const { game, bundle, bundleDigest } = await buildPublication(input, art, signal, () =>
 		progress('checking')
 	);
 	if (sha256(bundle) !== bundleDigest) throw new JobError('invalid');

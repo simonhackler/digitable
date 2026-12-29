@@ -1,10 +1,15 @@
-import { Encoder, StateView } from '@colyseus/schema';
+import { StateView } from '@colyseus/schema';
 import type { Execution, RulesRuntime, Submission, TableGameState } from '@digitable/rules-runtime';
 import type { PlayAction, TableState } from '@svg-table/table';
-import type { RulesChoice, RulesRequest, RulesSetup } from '@svg-table/table/rules';
+import {
+	isPlayTarget,
+	type RulesChoice,
+	type RulesRequest,
+	type RulesSetup
+} from '@svg-table/table/rules';
 import { opaqueId, presentation } from './presentation';
 import { syncList } from './project-table';
-import { BoardGameRoomState, Seat } from './schema/MyRoomState';
+import { type BoardGameRoomState, Seat } from './schema/MyRoomState';
 
 type Action = Execution['seats'][string]['actions'][number];
 type Offer = { id: string; issued: number; action: Action; visible: string };
@@ -46,8 +51,7 @@ function isPlay(value: unknown): value is PlayAction {
 function describe(
 	{ move, args, label }: Action,
 	known: Map<string, string>,
-	room: BoardGameRoomState,
-	restricted: Set<string>
+	table: TableState
 ): RulesChoice {
 	const id = opaqueId();
 	if (!args.length) return { id, type: 'button', label: label || move };
@@ -78,7 +82,7 @@ function describe(
 	if (args.length === 1 && isPlay(option)) {
 		const cardId = known.get(option.cardId);
 		const targetNodeId = option.targetNodeId;
-		if (cardId && room.positions.has(targetNodeId) && !restricted.has(targetNodeId))
+		if (cardId && isPlayTarget(table.nodes[targetNodeId], table.rootId))
 			return { id, type: 'play', cardId, targetNodeId };
 	}
 	throw new Error('Unsupported legal action');
@@ -177,8 +181,7 @@ function applySeat(
 	fields: Partial<Seat> & { seat: string },
 	hand: string[],
 	restricted: Set<string>,
-	exposed: Set<string>,
-	backs: Set<string>
+	exposed: Set<string>
 ) {
 	const record = room.seats.get(fields.seat) ?? new Seat();
 	if (!room.seats.has(fields.seat)) {
@@ -187,6 +190,10 @@ function applySeat(
 	}
 	Object.assign(record, fields);
 	syncList(record.hand, hand);
+	const backs = new Set<string>();
+	for (const [id, component] of room.components) {
+		if (!restricted.has(id) && component.backId) backs.add(component.backId);
+	}
 	for (const map of [room.components, room.positions, room.flippable, room.faces, room.backs]) {
 		for (const [id, item] of map) {
 			const allowed =
@@ -201,29 +208,15 @@ function applySeat(
 	}
 }
 
-const MiB = 1024 * 1024;
-let scratch: Uint8Array | undefined;
-
-// Build once off the live graph. The same scalar/list writes are used for
-// the bounded encoding rehearsal and for the synchronous live diff.
-export function prepare(
-	setup: RulesSetup,
-	execution: Execution,
-	previous?: Snapshot,
-	move?: Choice
-) {
+// Resolve aliases and offers before persistence. Only the committed table
+// and its real seat views need Colyseus schema objects.
+function prepare(setup: RulesSetup, execution: Execution, previous?: Snapshot, move?: Choice) {
 	const { state } = execution.checkpoint;
 	const { G, ctx } = state;
 	const project = presentation(setup, G.table, previous?.project);
-	const room = new BoardGameRoomState();
-	const encoder = new Encoder(room);
-	const hands = project.apply(room);
 	const hint = move && previous && animation(previous, G.table, move);
 	const offers: Snapshot['offers'] = new Map();
-	const writes = new Map<string, (room: BoardGameRoomState, view: StateView) => void>();
-	const offset = encoder.encodeAll().byteLength;
-	let total = 0;
-	for (const [seat, { policy, actions }] of Object.entries(execution.seats)) {
+	const seats = Object.entries(execution.seats).map(([seat, { policy, actions }]) => {
 		const reveal = new Set(policy.faceUp);
 		const hidden = new Set(policy.hidden);
 		const known = new Map<string, string>();
@@ -238,16 +231,12 @@ export function prepare(
 			if (!hidden.has(id) && (hand === seat || reveal.has(id) || G.table.nodes[id].faceUp))
 				exposed.add(alias);
 		}
-		const backs = new Set<string>();
-		for (const [id, component] of room.components) {
-			if (!restricted.has(id) && component.backId) backs.add(component.backId);
-		}
 		const next = choices(actions, previous?.offers.get(seat), state._stateID, move?.id, (action) =>
-			describe(action, known, room, restricted)
+			describe(action, known, G.table)
 		);
 		offers.set(seat, next.offers);
-		const played = hint?.play && move?.seat !== seat && known.get(hint.play);
-		const playedCard = played && room.positions.get(played)?.visible ? played : '';
+		const played = hint?.play && move?.seat !== seat && project.cards.get(hint.play);
+		const playedCard = played && played.hand === undefined ? played.alias : '';
 		const fields = {
 			seat,
 			playedCard,
@@ -266,41 +255,14 @@ export function prepare(
 			revision: state._stateID,
 			choices: next.json
 		};
-		const hand = [...(hands.get(seat) ?? [])];
-		const write = (target: BoardGameRoomState, view: StateView) =>
-			applySeat(target, view, fields, hand, restricted, exposed, backs);
-		writes.set(seat, write);
-		// Check expansion before asking the encoder to allocate for repeated faces.
-		let art = 0;
-		for (const id of exposed) art += room.faces.get(id)!.url.length;
-		for (const id of backs) art += room.backs.get(id)!.url.length;
-		if (art > 8 * MiB) throw new Error('Artwork budget exceeded');
-		const view = new StateView();
-		write(room, view);
-		encoder.sharedBuffer = scratch ??= new Uint8Array(8 * MiB);
-		// Reserve room for bounded roster, transport and growing reference IDs.
-		const bytes = encoder.encodeAllView(view, offset, { offset }).byteLength + 65536;
-		total += bytes;
-		if (bytes > 8 * MiB || total > 32 * MiB) throw new Error('Projection budget exceeded');
-	}
-	return {
-		execution,
-		project,
-		offers,
-		apply(target: BoardGameRoomState, views: Map<string, StateView>) {
-			project.apply(target);
-			for (const [seat, write] of writes) {
-				const view = views.get(seat) ?? new StateView();
-				write(target, view);
-				views.set(seat, view);
-			}
-		}
-	};
+		return { fields, restricted, exposed };
+	});
+	return { snapshot: { execution, project, offers }, seats };
 }
 
 export function projection(setup: RulesSetup, room: BoardGameRoomState) {
 	const views = new Map<string, StateView>();
-	let committed: ReturnType<typeof prepare>;
+	let committed: Snapshot;
 	return {
 		views,
 		get execution() {
@@ -318,10 +280,16 @@ export function projection(setup: RulesSetup, room: BoardGameRoomState) {
 			return { ...request, seat, session, action: { move, args } };
 		},
 		stage(next: Execution, move?: Choice) {
-			const plan = prepare(setup, next, committed, move);
+			const { snapshot, seats } = prepare(setup, next, committed, move);
 			return () => {
-				plan.apply(room, views);
-				committed = plan;
+				const hands = snapshot.project.apply(room);
+				for (const { fields, restricted, exposed } of seats) {
+					const seat = fields.seat;
+					const view = views.get(seat) ?? new StateView();
+					applySeat(room, view, fields, [...(hands.get(seat) ?? [])], restricted, exposed);
+					views.set(seat, view);
+				}
+				committed = snapshot;
 			};
 		}
 	};
