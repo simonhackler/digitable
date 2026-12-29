@@ -7,6 +7,7 @@ Automerge is authoritative for every recognized authoring file in a project.
 Recognized files are:
 
 - `game.json`
+- `game.ts`
 - `rules.md`
 - `components/<component>/front.svg`
 - `components/<component>/back.svg`
@@ -70,6 +71,7 @@ The spreadsheet still emits complete CSV projections, but in-app writes are impo
 
 The following files currently use linked Automerge text documents:
 
+- `game.ts` (Code Flow)
 - `setup/table.svg`
 - Feedback Markdown
 - The playtest feedback registry
@@ -364,7 +366,7 @@ Existing regressions cover:
 3. Bind the mounted spreadsheet editor directly to component data documents.
 4. Add keyed SVG DOM reconciliation and rebase local undo history across compatible remote edits.
 5. Add remote SVG selection rendering and text-frame resize previews.
-6. Add account-backed project membership, roles, and capability revocation if bearer links are no longer sufficient.
+6. Require account-backed membership, document grants and durable revision acknowledgement before [checkpoint publication](rules-publication.md#1-pin-and-authorize-the-source).
 7. Add a workspace project registry and project deletion tombstones.
 8. Add binary deduplication and retention policy if repository growth requires it.
 9. Add semantic presence adapters for ProseMirror cursors and spreadsheet cells where DOM regions are not precise enough.

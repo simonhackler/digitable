@@ -1,7 +1,7 @@
 # Hosted rules sandbox
 
 **Decision: run on the existing `studio-prod` machine.** Verify isolation
-before accepting project source in the playtest API. The first milestone is a
+before enabling [Automerge checkpoint publication](rules-publication.md). The first milestone is a
 production-equivalent NixOS test that builds and plays Crazy Eights, rejects
 hostile fixtures and proves another match stays usable. Immutable publication,
 invited multiplayer and durable recovery follow in that order.
@@ -15,7 +15,7 @@ ownership, bypassing resource limits or corrupting the room.
 ## Trust boundary
 
 ```text
-App (publication)   ── bounded source snapshot ──► isolated build
+App (publication)   ── pinned checkpoint inputs ► isolated build
                     ◄── opaque bundle bytes ─────┘
 Trusted storage     ◄── immutable publication: bundle + setup + art + versions
 Game server         ── pinned bundle + one call ► isolated execution
@@ -128,7 +128,9 @@ before all actions are checked. Returning `false` afterwards is too late.
 and session replacement during a move. Compare checkpoint, aliases, offers,
 filtered bytes and the next valid patch to a control match with fixed test IDs.
 No intermediate patch may escape via Colyseus's scheduled broadcast. Retain
-the [timeline and browser privacy checks](rules-based-play-alpha.md#verification-notes).
+the [timeline byte checks](../packages/game-server/test/timeline_test.ts)
+and [two-browser privacy checks](../e2e/play.test.ts), including reconnect,
+private inspection, Peek, Switch and the original draft.
 
 ### 3. Isolate jobs on the production machine
 
@@ -172,7 +174,7 @@ studio-prod
   a warm per-match worker. Delete job inputs and outputs on teardown.
 - Non-root job, no capabilities, no new privileges, no external network,
   minimal read-only filesystem, bounded private scratch only where required.
-  Set `runsc` networking to `none`; isolate networking for the parent services
+  Set `runsc --network=none --directfs=false`; isolate networking for the parent services
   with systemd as well.
   Keep gVisor's host syscall filtering enabled. Run pinned Deno with no
   prompts, project config, remote resolution or permission grants for files,
@@ -227,9 +229,11 @@ bindings from the same frozen inputs as the table. Use a fixed offline
 toolchain in a separate build job, with no user config, plugins, installs,
 lifecycle scripts or native add-ons.
 
-Resolve the complete import graph against the snapshot and pinned dependencies
-only. Start with relative modules, `boardgame.io/core`, `@svg-table/table`,
-`@svg-table/table/setup` and the type declarations used by the two games.
+Resolve the complete import graph against the pin and fixed dependencies
+only. Start with `game.ts`, the generated setup module, supported exports of
+`boardgame.io`, `boardgame.io/core`, `@svg-table/table`, `@svg-table/table/setup`
+and the type declarations used by the two games. Additional authored modules
+require [checkpoint and local loader support](rules-publication.md#3-build-once-verify-then-publish).
 Reject unresolved, dynamic, URL, arbitrary package and builtin imports.
 Bundle a fixed entry calling `createRuntime(game)` with the engine and game
 into one module. Import restrictions are build policy; isolation must hold
@@ -248,6 +252,9 @@ with the same game name and a mismatched runner before execution.
 
 ### 5. Prove the complete sandbox
 
+After `devenv shell -- bun run build:engine`, run the existing baseline with
+`devenv tasks run --mode single test:rules-runtime` and
+`devenv tasks run --mode single test:timeline`.
 Extend [the restart scenario](../e2e/rules-runtime.ts) through the real broker,
 isolated builder, runner, validator and staged projection. Compare every
 checkpoint, policy and action with the seeded reference, including restore
@@ -267,16 +274,19 @@ host. A skipped suite or exceeded budget blocks release.
 
 ### 6. Publish an immutable revision
 
-Follow the [designer submission flow](rules-submissions.md#designer-submission).
+Follow the [checkpoint publication plan](rules-publication.md) and
+[designer submission flow](rules-submissions.md#designer-submission).
 
 - Replace the [registry-bound publication](../packages/app/src/lib/playtests/rules-publication.ts)
   and [rules-only `game.json` upload](../packages/app/src/routes/api/playtests/+server.ts)
-  with a private snapshot upload. Bound the request before `request.json()`.
+  with an authorized, pinned Automerge read. Bound the request before
+  `request.json()` and cap the resolved inputs independently.
   Validate project readiness, player limits, table, spreadsheet and generated
   bindings together. Run setup preflight in isolation for each supported player
   count. Never call project validators in the app.
 - The current WebP prefix check is insufficient. In a separate bounded job,
-  fully decode static images to dimension-checked pixels. Cap total decoded
+  render pinned templates offline and fully decode static images to
+  dimension-checked pixels. Cap total decoded
   pixels. A separate fixed encoder accepts only the exact expected number
   of raw RGBA bytes, never the decoder's original file or metadata. Only
   host-generated assets enter the art manifest. Reject malformed,

@@ -1,64 +1,68 @@
 # Rules submissions · proposed protocol v1
 
-Part of the [hosted rules sandbox plan](rules-sandbox.md). There are three
-different callers. A designer submits a **snapshot**, a player submits an
-**offer ID**, and trusted services submit **jobs**. Only the last interface
-can start a sandbox, and it exists only on the production machine.
+Part of the [checkpoint publication plan](rules-publication.md) and
+[hosted rules sandbox plan](rules-sandbox.md). There are three
+different callers. A designer selects a **project checkpoint**, a player
+submits an **offer ID**, and trusted services submit **jobs**. Only the last
+interface can start a sandbox, and it is local to the execution host.
 
 ## Designer submission
 
-1. Capture one `project.session.snapshot()` as in the [playtest page](../packages/app/src/routes/games/[gameName]/playtests/+page.svelte).
-   From that same snapshot take `game.json`, `game.ts`, relative source modules,
-   table, card fields and [rendered raster art](../packages/app/src/lib/playtests/render-rules.ts).
-   The host regenerates `setup/setup.generated.ts`. Do not upload a client-built
-   bundle, dependency directory, project archive or executable setup generator.
+1. On the [playtest page](../packages/app/src/routes/games/[gameName]/playtests/+page.svelte)
+   capture one project checkpoint and sync it. Send only the server-bound
+   project ID, selected checkpoint ID, expected descriptor digest and optional
+   room password. The digest detects a changed history entry, not authorization.
 2. `POST /app/api/playtests/rules` with an authenticated same-origin request,
-   a fresh `Idempotency-Key` and JSON `{ projectName, name, password?, files,
-   table, decks, background }`. Reuse the current file and rendered deck shapes;
-   replace `gameId` with the source files. Remove rules mode from the old
-   `POST /app/api/playtests` handler. Keep that route for freeform.
-3. Check access and admission before buffering. Propose a 16 MiB wire limit
+   a fresh `Idempotency-Key` and JSON `{ projectId, checkpointId, expectedDigest, password? }`.
+   Resolve project name and game metadata at the checkpoint. Keep the old
+   `POST /app/api/playtests` handler for freeform only after cutover.
+3. Check authentication and admission before buffering. Enforce a 4 KiB wire limit
    at Caddy and in the streaming app reader, including chunked requests.
-   Reject compressed bodies, malformed base64 and false sizes. Apply separate
-   decoded limits for metadata, source, table and artwork. Do not rely on the
-   app-wide `256M` request limit or a sum of client-provided file sizes.
-   Start with 64 KiB for `game.json`, 2 MiB for sources, 2 MiB for compiled
-   table and fields, and 8 MiB for decoded artwork files combined. The wire
-   limit applies even if the category limits would allow more.
-4. The app hashes the password for room access, stages private inputs and
-   records an owner-scoped submission. Return `202 { submissionId }` only once
+   Reject compressed bodies, duplicate or unknown keys and invalid identifiers.
+   Authorize the publisher. Return a matching existing submission before
+   requesting a [verified source pin](rules-publication.md#1-pin-and-authorize-the-source).
+   Return a retryable `sync_pending` if exact heads are not yet durable.
+   Bound export separately: 64 KiB for `game.json`, 2 MiB of sources, 2 MiB
+   for table and fields, 8 MiB for referenced image bytes combined. Enforce
+   the smaller full-frame execution limit at preflight. Count actual bytes.
+4. The app hashes the password for room access and records the immutable
+   pin with an owner-scoped submission. Return `202 { submissionId }` only once
    the job is recoverable. A repeated key for the same owner and request
    returns the same submission; conflicting reuse returns `409`. Use a keyed
    request fingerprint; never log or persist the cleartext password. Reject
    oversize input with `413`, excess submissions with `429`.
 5. A bounded app-side consumer claims the row with an expiring lease. Run
-   isolated image normalization (once per distinct image) and build, then
-   sequential `initialize`
+   isolated rendering for each uncached set of render inputs and an offline
+   build from that pin. Run sequential `initialize`
    preflights for each supported player count on the publication budget.
    Validate outputs as for a real match; discard preflight state and seeds.
    Bind the final transaction to the active lease so a restarted consumer
    cannot publish twice. Bound total publication time and image count, limit
    retries and expire abandoned staging objects.
 6. `GET /app/api/playtests/rules/{submissionId}` is owner-only. States:
-   `queued → building → checking → ready | failed`. Only `ready` includes
+   `queued → building → checking → ready` with `failed` from any nonterminal
+   state. Only `ready` includes
    `{ playtestId, privateRoomId, invitePath }`. A failure includes a stable
    stage/code and optionally a bounded source location, never raw process
    output. Register the feedback import once the invitation exists.
 
-**Storage:** Keep private source snapshots separate from the invitation's
+**Storage:** Keep the private Automerge pin separate from the invitation's
 [downloadable files](../packages/app/src/lib/server/playtest-storage.ts).
 For v1 store the bounded bundle as opaque PostgreSQL `bytea` keyed by digest.
-Store the immutable manifest, sanitized setup/art and player limits once per
-publication. Replace `private_room.rules` with a publication reference after
+Store normalized art privately by digest in S3. Keep the immutable manifest,
+sanitized setup, art references and player limits once per publication.
+Replace `private_room.rules` with a publication reference after
 backfill. Commit bundle, publication, room, membership and ready status in one
 transaction after verifying any external objects. The invite page selects
 only public metadata and layout; faces travel through seat views.
 
 The [game server lookup](../packages/db/src/private-rooms.ts) resolves the
 invitation and room together. Load and verify the pinned publication at room
-creation, keep bundle bytes in a bounded read-only cache and pass them to
-each job. No bucket credentials in the game server, no storage access in
-the broker and no shared artifact directory mounted in a sandbox.
+creation, request manifest-bound rasters from the app's private artifact
+reader, keep verified bytes in a bounded read-only cache and pass only the
+bundle and required state to execution. No bucket credentials in the game
+server, no storage access in the broker and no shared artifact directory
+mounted in a sandbox.
 
 ## Local transport
 
@@ -117,15 +121,16 @@ callers and global limits independently in the broker.
 | Operation                 | JSON input                                       | Binary attachment                        | Success                           |
 | ------------------------- | ------------------------------------------------ | ---------------------------------------- | --------------------------------- |
 | `build`                   | File list with normalized paths and byte lengths | Concatenated UTF-8 sources in list order | Bundle attachment only            |
-| `image`                   | Expected dimensions and asset class              | One bounded raster                       | Normalized raster attachment only |
+| `image`                   | Render recipe, dimensions, staged input lengths  | Template, row and referenced asset bytes | Normalized raster attachment only |
 | `preflight`, `initialize` | `{ table, numPlayers, seed }`                    | Pinned bundle                            | `Execution`                       |
 | `move`                    | `{ checkpoint, submission }`                     | Pinned bundle                            | `Execution` or JSON `null`        |
 | `restore`                 | `{ checkpoint }`                                 | Pinned bundle                            | `Execution`                       |
 
 Use the [job and execution limits](rules-sandbox.md#3-isolate-jobs-on-the-production-machine).
 Cap file-list JSON at 64 KiB and image metadata at 1 KiB. Start with 4 MiB
-per image input/output, 2048 × 2048 pixels maximum, 32 megapixels per
-publication. The image job decodes in isolation; a separate trusted encoder
+per image job input/output, 2048 × 2048 pixels maximum, 32 megapixels per
+publication. The image job renders offline or decodes a legacy raster in
+isolation. Use a fixed recipe enum, not commands or paths. A separate trusted encoder
 reads only validated dimensions and exactly `width × height × 4` bytes.
 Verify dimensions while decoding; charge the publication's
 aggregate work even for failed images. Do not rely on metadata supplied by
