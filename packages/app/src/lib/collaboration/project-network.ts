@@ -14,7 +14,7 @@ import {
 } from '@automerge/automerge-repo-subduction';
 import { MessageChannelNetworkAdapter } from '@automerge/automerge-repo-subduction-network-messagechannel';
 import { WebSocketNetworkAdapter } from '@automerge/automerge-repo-subduction-network-websocket';
-import { bytesToHex } from '@noble/hashes/utils.js';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import type { FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { readText, removeFile, writeFile } from './filesystem';
@@ -116,6 +116,18 @@ export async function createProjectNetwork(
 	}
 	return {
 		repo,
+		async requirePublisher(historyUrl: AutomergeUrl) {
+			if (!accountId || !server) throw new Error('Enable cloud sync before publishing.');
+			if (!navigator.onLine) {
+				// The local creator can prepare this exact revision for retry while
+				// offline. Staging and export always require live owner authorization.
+				const key = await readText(project, claimFile);
+				if (key && bytesToHex(sha256(hexToBytes(key)).subarray(0, 16)) === id) return;
+				throw new Error('Connect to verify project ownership.');
+			}
+			const access = await projectAccess({ action: 'status', historyUrl });
+			if (access.role !== 'owner') throw new Error('Only the project owner can publish.');
+		},
 		async waitForRootHeads(root: ProjectHandle<ProjectDocument>, heads: UrlHeads) {
 			if (root.hasHeads(heads)) return;
 			// A reloaded tab can publish a new disk baseline before the relay

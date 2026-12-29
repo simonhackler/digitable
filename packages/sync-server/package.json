@@ -9,6 +9,7 @@
 	"scripts": {
 		"start": "tsx watch src/index.ts",
 		"build": "tsc",
+		"test": "node --import tsx --test test/*.test.ts",
 		"check": "tsrs --noEmit --composite false --incremental false -p tsconfig.json"
 	},
 	"dependencies": {
@@ -16,6 +17,7 @@
 		"@automerge/automerge-repo-subduction": "3.0.0",
 		"@automerge/automerge-repo-subduction-network-websocket": "3.0.0",
 		"@automerge/automerge-repo-subduction-storage-sqlite": "3.0.0",
+		"@digitable/project": "workspace:*",
 		"pg": "8.22.0",
 		"tsx": "^4.21.0",
 		"ws": "^8.21.0"
@@ -24,6 +26,7 @@
 		"@types/node": "^24.12.2",
 		"@types/pg": "8.20.0",
 		"@types/ws": "^8.18.1",
+		"svelte": "^5.45.6",
 		"typescript": "^5.9.3"
 	}
 }

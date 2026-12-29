@@ -119,6 +119,8 @@
         "@chenglou/pretext": "0.0.3",
         "@colyseus/schema": "^5.0.53",
         "@colyseus/sdk": "^0.18.10",
+        "@digitable/project": "workspace:*",
+        "@digitable/rules-protocol": "workspace:*",
         "@digitable/rules-runtime": "workspace:*",
         "@noble/hashes": "^2.4.0",
         "@opentelemetry/api": "^1.9.1",
@@ -237,6 +239,7 @@
       "name": "@svg-table/db",
       "version": "0.0.1",
       "dependencies": {
+        "@digitable/rules-runtime": "workspace:*",
         "@svg-table/table": "workspace:*",
         "dotenv": "17.4.2",
         "drizzle-kit": "0.31.10",
@@ -266,6 +269,7 @@
         "@colyseus/schema": "^5.0.53",
         "@colyseus/tools": "^0.18.12",
         "@colyseus/ws-transport": "^0.18.5",
+        "@digitable/rules-protocol": "workspace:*",
         "@digitable/rules-runtime": "workspace:*",
         "@digitable/western-cards": "workspace:*",
         "@svg-table/db": "workspace:*",
@@ -285,6 +289,29 @@
         "mocha": "^11.7.5",
         "rimraf": "^6.1.2",
         "typescript": "^5.0.4",
+      },
+    },
+    "packages/project": {
+      "name": "@digitable/project",
+      "version": "0.0.1",
+      "dependencies": {
+        "@automerge/automerge-repo": "3.0.0",
+        "@noble/hashes": "^2.4.0",
+        "@svg-table/svgeditor": "workspace:*",
+        "papaparse": "^5.5.3",
+        "wellcrafted": "^0.35.0",
+        "zod": "4.4.1",
+      },
+      "devDependencies": {
+        "@types/papaparse": "^5.5.1",
+      },
+    },
+    "packages/rules-protocol": {
+      "name": "@digitable/rules-protocol",
+      "version": "0.0.1",
+      "dependencies": {
+        "@digitable/rules-runtime": "workspace:*",
+        "@svg-table/table": "workspace:*",
       },
     },
     "packages/rules-runtime": {
@@ -370,6 +397,7 @@
         "@automerge/automerge-repo-subduction": "3.0.0",
         "@automerge/automerge-repo-subduction-network-websocket": "3.0.0",
         "@automerge/automerge-repo-subduction-storage-sqlite": "3.0.0",
+        "@digitable/project": "workspace:*",
         "pg": "8.22.0",
         "tsx": "^4.21.0",
         "ws": "^8.21.0",
@@ -378,6 +406,7 @@
         "@types/node": "^24.12.2",
         "@types/pg": "8.20.0",
         "@types/ws": "^8.18.1",
+        "svelte": "^5.45.6",
         "typescript": "^5.9.3",
       },
     },
@@ -716,6 +745,10 @@
     "@ctrl/tinycolor": ["@ctrl/tinycolor@4.2.0", "", {}, "sha512-kzyuwOAQnXJNLS9PSyrk0CWk35nWJW/zl/6KvnTBMFK65gm7U1/Z5BqjxeapjZCIhQcM/DsrEmcbRwDyXyXK4A=="],
 
     "@digitable/docs": ["@digitable/docs@workspace:packages/docs"],
+
+    "@digitable/project": ["@digitable/project@workspace:packages/project"],
+
+    "@digitable/rules-protocol": ["@digitable/rules-protocol@workspace:packages/rules-protocol"],
 
     "@digitable/rules-runtime": ["@digitable/rules-runtime@workspace:packages/rules-runtime"],
 

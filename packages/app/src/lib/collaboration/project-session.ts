@@ -1,5 +1,12 @@
 import { createProjectNetwork, loadProjectDocument, type ProjectRepo } from './project-network';
 import type { ProjectAccess } from './project-sharing';
+import {
+	projectNamespace,
+	publicationDigest,
+	resolvePublication,
+	selectPin
+} from '@digitable/project';
+import { createSnapshot, sourceSnapshot } from './publication';
 import type { FsChanges, FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { createProjectLoader } from './project-loader';
 import { openProjectDocuments } from './project-opening';
@@ -146,6 +153,22 @@ export type ProjectSnapshot = {
 
 export type ProjectInputData = string | Blob | ArrayBuffer | ArrayBufferView;
 export type ProjectInput = { path: ProjectInputPath; data: ProjectInputData };
+
+export type PublicationCapture = {
+	projectId: string;
+	checkpointId: string;
+	expectedDigest: string;
+	snapshot: ProjectSnapshot;
+};
+
+// Use the open editor's queue and repo. Opening a second session here can
+// miss unprojected edits or capture a different checkout.
+const publishers = new Set<{ name: string; capture(): Promise<PublicationCapture> }>();
+export async function capturePublication(projectName: string): Promise<PublicationCapture> {
+	const matches = [...publishers].filter((session) => session.name === projectName);
+	if (matches.length !== 1) throw new Error('Open the working project before publishing.');
+	return matches[0].capture();
+}
 
 export type ProjectSession = {
 	name: string;
@@ -303,26 +326,7 @@ function snapshotGraph(graph: ProjectGraph): ProjectSnapshot {
 			document
 		};
 	});
-	const byPath = new Map(members.map((member) => [member.path, member]));
-	return {
-		rootUrl: graph.projectHandle.url,
-		rootHeads,
-		components: Object.entries(root.components).map(([id, component]) => ({
-			id,
-			name: component.name
-		})),
-		member(kind, path) {
-			const member = byPath.get(path);
-			return (member?.kind === kind ? member : undefined) as
-				| ProjectSnapshotMember<typeof kind>
-				| undefined;
-		},
-		members(kind) {
-			return members.filter((member) => member.kind === kind) as ProjectSnapshotMember<
-				typeof kind
-			>[];
-		}
-	};
+	return createSnapshot(graph.projectHandle.url, rootHeads, root.components, members);
 }
 
 async function inputBytes(data: ProjectInputData): Promise<Uint8Array> {
@@ -1228,6 +1232,34 @@ export async function openProjectSession(
 				);
 				if (error) throw new Error(error.message);
 			}
+			const publisher = {
+				name: project.name,
+				async capture() {
+					await network.requirePublisher(historyHandle.url);
+					if (closed || closePromise) throw new Error('The project session is closing.');
+					const projectId = projectNamespace(historyHandle.url);
+					const checkpointId = await explicitCheckpointOperation(async () => {
+						// Include external edits even before the next filesystem watcher tick.
+						changed(null);
+						await synchronize(true);
+						return recordExplicitCheckpoint('Rules playtest');
+					});
+					const history = historyHandle.doc()!;
+					const pin = selectPin(projectId, historyHandle.url, history, checkpointId);
+					if (pin.branchId !== branchId || history.checkedOutBranchId !== branchId)
+						throw new Error('The checked-out project branch changed.');
+					await projectRepo.flush([historyHandle.documentId]);
+					const signal = AbortSignal.timeout(15_000);
+					const source = await resolvePublication(pin, (url) => projectRepo.find(url, { signal }));
+					return {
+						projectId,
+						checkpointId,
+						expectedDigest: publicationDigest(pin),
+						snapshot: sourceSnapshot(source)
+					};
+				}
+			};
+			publishers.add(publisher);
 			return {
 				name: project.name,
 				rootUrl: graph.projectHandle.url,
@@ -1458,6 +1490,7 @@ export async function openProjectSession(
 							CollaborationError.SynchronizationFailed({ project: project.name, cause })
 					}),
 				close: async () => {
+					publishers.delete(publisher);
 					if (closePromise) return closePromise;
 					if (closed) return { data: undefined, error: null };
 					stopWatching?.();

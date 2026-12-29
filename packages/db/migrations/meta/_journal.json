@@ -50,6 +50,13 @@
 			"when": 1798542816715,
 			"tag": "0006_project_sharing",
 			"breakpoints": true
+		},
+		{
+			"idx": 7,
+			"version": "7",
+			"when": 1798571535087,
+			"tag": "0007_rules_publications",
+			"breakpoints": true
 		}
 	]
 }
