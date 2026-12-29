@@ -333,9 +333,15 @@ let started = false;
 export function startConsumer() {
 	if (started) return;
 	started = true;
+	// After adapter-node closes the listener, drain the current job. Polling
+	// again would keep the database pool alive and claim work during shutdown.
+	process.once('sveltekit:shutdown', () => {
+		started = false;
+	});
 	const run = async (task: () => Promise<void>, delay: number) => {
+		if (!started) return;
 		await task().catch(() => logWarn('rules background task unavailable'));
-		setTimeout(() => void run(task, delay), delay).unref();
+		if (started) setTimeout(() => void run(task, delay), delay).unref();
 	};
 	void run(consume, 1500);
 	void run(collectArtifacts, 10_000);

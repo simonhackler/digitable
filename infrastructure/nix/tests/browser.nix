@@ -7,6 +7,14 @@
   ...
 }: let
   origin = "http://localhost:18081";
+  forward = port: guest: {
+    from = "host";
+    host = {
+      address = "127.0.0.1";
+      inherit port;
+    };
+    guest.port = guest;
+  };
   web = {
     ORIGIN = lib.mkForce origin;
     WEB_ORIGIN = lib.mkForce origin;
@@ -22,25 +30,11 @@ in {
     diskImage = null;
     useNixStoreImage = true;
     restrictNetwork = true;
-    forwardPorts = lib.mkForce (map (p: {
-        from = "host";
-        host = {
-          address = "127.0.0.1";
-          port = p.host;
-        };
-        guest.port = p.guest;
-      }) [
-        {
-          host = 18081;
-          guest = 80;
-        }
-        {
-          host = 12567;
-          guest = gameServerPublicPort;
-        }
-      ]);
+    forwardPorts = lib.mkForce [(forward 18081 80) (forward 12567 gameServerPublicPort)];
   };
   systemd.services = {
+    # Include bounded status codes and timings in the test failure log.
+    rules-broker.serviceConfig.StandardError = "journal+console";
     rules-storage = {
       wantedBy = ["multi-user.target"];
       serviceConfig = {
