@@ -651,6 +651,7 @@ test('renames colliding additions and converges both tabs on the merged structur
 
 	await page.getByRole('button', { name: 'Branch 1', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Main', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Main', exact: true })).toBeEnabled();
 	await page.goto(`/app/games/${project}`);
 	await page.getByRole('button', { name: 'Decks' }).click();
 	await page.getByRole('button', { name: 'New' }).click();

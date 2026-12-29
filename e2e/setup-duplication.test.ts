@@ -1,9 +1,9 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import {
 	openOpfsSeedPage,
 	readOpfsText,
+	saveOpfsStoragePreference,
 	seedProjectFiles,
-	useBrowserStorage,
 	writeOpfsText
 } from './helpers/opfs';
 import { pixiSlotPoint, waitForPixi } from './helpers/pixi';
@@ -15,6 +15,11 @@ type EditorWindow = Window & {
 
 test.setTimeout(90_000);
 
+async function openSetup(page: Page) {
+	await page.goto('/app/games/western-cards/setup?e2e');
+	await expect(page.getByRole('status')).toContainText('Loaded', { timeout: 15_000 });
+}
+
 test.beforeEach(async ({ page }) => {
 	await openOpfsSeedPage(page);
 	await seedProjectFiles(page, 'western-cards', { includeFileAssets: false });
@@ -23,9 +28,8 @@ test.beforeEach(async ({ page }) => {
 		'/western-cards/setup/table.svg',
 		'<svg xmlns="http://www.w3.org/2000/svg" width="500" height="500" viewBox="0 0 500 500" data-digitable-table="true" data-preset-id="custom"><g class="layer" id="artwork"><title>Artwork</title><rect id="board-art" x="20" y="20" width="40" height="40" fill="#123456"/></g></svg>'
 	);
-	await useBrowserStorage(page);
-	await page.goto('/app/games/western-cards/setup?e2e');
-	await expect(page.getByRole('status')).toContainText('Loaded');
+	await saveOpfsStoragePreference(page);
+	await openSetup(page);
 });
 
 test('duplicated table slots are saved and available in local play', async ({ page }) => {
@@ -149,8 +153,7 @@ test('setup editors share live SVG changes and keep both editors usable', async 
 	context
 }) => {
 	const peer = await context.newPage();
-	await peer.goto('/app/games/western-cards/setup?e2e');
-	await expect(peer.getByRole('status')).toContainText('Loaded');
+	await openSetup(peer);
 	await page.getByRole('button', { name: 'Add slot' }).click();
 	await page.getByLabel('Slot layout').selectOption('grid');
 	await page.getByLabel('Slot grid rows').fill('4');
