@@ -13,9 +13,10 @@ export type Checkpoint<G extends TableGameState = TableGameState> = {
 	game: string;
 	state: State<G>;
 };
+type OfferedAction = LegalAction & { label?: string; ignoreStaleStateID?: boolean };
 export type Execution<G extends TableGameState = TableGameState> = {
 	checkpoint: Checkpoint<G>;
-	seats: Record<string, { policy: SeatPolicy; actions: (LegalAction & { label?: string })[] }>;
+	seats: Record<string, { policy: SeatPolicy; actions: OfferedAction[] }>;
 };
 export type Start = { table: TableState; numPlayers: number; seed?: string | number };
 export type Submission = { revision: number; seat: string; action: LegalAction };
@@ -47,6 +48,21 @@ function snapshot<T>(value: T): T {
 				throw new Error(`Not JSON-serializable: ${key}`);
 			return entry;
 		})
+	);
+}
+
+// Object key order can change in transit. Array positions are significant.
+function sameJson(left: unknown, right: unknown): boolean {
+	if (left === right) return true;
+	if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+	if (Array.isArray(left) !== Array.isArray(right)) return false;
+	const keys = Object.keys(left);
+	return (
+		keys.length === Object.keys(right).length &&
+		keys.every(
+			(key) =>
+				Object.hasOwn(right, key) && sameJson(Reflect.get(left, key), Reflect.get(right, key))
+		)
 	);
 }
 
@@ -101,11 +117,12 @@ export function createRuntime<G extends TableGameState>(game: TableGame<G>): Rul
 
 	function move(checkpoint: Checkpoint<G>, { revision, seat, action }: Submission) {
 		const state = read(checkpoint);
-		if (state._stateID !== revision || !state.ctx.playOrder.includes(seat)) return null;
+		if (!Number.isSafeInteger(revision) || revision < 0 || revision > state._stateID) return null;
+		if (!state.ctx.playOrder.includes(seat)) return null;
+		// Only the currently scoped move can opt in, never the submitted action.
 		const { actions } = engine.inspect(state, seat);
-		const args = JSON.stringify(action.args);
-		const offered = actions.find((a) => a.move === action.move && JSON.stringify(a.args) === args);
-		if (!offered) return null;
+		const offered = actions.find((a) => a.move === action.move && sameJson(a.args, action.args));
+		if (!offered || (revision !== state._stateID && !offered.ignoreStaleStateID)) return null;
 		const next = engine.move(state, seat, offered);
 		return next && describe(next);
 	}

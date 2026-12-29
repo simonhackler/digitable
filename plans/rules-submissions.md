@@ -9,11 +9,13 @@ interface can start a sandbox, and it is local to the execution host.
 ## Designer submission
 
 1. On the [playtest page](../packages/app/src/routes/games/[gameName]/playtests/+page.svelte)
-   capture one project checkpoint and sync it. Send only the server-bound
-   project ID, selected checkpoint ID, expected descriptor digest and optional
-   room password. The digest detects a changed history entry, not authorization.
+   capture one project checkpoint and sync it. Use the existing browser
+   renderer on that snapshot and [stage the artwork](#artwork-staging).
+   The expected descriptor digest detects a changed history entry; it does
+   not authorize access.
 2. `POST /app/api/playtests/rules` with an authenticated same-origin request,
-   a fresh `Idempotency-Key` and JSON `{ projectId, checkpointId, expectedDigest, password? }`.
+   a fresh `Idempotency-Key` and JSON
+   `{ projectId, checkpointId, expectedDigest, artworkId, password? }`.
    Resolve project name and game metadata at the checkpoint. Keep the old
    `POST /app/api/playtests` handler for freeform only after cutover.
 3. Check authentication and admission before buffering. Enforce a 4 KiB wire limit
@@ -25,16 +27,18 @@ interface can start a sandbox, and it is local to the execution host.
    Bound export separately: 64 KiB for `game.json`, 2 MiB of sources, 2 MiB
    for table and fields, 8 MiB for referenced image bytes combined. Enforce
    the smaller full-frame execution limit at preflight. Count actual bytes.
-4. The app hashes the password for room access and records the immutable
-   pin with an owner-scoped submission. Return `202 { submissionId }` only once
-   the job is recoverable. A repeated key for the same owner and request
-   returns the same submission; conflicting reuse returns `409`. Use a keyed
+4. Match the staged artwork to the publisher, verified pin and expected
+   slots. Hash the room password and atomically attach the immutable pin
+   and complete staged set to the submission. Return `202 { submissionId }`
+   only once the job can finish with the browser closed. A repeated key for
+   the same owner and request returns the same submission; conflicting reuse
+   returns `409`. Use a keyed
    request fingerprint; never log or persist the cleartext password. Reject
    oversize input with `413`, excess submissions with `429`.
-5. A bounded app-side consumer claims the row with an expiring lease. Run
-   isolated rendering for each uncached set of render inputs and an offline
-   build from that pin. Run sequential `initialize`
-   preflights for each supported player count on the publication budget.
+5. A bounded app-side consumer claims the row with an expiring lease. Normalize
+   each new WebP in a separate `image` job and build the rules offline from
+   the pin. Run sequential `initialize` preflights for each supported player
+   count on the publication budget.
    Validate outputs as for a real match; discard preflight state and seeds.
    Bind the final transaction to the active lease so a restarted consumer
    cannot publish twice. Bound total publication time and image count, limit
@@ -46,7 +50,35 @@ interface can start a sandbox, and it is local to the execution host.
    stage/code and optionally a bounded source location, never raw process
    output. Register the feedback import once the invitation exists.
 
-**Storage:** Keep the private Automerge pin separate from the invitation's
+### Artwork staging
+
+`POST /app/api/playtests/rules/artwork` is a separate authenticated,
+same-origin, streaming multipart upload. The 4 KiB publication request
+references the upload by ID. Check publish rights and quotas before accepting
+image bytes. Read a bounded manifest first: `{ projectId, checkpointId,
+expectedDigest, entries }`. Each entry maps a card definition and side
+(`front` or `back`) or the single public background to a WebP part or an
+authorized reference to previously normalized art from this project.
+Multiple slots may share one part. Never accept paths, URLs or bucket keys.
+
+- Limit the manifest to 256 KiB and new WebP bytes to 8 MiB total, 4 MiB
+  per distinct image. Bound part count, header bytes and total wire bytes
+  at the proxy and app. Reject unreferenced parts and duplicate slot keys.
+  Stream to private staging, hashing actual bytes. Recheck access for reused
+  art and enforce the publication's final size and pixel budgets on reuse.
+- Return an opaque `artworkId` only for a complete, immutable upload bound
+  to the publisher, project, checkpoint and descriptor digest. Keep it
+  available across `sync_pending` retries. Expire partial and unclaimed
+  uploads; retain claimed inputs through job recovery.
+- Before queuing, derive the exact slots and allowed dimensions from pinned
+  definitions and setup, including whether a background is expected. Reject
+  missing, extra or mismatched bindings. Check actual dimensions during
+  normalization. Only the normalized digest for each slot enters the final
+  art index. A digest alone never authorizes reuse.
+
+### Storage
+
+Keep the private Automerge pin separate from the invitation's
 [downloadable files](../packages/app/src/lib/server/playtest-storage.ts).
 For v1 store the bounded bundle as opaque PostgreSQL `bytea` keyed by digest.
 Store normalized art privately by digest in S3. Keep the immutable manifest,
@@ -121,20 +153,21 @@ callers and global limits independently in the broker.
 | Operation                 | JSON input                                       | Binary attachment                        | Success                           |
 | ------------------------- | ------------------------------------------------ | ---------------------------------------- | --------------------------------- |
 | `build`                   | File list with normalized paths and byte lengths | Concatenated UTF-8 sources in list order | Bundle attachment only            |
-| `image`                   | Render recipe, dimensions, staged input lengths  | Template, row and referenced asset bytes | Normalized raster attachment only |
+| `image`                   | Expected raster dimensions                       | One static WebP                          | Normalized raster attachment only |
 | `preflight`, `initialize` | `{ table, numPlayers, seed }`                    | Pinned bundle                            | `Execution`                       |
 | `move`                    | `{ checkpoint, submission }`                     | Pinned bundle                            | `Execution` or JSON `null`        |
 | `restore`                 | `{ checkpoint }`                                 | Pinned bundle                            | `Execution`                       |
 
 Use the [job and execution limits](rules-sandbox.md#3-isolate-jobs-on-the-production-machine).
-Cap file-list JSON at 64 KiB and image metadata at 1 KiB. Start with 4 MiB
-per image job input/output, 2048 × 2048 pixels maximum, 32 megapixels per
-publication. The image job renders offline or decodes a legacy raster in
-isolation. Use a fixed recipe enum, not commands or paths. A separate trusted encoder
-reads only validated dimensions and exactly `width × height × 4` bytes.
-Verify dimensions while decoding; charge the publication's
-aggregate work even for failed images. Do not rely on metadata supplied by
-the caller. Keep the image codec and builder out of the Deno runtime image.
+Cap file-list JSON at 64 KiB and image metadata at 1 KiB. For `image`, cap
+compressed input and normalized output at 4 MiB each, dimensions at
+2048 × 2048 and the publication at 32 megapixels. The isolated decoder
+accepts only static WebP, including for legacy backfill. Verify dimensions
+before allocation and reject animation, invalid data and excess output.
+A separate fixed encoder receives only validated dimensions and exactly
+`width × height × 4` RGBA bytes (at most 16 MiB internally), never the
+original file or metadata. Charge failed decodes against the work budget.
+Keep the image codec and builder out of the Deno runtime image.
 
 For execution, the broker verifies the bundle digest, stages the module
 read-only and selects a fixed runner. Pass **only** `u32be(length)` followed
@@ -189,14 +222,9 @@ result when everyone has submitted. The room needs no bidding or round logic.
    Bind a fresh broker request ID to the **latest** checkpoint's revision
    (the execution base). Send that checkpoint with the **original** submitted
    revision, seat and action. Never rewrite a stale request to look current.
-3. **Decide inside isolation.** Replace the [runtime's unconditional revision
-   check](../packages/rules-runtime/src/index.ts) with the
-   [Master's stale-move check](../boardgame.io/src/master/master.ts) shared with
-   local play. Require an exact revision by default. Only the currently
-   applicable move's `ignoreStaleStateID: true` allows an older submission.
-   Re-enumerate the exact action for that seat and run the boardgame.io
-   reducer against the latest state. An inactive seat, unavailable action
-   or invalid move cannot advance the match.
+3. **Decide inside isolation.** Use the [same runtime as local play](rules-sandbox.md#implementation-checkpoint-1-simultaneous-moves-in-the-headless-runtime).
+   boardgame.io checks the current move's `ignoreStaleStateID` setting.
+   The action must still be legal for that seat.
 4. **Commit.** After the await, require the same live binding, roster and
    execution base. Apply the [transactional projection](rules-sandbox.md#2-make-projection-transactional)
    only at `base + 1`. Finish or discard the result before starting the next
@@ -215,12 +243,6 @@ Check the same ID again at dequeue, even if an equivalent action now exists.
 Never revive it when a similar choice reappears. A game must withdraw or
 distinguish choices between rounds, or use strict revisions. The host checks
 offer ownership and continuity; only the engine decides move legality.
-
-For [Western Cards inspection](../projects/western-cards/game.ts), opt `look`
-and `hide` into boardgame.io's stale-move handling. With both players choosing
-`look` at revision 17, Alice commits 18. Bob's offer is still present. His
-submission carries revision 17 against checkpoint 18 and commits 19. Each
-player sees only their own faces. Their `hide` moves end inspection once.
 
 ### Submission outcomes
 

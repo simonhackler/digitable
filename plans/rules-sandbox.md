@@ -27,25 +27,20 @@ Rules offers → isolated boardgame.io → G.table + seat policies ──┤
                               projectTable → filtered StateViews → PlaySurface
 ```
 
-Keep the [shared table projection](../packages/game-server/src/sync/project-table.ts).
-For rules, prepare aliases, approved art and seat visibility before applying
-the projection. The sandbox changes **where** the existing runtime executes.
-boardgame.io and the game own legal actions, active players, stages, turns,
-simultaneous resolution and whether a move can tolerate an older revision.
-Colyseus owns sessions, submission order and delivery of committed views.
-
-Reuse the [engine](../packages/rules-runtime/src/engine.ts) in local and
-hosted play. The fork's [Master](../boardgame.io/src/master/master.ts) checks
-stale moves; its [Socket.IO transport](../boardgame.io/src/server/transport/socketio.ts)
-serializes updates per match. Share the move eligibility check with the
-headless runtime inside isolation. Use the same ordering in the Colyseus
-room without running a second server, storage layer or game reducer there.
+- **boardgame.io** owns move eligibility, enumeration and state transitions.
+  The game defines who acts simultaneously and how choices resolve.
+- **[rules-runtime](../packages/rules-runtime/src/index.ts)** wraps the same
+  engine for local and hosted play. It handles `TableGame`, checkpoints and
+  seat descriptions. The sandbox changes where this code runs.
+- **Colyseus** owns sessions, offer IDs, submission order and delivery through
+  the [shared table projection](../packages/game-server/src/sync/project-table.ts).
 
 ## Trust boundary
 
 ```text
 App (publication)   ── pinned checkpoint inputs ► isolated build
                     ◄── opaque bundle bytes ─────┘
+Designer browser    ── staged WebP via app ─────► isolated decode → fixed encoder
 Trusted storage     ◄── immutable publication: bundle + setup + art + versions
 Game server         ── pinned bundle + one call ► isolated execution
                     ◄── untrusted JSON result ───┘
@@ -54,7 +49,7 @@ Player              ◄── filtered Colyseus StateView + approved artwork
                     ── { revision, id } ────────► authenticated room
 ```
 
-Both job types go through a local broker over separate Unix sockets. See
+Publication and play jobs go through a local broker over separate Unix sockets. See
 [submission protocol v1](rules-submissions.md) for wire formats, artifact
 delivery, retries and a complete move example. Neither the app nor the game
 server imports, evaluates, type-checks or bundles uploaded code. Module
@@ -62,19 +57,47 @@ initialization, setup checks, `initialize`, `move`, enumeration, `playerView`
 and `restore` all run inside isolation. The browser editor's local worker is
 for the author's own work; invited players never load it to run a project.
 
-Keep the [shared runtime](../packages/rules-runtime/src/index.ts) and native
-`TableGame`. `checkpoint.state.G.table` is the only physical state. A worker
-proposes a complete `Execution`; there is no adapter or second table to
-reconcile. The host owns the accepted checkpoint, seed, publication, revision,
-roster, offers, aliases, views and artwork. A rules worker gets seat numbers,
-never user IDs, sessions, tickets, storage credentials or art bytes.
+`checkpoint.state.G.table` is the only physical state in rules play. A worker
+proposes a complete `Execution`. The host owns the accepted checkpoint, seed,
+publication, revision, roster, offers, aliases, views and artwork. A rules
+worker gets seat numbers, never user IDs, sessions, tickets, storage
+credentials or art bytes.
 
 ## Sandbox implementation
 
 Steps 1–5 use fixtures. No public upload or room switch can enable custom
 rules until the publication and multiplayer gates also pass.
 
-### 1. Define the wire contract and trusted validator
+### 1. Define the execution contract
+
+#### Implementation checkpoint 1: simultaneous moves in the headless runtime
+
+Two players choose `look` at revision 17. Alice advances the game to 18.
+Bob's original choice must still work against checkpoint 18 and produce 19.
+Today [`move`](../packages/rules-runtime/src/index.ts) rejects Bob before
+checking whether the game allows it.
+
+1. **boardgame.io:** Share [Master's](../boardgame.io/src/master/master.ts)
+   `ignoreStaleStateID` check through [core](../boardgame.io/packages/core.ts).
+   Read the flag from the current move definition, never the submission.
+2. **Digitable:** Pin the updated engine. During [inspection](../packages/rules-runtime/src/engine.ts),
+   include the opt-in with each private action. Keep `initialize`, `move`
+   and `restore` synchronous. Reject invalid or future revisions. An older
+   choice needs both the opt-in and a match in the seat's current legal
+   actions. Compare arguments structurally and dispatch the current action.
+   Opt in only `look` and `hide` in [Western Cards](../projects/western-cards/game.ts)
+   and [Western Draft](../packages/game-server/src/rules/draft.mts).
+
+**Exit:** Reproduce Bob's rejection in the [Bun/Deno scenario](../e2e/rules-runtime.ts)
+first. Capture both `look` choices before executing either. Run the second
+in fresh Deno with only the latest checkpoint and the original submission.
+Repeat for `hide` and reverse seat order. Match uninterrupted Bun play:
+private faces stay private, public bombs stay visible and inspection ends
+once. Verify `restore` preserves the result, strict stale moves and withdrawn
+choices fail without mutation, and Crazy Eights still passes its restart
+and reshuffle checks. Use the [existing runtime tasks](#5-prove-the-complete-sandbox).
+
+#### Wire format and trusted validation
 
 Add `packages/rules-protocol` with versioned data schemas, limits and fixtures.
 Use type-only runtime imports on the trusted side. Keep the synchronous runtime
@@ -210,7 +233,7 @@ studio-prod
   teardown. Never take commands, mount paths, environment, flags or
   OCI configuration from submissions. Pass only prepared job I/O to `runsc`;
   close all other descriptors. No shared writable caches or host sockets.
-- Start a fresh gVisor sandbox for each build and each match operation. No
+- Start a fresh gVisor sandbox for each build, image decode and match operation. No
   worker reuse, even within a match: EOF is verifiable and module globals and
   background work die with the call. Measure cold latency before considering
   a warm per-match worker. Delete job inputs and outputs on teardown.
@@ -333,14 +356,14 @@ Follow the [checkpoint publication plan](rules-publication.md) and
   Validate project readiness, player limits, table, spreadsheet and generated
   bindings together. Run setup preflight in isolation for each supported player
   count. Never call project validators in the app.
-- The current WebP prefix check is insufficient. In a separate bounded job,
-  render pinned templates offline and fully decode static images to
-  dimension-checked pixels. Cap total decoded
-  pixels. A separate fixed encoder accepts only the exact expected number
-  of raw RGBA bytes, never the decoder's original file or metadata. Only
-  host-generated assets enter the art manifest. Reject malformed,
-  animated or oversized input. Keep source, bundles, private faces and raw
-  uploads out of invitation downloads and public caches.
+- The [designer's browser renders the artwork](rules-publication.md#artwork-is-rendered-in-the-designers-browser)
+  from the captured snapshot. Bind [staged WebPs](rules-submissions.md#artwork-staging)
+  to the publisher, pin and expected slots. Replace the WebP prefix check
+  with bounded isolated decoding and a fixed encoder that accepts only the
+  expected RGBA bytes. No templates, fonts or spreadsheet rows enter image
+  jobs. Reject malformed, animated or oversized input. Only normalized assets
+  enter the art manifest. Keep source, bundles, private faces and raw uploads
+  out of invitation downloads and public caches.
 - Write and verify immutable objects first. Atomically bind the ready manifest,
   invitation and player limits in storage; garbage-collect abandoned uploads.
   Pin matches and feedback to that publication. Republish creates a new

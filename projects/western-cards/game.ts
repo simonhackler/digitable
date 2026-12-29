@@ -494,6 +494,7 @@ export const game = {
 						moves: {
 							look: {
 								metadata: { label: 'Look at my cards' },
+								ignoreStaleStateID: true,
 								enumerate: () => [[]],
 								move: () => {},
 								transitions: [{ event: 'setStage', target: 'looking' }]
@@ -505,6 +506,7 @@ export const game = {
 						moves: {
 							hide: {
 								metadata: { label: 'Hide my cards' },
+								ignoreStaleStateID: true,
 								enumerate: () => [[]],
 								move: ({ G, playerID }) => {
 									G.finished.push(playerID);
