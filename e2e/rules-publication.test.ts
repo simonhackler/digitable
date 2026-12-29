@@ -122,6 +122,7 @@ test('rules retry pins the original checkpoint, survives reload and reuses artwo
 	await retry.click();
 	expect(manifest(await repeated)).toEqual(original);
 	const receipt = await accepted;
+	const { submissionId } = await receipt.json();
 	expect(receipt.request().headers()['idempotency-key']).toBeTruthy();
 	const body = receipt.request().postDataJSON();
 	expect(body.checkpointId).toBe(original.checkpointId);
@@ -168,12 +169,22 @@ test('rules retry pins the original checkpoint, survives reload and reuses artwo
 		expect(new Set(hands.flat()).size).toBe(cards * 2);
 	}
 	await play(first, 'Original', 5);
+	// Joining the invitation must not grant access to the designer's
+	// publication receipt or the private raster endpoint, even with known IDs.
+	const status = `/app/api/playtests/rules/${submissionId}`;
+	const ready = await page.request.get(status);
+	await expect(ready).toBeOK();
+	expect(ready.headers()['cache-control']).toContain('no-store');
+	expect((await guest.request.get(status)).status()).toBe(404);
 	const next = await publish('Seven-card rules');
 	expect(next.checkpointId).not.toBe(original.checkpointId);
 	expect(next.entries).toHaveLength(original.entries.length);
 	expect(
 		next.entries.every((entry) => !entry.part && /^[a-f0-9]{64}$/.test(entry.digest ?? ''))
 	).toBe(true);
+	const face = next.entries.find((entry) => entry.side === 'front')!;
+	const art = `/app/api/internal/rules/art/${face.digest}?publicationId=${submissionId}`;
+	expect((await guest.request.get(art)).status()).toBe(404);
 	const links = page.getByLabel('Playtest invite link');
 	await expect(links).toHaveCount(2, { timeout: 90_000 });
 	const second = await links.first().inputValue();

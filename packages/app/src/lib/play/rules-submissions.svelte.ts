@@ -26,9 +26,16 @@ export class RulesSubmissions {
 		if (this.blocked || request.revision !== this.revision) return;
 		this.pending = request;
 		this.status = 'pending';
-		// Local play has its own isolated worker watchdog.
-		if (this.resync) this.timer = setTimeout(this.resync, 15_000);
+		this.watch();
 		this.send(request);
+	}
+
+	// A full table can queue 20 one-second moves. Watch for stalled progress,
+	// not total queue time. Local play has its own worker watchdog.
+	private watch() {
+		if (!this.resync) return;
+		clearTimeout(this.timer);
+		this.timer = setTimeout(this.resync, 15_000);
 	}
 
 	private matches(outcome: RulesRequest) {
@@ -51,6 +58,7 @@ export class RulesSubmissions {
 	}
 
 	view(revision: number) {
+		if (this.pending && revision > this.revision) this.watch();
 		if (revision !== this.revision && !this.blocked) this.status = 'ready';
 		this.revision = revision;
 		if (
