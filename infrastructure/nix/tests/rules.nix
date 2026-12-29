@@ -37,6 +37,8 @@ in
         then [../modules/rules.nix]
         else [../hosts/studio.nix studio.sops];
       services.digitable-rules.enable = true;
+      # The test driver names its Python variable after the guest hostname.
+      networking.hostName = lib.mkForce "server";
       virtualisation = {
         memorySize = 6144;
         cores = 4;

@@ -70,7 +70,16 @@
       // (
         if pub
         then limits 100 960 1088 144
-        else limits 25 256 288 80
+        # Keep each systrap sentry and its threads on one CPU. Spinning
+        # across cores otherwise consumes much of the 25% play quota.
+        else
+          (limits 25 256 288 80)
+          // {
+            CPUAffinity =
+              if name == "play0"
+              then "0"
+              else "1";
+          }
       )
       // {
         User = "rules-${name}";

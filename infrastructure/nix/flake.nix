@@ -761,7 +761,10 @@
       cd "$out"
       ln -s ${studioPackage}/{node_modules,boardgame.io} .
       ln -s ${studioPackage}/packages/{rules-runtime,rules-protocol,table} packages/
-      ln -s ${studioPackage}/packages/game-server/{src,node_modules,tsconfig.json,package.json} packages/game-server/
+      # tsx applies the legacy decorator settings only to files physically
+      # under this tsconfig. A symlinked src resolves outside the project.
+      cp -r ${studioPackage}/packages/game-server/{src,tsconfig.json,package.json} packages/game-server/
+      ln -s ${studioPackage}/packages/game-server/node_modules packages/game-server/
       cp ${../../packages/game-server/test/broker.ts} packages/game-server/test/broker.ts
       cp ${../../e2e/rules-runtime.ts} e2e/rules-runtime.ts
       cp ${../../e2e/fixtures/crazy-eights-runtime.ts} e2e/fixtures/crazy-eights-runtime.ts
@@ -776,7 +779,7 @@
       export HOME="$TMPDIR" RULES_FIXTURES="$out/fixtures" DENO_NO_UPDATE_CHECK=1
       bun run e2e/rules-runtime.ts ${pkgs.deno}/bin/deno
       cd packages/game-server
-      ./node_modules/.bin/tsx test/broker.ts reference "$RULES_FIXTURES"
+      node ./node_modules/.bin/tsx test/broker.ts reference "$RULES_FIXTURES"
     '';
   in {
     packages.${system} = {

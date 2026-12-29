@@ -37,10 +37,13 @@ in {
     rules-broker.serviceConfig.StandardError = "journal+console";
     rules-storage = {
       wantedBy = ["multi-user.target"];
+      path = [pkgs.getent];
+      environment.HOME = "/var/lib/rules-storage";
       serviceConfig = {
         DynamicUser = true;
         StateDirectory = "rules-storage";
-        ExecStart = "${pkgs.minio}/bin/minio server --address 127.0.0.1:9000 --console-address 127.0.0.1:9001 /var/lib/rules-storage";
+        StandardError = "journal+console";
+        ExecStart = "${pkgs.minio}/bin/minio server --address 127.0.0.1:9000 --console-address 127.0.0.1:9001 /var/lib/rules-storage/data";
       };
     };
     app.environment =
