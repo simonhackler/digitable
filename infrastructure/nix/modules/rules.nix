@@ -69,11 +69,11 @@
       hardened
       // (
         if pub
-        then limits 100 960 1088 144
+        then limits 75 960 1088 144
         # Keep each systrap sentry and its threads on one CPU. Spinning
-        # across cores otherwise consumes much of the 25% play quota.
+        # across cores otherwise consumes much of the play quota.
         else
-          (limits 25 256 288 80)
+          (limits 50 256 288 80)
           // {
             CPUAffinity =
               if name == "play0"
@@ -140,8 +140,8 @@ in {
           IOReadBandwidthMax = "/ 100M";
           IOWriteBandwidthMax = "/ 10M";
         };
-      rules-publish.sliceConfig = limits 100 960 1088 144;
-      rules-play.sliceConfig = limits 50 512 576 160;
+      rules-publish.sliceConfig = limits 75 960 1088 144;
+      rules-play.sliceConfig = limits 100 512 576 160;
     };
     systemd.sockets =
       {
@@ -191,7 +191,7 @@ in {
           after = ["rules-publish.socket" "rules-play.socket"] ++ map (n: "rules-${n}.socket") (builtins.attrNames slots);
           serviceConfig =
             hardened
-            // limits 50 112 128 32
+            // limits 25 112 128 32
             // {
               User = "rules-broker";
               Slice = "rules.slice";

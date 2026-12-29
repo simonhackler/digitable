@@ -79,12 +79,15 @@ async function run() {
 			decoder: new Decoder(new BoardGameRoomState())
 		}));
 		const times: number[] = [];
+		const waits: number[] = [];
+		const queued = new Map<string, number>();
 		const queue = submissions(
 			match,
 			{
 				async move(previous, submission) {
 					const index = previous.checkpoint.state._stateID + 1;
 					const start = performance.now();
+					waits.push(start - queued.get(submission.seat)!);
 					const next = bundle
 						? parseJson(
 								await job('move', { checkpoint: previous.checkpoint, submission }, bundle, opts)
@@ -128,6 +131,7 @@ async function run() {
 			const replies: unknown[] = [];
 			for (const seat of seats) {
 				const id = JSON.parse(room.seats.get(seat)!.choices)[0].id;
+				queued.set(seat, performance.now());
 				queue.submit(
 					seat,
 					{ session: seat, ownsSeat: () => true, reply: (_, result) => replies.push(result) },
@@ -142,7 +146,9 @@ async function run() {
 		}
 		times.sort((a, b) => a - b);
 		const ms = [0.5, 0.95, 0.99].map((q) => Math.round(times[Math.ceil(q * times.length) - 1]));
-		console.log(`${role} ${name}: ${times.length} moves, p50/p95/p99 ms: ${ms.join('/')}`);
+		console.log(
+			`${role} ${name}: ${times.length} moves, p50/p95/p99 ms: ${ms.join('/')}, max queue wait ms: ${Math.round(Math.max(...waits))}`
+		);
 	}
 }
 void run();

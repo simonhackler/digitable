@@ -51,12 +51,9 @@ func jobGroup(kind byte) (string, *os.File) {
 	if os.Mkdir(dir, 0700) != nil {
 		log.Fatal("job cgroup unavailable")
 	}
-	memory, tasks, quota := 256*mib, 64, 25000
-	switch kind {
-	case build:
-		memory, tasks, quota = 1024*mib, 128, 100000
-	case decode, encode:
-		quota = 50000
+	memory, tasks, quota := 256*mib, 64, 50000
+	if kind == build {
+		memory, tasks, quota = 1024*mib, 128, 75000
 	}
 	for name, n := range map[string]int{"memory.max": memory, "memory.swap.max": 0, "pids.max": tasks, "memory.oom.group": 1} {
 		if !set(dir+"/"+name, strconv.Itoa(n)) || readInt(dir+"/"+name) != n {

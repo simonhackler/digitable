@@ -252,12 +252,16 @@ studio-prod
   startup. Fail readiness on missing isolation, accounting or failed cleanup.
   Never fall back to direct Deno, Bun, a JS worker or another container runtime.
 
-Initial **test budgets**, to calibrate on the target machine before release:
+**Test budgets**, to confirm on the target machine before release. At 0.25
+CPU, a fresh gVisor/Deno process missed the one-second move deadline in the
+integration VM. Keep one process per call and the deadline. Divide the same
+two CPUs between two play slots (0.5 each), publication (0.75) and the
+broker (0.25).
 
 | Scope      | Hard ceilings                                                                                                                   |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Execution  | 256 MiB, 0.25 CPU, 64 tasks, no swap; 5 s initialize/restore, 1 s move including startup                                        |
-| Build      | 1 GiB, 1 CPU, 128 tasks, 30 s, 64 MiB scratch; 128 files, 2 MiB source, 4 MiB bundle                                            |
+| Execution  | 256 MiB, 0.5 CPU, 64 tasks, no swap; 5 s initialize/restore, 1 s move including startup                                         |
+| Build      | 1 GiB, 0.75 CPU, 128 tasks, 30 s, 64 MiB scratch; 128 files, 2 MiB source, 4 MiB bundle                                         |
 | Image      | 256 MiB, 0.5 CPU, 64 tasks, 5 s; cap decoded pixels before allocation                                                           |
 | Protocol   | 2 MiB per execution frame, 8 KiB stderr per job, depth 64, 100,000 JSON tokens                                                  |
 | Projection | 20 seats, 4,096 nodes, 256 offers per seat, 1,024 bytes per displayed string, 8 MiB encoded per seat, 32 MiB total per revision |
@@ -268,7 +272,7 @@ Reserve that capacity plus headroom first. Set `MemoryHigh`, `MemoryMax`,
 enforce smaller child budgets so publishing cannot consume play capacity.
 Include broker buffers and tmpfs in the budget. Start with one publication
 slot and two play slots **only if** they fit. At the proposed ceilings those
-jobs alone need 1.5 GiB and 1.5 CPUs; the [2 GiB development VM](../infrastructure/nix/hosts/studio-vm.nix)
+jobs alone need 1.5 GiB and 1.75 CPUs; the [2 GiB development VM](../infrastructure/nix/hosts/studio-vm.nix)
 is not a sizing estimate. Configure a separate integration VM profile. Refuse
 an undersized configuration rather than borrowing from production services.
 Limit concurrent jobs, request rate and queued bytes per publisher and
