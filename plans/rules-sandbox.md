@@ -154,20 +154,17 @@ decide whether the author chose the correct next state.
    `select` and `play` shapes. Resolve references against that seat's projected
    cards and targets. Ensure the checkpoint plus the largest offered action
    fits the next request. Never pass arbitrary arguments to the client. Limit
-   choices, strings, geometry, encoded bytes and asset expansion across all
-   seats, including on initial join and reconnect.
+   choices, strings, geometry and artwork expansion across all seats.
 
 **Exit:** Round-trip real seeded executions. Fuzz framing and schema limits;
 include disconnected cycles, forged seat counts, oversized fan-out and a valid
 first seat followed by an invalid last seat. Fail with bounded work and no
 writes to live state.
 
-### 2. Make projection transactional
+### 2. Project the committed table once
 
-Refactor [register and submit](../packages/game-server/src/sync/runtime.ts)
-and [presentation](../packages/game-server/src/sync/presentation.ts) before
-connecting the broker. Today `project()` mutates schema objects and alias maps
-before all actions are checked. Returning `false` afterwards is too late.
+Local and hosted play share [offer generation](../packages/game-server/src/sync/runtime.ts)
+and [presentation](../packages/game-server/src/sync/presentation.ts).
 
 1. Accept [simultaneous submissions](rules-submissions.md#simultaneous-submissions)
    into a bounded FIFO per match. Resolve the authenticated seat's offer at
@@ -175,18 +172,13 @@ before all actions are checked. Returning `false` afterwards is too late.
    then bind the call to the latest committed checkpoint and its revision.
    Serialize execution **through commit**; another seat submitting is never
    a reason to return `busy`.
-2. Await execution. Validate the candidate and prepare a detached projection
-   with copied alias, pile and cover maps, artwork references, all seat
-   memberships, animation hints and the next offer map. Check encoding budgets
-   before touching the live schema. Share this preparation with local play.
-3. Recheck generation, revision, roster and session ownership after the await.
-   Discard late results after cancellation, replacement or disposal. Apply the
-   prepared diff synchronously to stable schema instances, install checkpoint,
-   maps and views, then broadcast once and acknowledge the submitting session.
-   No game callbacks, validation, I/O or awaits during apply. If apply
-   itself throws, suppress automatic patches,
-   discard the damaged projection and rebuild from the last committed snapshot
-   before resync; close the room if rebuild fails.
+2. Validate the result and resource limits using the actual artwork. Recheck
+   the revision, roster and session after execution. Prepare aliases, filtered
+   choices and animation hints without creating a temporary Colyseus room.
+3. Conditionally persist the checkpoint, update the live table and its filtered
+   views once, then broadcast and acknowledge the submitting session. If the
+   write outcome is unknown, stop the room and recover from storage. If the
+   committed table cannot be applied, stop patches and end only that match.
 
 **Exit:** Inject rejection, malformed last-seat output, failure during apply
 and session replacement during a move. Compare checkpoint, aliases, offers,
@@ -258,13 +250,13 @@ integration VM. Keep one process per call and the deadline. Divide the same
 two CPUs between two play slots (0.5 each), publication (0.75) and the
 broker (0.25).
 
-| Scope      | Hard ceilings                                                                                                                   |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Execution  | 256 MiB, 0.5 CPU, 64 tasks, no swap; 5 s initialize/restore, 1 s move including startup                                         |
-| Build      | 1 GiB, 0.75 CPU, 128 tasks, 30 s, 64 MiB scratch; 128 files, 2 MiB source, 4 MiB bundle                                         |
-| Image      | 256 MiB, 0.5 CPU, 64 tasks, 5 s; cap decoded pixels before allocation                                                           |
-| Protocol   | 2 MiB per execution frame, 8 KiB stderr per job, depth 64, 100,000 JSON tokens                                                  |
-| Projection | 20 seats, 4,096 nodes, 256 offers per seat, 1,024 bytes per displayed string, 8 MiB encoded per seat, 32 MiB total per revision |
+| Scope      | Hard ceilings                                                                                                                          |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Execution  | 256 MiB, 0.5 CPU, 64 tasks, no swap; 5 s initialize/restore, 1 s move including startup                                                |
+| Build      | 1 GiB, 0.75 CPU, 128 tasks, 30 s, 64 MiB scratch; 128 files, 2 MiB source, 4 MiB bundle                                                |
+| Image      | 256 MiB, 0.5 CPU, 64 tasks, 5 s; cap decoded pixels before allocation                                                                  |
+| Protocol   | 2 MiB per execution frame, 8 KiB stderr per job, depth 64, 100,000 JSON tokens                                                         |
+| Projection | 20 seats, 4,096 nodes, 256 offers per seat, 1,024 bytes per displayed string; artwork and choices: 8 MiB per seat, 32 MiB per revision |
 
 Measure the app, game server, Postgres, sync, Caddy and OS under peak load.
 Reserve that capacity plus headroom first. Set `MemoryHigh`, `MemoryMax`,
@@ -380,7 +372,7 @@ invitation. An invited player cannot fetch source, the bundle or private art.
 ### 7. Cut over multiplayer
 
 Replace the [room's synchronous start and submit](../packages/game-server/src/rooms/private-command-room.ts)
-with the queue and transactional projection from step 2 in the existing
+with the queue and live projection from step 2 in the existing
 Colyseus room. Use pinned limits, lock the ready roster and keep the lobby
 unstarted until initialization and all views succeed.
 Install views before any playing snapshot. Reconnect from committed state;

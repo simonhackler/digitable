@@ -41,7 +41,8 @@ interface can start a sandbox, and it is local to the execution host.
    each new WebP in a separate `image` job and build the rules offline from
    the pin. Run sequential `initialize` preflights for each supported player
    count on the publication budget.
-   Validate outputs as for a real match; discard preflight state and seeds.
+   Validate the state, seat policies and legal actions without creating a
+   room. Discard preflight state and seeds.
    Bind the final transaction to the active lease so a restarted consumer
    cannot publish twice. Bound total publication time and image count, limit
    retries and expire abandoned staging objects.
@@ -228,8 +229,9 @@ result when everyone has submitted. The room needs no bidding or round logic.
    boardgame.io checks the current move's `ignoreStaleStateID` setting.
    The action must still be legal for that seat.
 4. **Commit.** After the await, require the same live binding, roster and
-   execution base. Apply the [transactional projection](rules-sandbox.md#2-make-projection-transactional)
-   only at `base + 1`. Finish or discard the result before starting the next
+   execution base. Persist `base + 1` before applying the
+   [live projection](rules-sandbox.md#2-project-the-committed-table-once).
+   Finish or discard the result before starting the next
    job, including after a timeout, crash or cancellation. Never merge
    competing checkpoints.
 

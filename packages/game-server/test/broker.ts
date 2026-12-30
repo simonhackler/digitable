@@ -101,7 +101,7 @@ async function run() {
 					assert.deepEqual(next, states[base + 1]);
 				},
 				broadcast: timeline.record,
-				recover: () => assert.fail('Unexpected recovery')
+				stop: () => assert.fail('Unexpected match failure')
 			},
 			() => match.execution.checkpoint.state._stateID * 250
 		);

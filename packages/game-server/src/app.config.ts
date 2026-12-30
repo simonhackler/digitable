@@ -1,6 +1,6 @@
 import config from '@colyseus/tools';
 import { playground } from '@colyseus/playground';
-import { LobbyRoom, matchMaker } from 'colyseus';
+import { LobbyRoom, matchMaker, ServerError } from 'colyseus';
 import { activeMatches } from '@svg-table/db/rules';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -34,7 +34,8 @@ async function restoreMatches() {
 			if (matchMaker.getLocalRoomById(roomId)) continue;
 			try {
 				await matchMaker.handleCreateRoom('private_room', options, undefined, roomId);
-			} catch {
+			} catch (error) {
+				if (error instanceof ServerError && error.code === 410) continue;
 				failed.push({ roomId, ...options });
 			}
 		}

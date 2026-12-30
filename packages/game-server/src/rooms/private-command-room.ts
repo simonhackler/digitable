@@ -10,12 +10,7 @@ import { projection } from '../sync/runtime';
 import { opaqueId } from '../sync/presentation';
 import { CommandRoom } from './command-room';
 import { isFiniteCoordinate } from './layout-state';
-import {
-	BoardGameRoomState,
-	Player,
-	type CursorMessage,
-	type RoomPhase
-} from '../sync/schema/MyRoomState';
+import { Player, type CursorMessage, type RoomPhase } from '../sync/schema/MyRoomState';
 
 const PRIVATE_ROOM_RECONNECTION_SECONDS = 60;
 const MAX_PLAYERS = 20;
@@ -80,7 +75,7 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 	private startup?: AbortController;
 	private savingStart = false;
 	private disposed = false;
-	private durable = false;
+	private recoverable = false;
 	private seats = new Map<string, string>();
 
 	static async onAuth(
@@ -180,14 +175,21 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 				this.passwordHash = passwordHash;
 				if (!match) this.autoDispose = true;
 				if (match) {
-					this.durable = true;
+					this.recoverable = true;
 					await executor(game, match.roster.length, match.seed).restore(
 						match.execution,
 						AbortSignal.timeout(10000)
 					);
-					this.rebuild(match);
+					try {
+						this.restore(match);
+					} catch {
+						// A validated checkpoint that cannot be projected is terminal.
+						this.recoverable = false;
+						throw new ServerError(410, 'Match ended');
+					}
 				}
-			} catch {
+			} catch (error) {
+				if (error instanceof ServerError) throw error;
 				throw new ServerError(503, 'Rules unavailable');
 			}
 			return this.onLobbyChanged();
@@ -351,22 +353,17 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 			const apply = rules.stage(execution);
 			const match = { roster, names, seed, execution };
 			this.savingStart = true;
+			// A lost write response must leave the fenced row for recovery.
+			this.recoverable = true;
 			await saveMatch(this.roomId, this.fence, null, match);
-			this.durable = true;
 			if (this.disposed) return false;
-			try {
-				apply();
-				this.install(rules, match);
-			} catch {
-				this.rebuild(match);
-			}
+			this.savingStart = false;
+			apply();
+			this.install(rules, match);
 			return true;
 		} catch {
-			if (this.savingStart) {
-				// Ambiguous database outcome: recovery must read the fenced row.
-				this.durable = true;
-				this.patchRate = null;
-				void this.disconnect();
+			if (this.recoverable) {
+				this.stop(this.savingStart ? 'save' : 'projection');
 				return false;
 			}
 			for (const player of this.state.players.values()) player.ready = false;
@@ -391,37 +388,31 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 				this.broadcastPatch();
 				if (rules.execution.checkpoint.state.ctx.gameover !== undefined) this.autoDispose = true;
 			},
-			recover: (execution) => {
-				if (this.disposed) return;
-				if (!execution) {
-					// The conditional write failed or its outcome is unknown. A
-					// fenced owner must not issue another patch.
-					this.patchRate = null;
-					void this.disconnect();
-					return;
-				}
-				try {
-					this.rebuild({ roster, names, seed, execution });
-				} catch {
-					this.patchRate = null;
-					void this.disconnect();
-				}
-			}
+			stop: (reason) => this.stop(reason)
 		});
 	}
 
-	private rebuild(match: Parameters<typeof saveMatch>[3]) {
-		// New schema graph => new encoder and full, seat-filtered snapshots.
-		// Do not send deltas referencing the previous graph to existing clients.
-		for (const client of [...this.clients]) {
-			client.view = new StateView();
-			client.leave();
+	private stop(reason: 'save' | 'projection') {
+		if (this.disposed) return;
+		this.recoverable = reason === 'save';
+		this.queue?.close();
+		this.patchRate = null;
+		void this.disconnect();
+	}
+
+	// Colyseus also sends patches on a timer, outside the submission queue.
+	override broadcastPatch() {
+		if (!this.rules) return super.broadcastPatch();
+		try {
+			return super.broadcastPatch();
+		} catch {
+			this.stop('projection');
+			return false;
 		}
-		const state = new BoardGameRoomState();
-		state.roomName = this.state.roomName;
-		state.minPlayers = this.state.minPlayers;
-		state.maxPlayers = this.state.maxPlayers;
-		this.state = state;
+	}
+
+	private restore(match: Parameters<typeof saveMatch>[3]) {
+		const state = this.state;
 		match.roster.forEach((userId, index) => {
 			const player = new Player(opaqueId(), match.names[index], userId);
 			player.colorIndex = index;
@@ -439,7 +430,7 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 		this.startup?.abort();
 		this.queue?.close();
 		const finished = this.rules?.execution.checkpoint.state.ctx.gameover !== undefined;
-		if (this.fence && (!this.durable || finished) && !this.savingStart)
+		if (this.fence && (!this.recoverable || finished))
 			void endMatch(this.roomId, this.fence).catch(() => {});
 		super.onDispose();
 	}
