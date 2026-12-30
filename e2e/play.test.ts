@@ -32,8 +32,6 @@ import {
 } from './helpers/pixi';
 
 const playtestAppOrigin = process.env.PLAYTEST_APP_ORIGIN ?? '';
-// Full VM CI: enable RULES_ENABLED=1 on the broker-backed app and test
-// runner, then run e2e/play.test.ts and e2e/rules-publication.test.ts.
 const hostedRules = process.env.RULES_ENABLED === '1';
 
 function appPath(pathname: string) {
