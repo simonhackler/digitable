@@ -100,8 +100,9 @@ the seeded game and projection scenarios. The ordinary 2 GiB development
 VM is too small. The integration VM uses four CPUs and 6 GiB; size the host
 from measured baseline service load and repeat the probes and latency checks
 before enabling publication. Missing or failing checks block rollout.
-Run `devenv shell -- bash e2e/rules-browser.sh` separately for the
-[two-browser invitation and republish checks](../../e2e/rules-publication.md).
+
+The [browser tests](../../e2e/rules-publication.md) run in the normal devenv
+stack with Garage and the `#rules-dev` broker VM.
 
 Apply migration `0007_rules_publications` before enabling hosted rules.
 Legacy invitations with `private_room.rules` still set remain unavailable
