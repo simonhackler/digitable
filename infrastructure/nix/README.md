@@ -103,22 +103,9 @@ before enabling publication. Missing or failing checks block rollout.
 Run `devenv shell -- bash e2e/rules-browser.sh` separately for the
 [two-browser invitation and republish checks](../../e2e/rules-publication.md).
 
-### Migrating Western invitations
-
-1. Rehearse on an isolated copy of PostgreSQL and the private bucket with
-   the release build and broker. Apply migration `0007_rules_publications`
-   and start the app with `RULES_BACKFILL=rehearse`. This runs the actual
-   image, build and preflight jobs, writing temporary objects but leaving
-   invitations untouched. A failed startup blocks cutover.
-2. After verification, drain active in-memory rooms, stop public traffic
-   and back up the database, bucket and private token. Start one app with
-   the rules module enabled and `RULES_BACKFILL=apply`. Each invitation
-   keeps its existing code, membership and password. A committed conversion
-   clears the legacy rules field; restarting skips those rows.
-3. Check `SELECT count(*) FROM private_room WHERE invite_code IS NOT NULL
-   AND rules IS NOT NULL;` returns zero. Remove `RULES_BACKFILL`, restart
-   the services and verify both Western invitation types before reopening
-   traffic. Disabling hosted rules blocks these invitations until re-enabled.
+Apply migration `0007_rules_publications` before enabling hosted rules.
+Legacy invitations with `private_room.rules` still set remain unavailable
+until migrated separately.
 
 ### Operation
 
