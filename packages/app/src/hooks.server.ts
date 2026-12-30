@@ -11,14 +11,10 @@ import { logError, logInfo, toError } from '$lib/server/otel-log';
 const APP_BASE = '/app';
 
 export const init: ServerInit = async () => {
-	if (!building && process.env.RULES_ENABLED === '1' && process.env.DATABASE_URL) {
-		if (process.env.RULES_BACKFILL) {
-			const { backfill } = await import('$lib/server/rules-backfill');
-			await backfill(process.env.RULES_BACKFILL);
-		}
-		const { startConsumer } = await import('$lib/server/rules-consumer');
-		startConsumer();
-	}
+	if (building || process.env.RULES_ENABLED !== '1' || !process.env.DATABASE_URL) return;
+
+	const { startConsumer } = await import('$lib/server/rules-consumer');
+	startConsumer();
 };
 
 const publicPathPrefixes = [

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isHttpError } from '@sveltejs/kit';
 import { job, JobError } from '@digitable/rules-protocol/client';
-import { and, eq, gt, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, eq, gt, gte, inArray, lte, or, sql } from 'drizzle-orm';
 import { db } from '@svg-table/db/client';
 import { manifestDigest, sha256, verifyManifest } from '@svg-table/db/rules';
 import {
@@ -137,7 +137,7 @@ async function normalize(input: Input, slots: StagedSlot[], signal: AbortSignal)
 
 type Source = {
 	id: string;
-	projectId: string | null;
+	projectId: string;
 	checkpointId: string;
 	pinDigest: string;
 	archiveDigest: string;
@@ -343,72 +343,4 @@ export function startConsumer() {
 	};
 	void run(consume, 1500);
 	void run(collectArtifacts, 10_000);
-}
-
-// Offline migration only. The caller supplies dimensions and the pinned
-// Western sources; legacy pixels take the same isolated path as new ones.
-export async function backfillPublication(
-	privateRoomId: string,
-	projectName: string,
-	input: Input,
-	artwork: Uint8Array[],
-	commit: boolean
-) {
-	const [room] = await db.select().from(privateRooms).where(eq(privateRooms.id, privateRoomId));
-	if (
-		!room?.rules ||
-		room.publicationId ||
-		!room.inviteCode ||
-		artwork.length !== input.entries.length ||
-		process.env.RULES_ENABLED !== '1'
-	)
-		throw new Error('Not a legacy invitation');
-	const signal = AbortSignal.timeout(270_000);
-	const id = randomUUID();
-	const pin = { privateRoomId, legacy: sha256(JSON.stringify(room.rules)) };
-	const slots = input.entries.map(({ cardId, side }, i) => ({
-		cardId,
-		side,
-		digest: sha256(artwork[i]),
-		size: artwork[i].byteLength
-	}));
-	bindArtwork(input, slots);
-	for (const bytes of new Map(artwork.map((bytes, i) => [slots[i].digest, bytes])).values())
-		await writeObject('stage', bytes, signal);
-	const archive = Buffer.from(JSON.stringify({ pin, projectName, input, legacy: room.rules }));
-	const archiveDigest = await writeObject('archive', archive, signal);
-	const persist = await prepare(
-		{
-			id,
-			projectId: null,
-			projectName,
-			pin,
-			checkpointId: privateRoomId,
-			pinDigest: sha256(JSON.stringify(pin)),
-			archiveDigest
-		},
-		input,
-		slots,
-		signal,
-		async () => {}
-	);
-	if (!commit) return;
-	await db.transaction(async (tx) => {
-		await persist(tx);
-		const [updated] = await tx
-			.update(privateRooms)
-			.set({ publicationId: id, rules: null })
-			.where(
-				and(
-					eq(privateRooms.id, privateRoomId),
-					eq(privateRooms.inviteCode, room.inviteCode!),
-					isNull(privateRooms.publicationId),
-					isNotNull(privateRooms.rules),
-					eq(privateRooms.rules, room.rules!)
-				)
-			)
-			.returning({ id: privateRooms.id });
-		if (!updated) throw new Error('Legacy invitation changed');
-	});
-	return id;
 }
