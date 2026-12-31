@@ -251,8 +251,8 @@ in {
     description = "Digitable database migrations";
     path = [pkgs.nodejs];
     wantedBy = ["multi-user.target"];
-    after = ["postgresql.service"];
-    wants = ["postgresql.service"];
+    after = ["postgresql.target"];
+    requires = ["postgresql.target"];
     before = ["studio.service" "app.service"];
 
     environment = {
