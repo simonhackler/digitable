@@ -5,7 +5,6 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { createServer as http } from 'node:http';
 import { matchMaker } from 'colyseus';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
@@ -34,20 +33,10 @@ async function restore(
 	roomId: string,
 	privateRoomId: string,
 	playtestId: string,
-	state: Execution,
-	image: Buffer
+	state: Execution
 ) {
 	const dir = mkdtempSync('test/.restore-');
 	process.env.RULES_SOCKET_DIR = dir;
-	process.env.RULES_INTERNAL_TOKEN = randomUUID();
-	const art = http((req, res) => {
-		assert.equal(req.headers.authorization, `Bearer ${process.env.RULES_INTERNAL_TOKEN}`);
-		assert.equal(
-			req.url,
-			`/app/api/internal/rules/art/${sha256(image)}?publicationId=${privateRoomId}`
-		);
-		res.end(image);
-	});
 	const broker = createServer({ allowHalfOpen: true }, (peer) => {
 		const chunks: Buffer[] = [];
 		peer.on('data', (chunk) => chunks.push(chunk));
@@ -75,13 +64,7 @@ async function restore(
 		});
 	});
 	try {
-		await Promise.all([
-			once(art.listen(0, '127.0.0.1'), 'listening'),
-			once(broker.listen(join(dir, 'play.sock')), 'listening')
-		]);
-		const address = art.address();
-		assert.ok(address && typeof address !== 'string');
-		process.env.RULES_APP_URL = `http://127.0.0.1:${address.port}`;
+		await once(broker.listen(join(dir, 'play.sock')), 'listening');
 		await matchMaker.setup();
 		matchMaker.defineRoomType('private_room', PrivateCommandRoom);
 		await matchMaker.accept(true);
@@ -98,7 +81,6 @@ async function restore(
 			assert.equal(seat.revision, state.checkpoint.state._stateID);
 		assert.equal(room.state.seats.size, 2);
 	} finally {
-		art.close();
 		broker.close();
 		rmSync(dir, { recursive: true, force: true });
 		await matchMaker.gracefullyShutdown();
@@ -114,14 +96,13 @@ async function recovery() {
 	const bytes = Buffer.from(randomUUID());
 	const bundleDigest = sha256(bytes);
 	const playtestId = randomUUID();
-	const image = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
-	const digest = sha256(image);
+	const digest = sha256('image');
 	const setup: RulesSetup = { gameId: 'western-cards', table: fixture.setup, art: {} };
 	for (const { card } of Object.values(setup.table.nodes)) {
 		if (card?.definitionId)
 			setup.art[card.definitionId] = { width: 63, height: 88, front: digest, back: digest };
 	}
-	const layout = tableLayout(table, null);
+	const layout = tableLayout(table);
 	process.env.RULES_ENABLED = '1';
 	const manifest: RulesManifest = {
 		id,
@@ -133,7 +114,7 @@ async function recovery() {
 		minPlayers: 2,
 		maxPlayers: 2,
 		bundleDigest,
-		images: { [digest]: { width: 1, height: 1, size: image.length } },
+		images: { [digest]: { width: 1, height: 1, size: 5 } },
 		background: null,
 		checkpointId: randomUUID(),
 		pinDigest: sha256('{}'),
@@ -173,7 +154,7 @@ async function recovery() {
 		);
 		assert.equal(writes.filter((w) => w.status === 'fulfilled').length, 1);
 		// Simulated process loss between SQL commit and broadcast.
-		await restore(roomId, id, playtestId, states[1], image);
+		await restore(roomId, id, playtestId, states[1]);
 		const restored = await claim();
 		assert.equal(restored.passwordHash, 'saved-hash');
 		assert.deepEqual(restored.match, snapshot(1));

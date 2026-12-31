@@ -176,13 +176,10 @@ in {
             environment = digests;
           }
         ];
-        game-server = lib.mkMerge [
-          internal
-          {
-            serviceConfig.SupplementaryGroups = ["rules-play"];
-            environment = digests;
-          }
-        ];
+        game-server = {
+          serviceConfig.SupplementaryGroups = ["rules-play"];
+          environment = digests // {RULES_ENABLED = "1";};
+        };
         sync-server = internal;
         rules-broker = {
           description = "Digitable rules broker";

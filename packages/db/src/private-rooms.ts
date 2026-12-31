@@ -97,9 +97,10 @@ export async function getPrivateRoomByInviteCode(inviteCode: string) {
 	const { publication, ...invite } = room;
 	if (!invite.publicationId) return { ...invite, limits: null, layout: null };
 	if (!publication || process.env.RULES_ENABLED !== '1') return null;
-	const { minPlayers, maxPlayers, layoutDigest } = verifyManifest(publication);
+	const { minPlayers, maxPlayers, layoutDigest, images, background } = verifyManifest(publication);
 	if (sha256(JSON.stringify(publication.layout)) !== layoutDigest) return null;
-	return { ...invite, limits: { minPlayers, maxPlayers }, layout: publication.layout };
+	const layout = { table: publication.layout.table, assets: Object.keys(images), background };
+	return { ...invite, limits: { minPlayers, maxPlayers }, layout };
 }
 
 export async function getPlaytestSetup(inviteCode: string, privateRoomId: string) {

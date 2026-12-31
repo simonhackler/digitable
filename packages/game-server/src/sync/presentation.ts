@@ -1,7 +1,7 @@
 import type { TableNode, TableState } from '@svg-table/table';
-import type { RulesSetup } from '@svg-table/table/rules';
+import { pileDefinitions, type RulesSetup } from '@svg-table/table/rules';
 import { projectTable, prune } from './project-table';
-import { Artwork, type BoardGameRoomState } from './schema/MyRoomState';
+import { Face, type BoardGameRoomState } from './schema/MyRoomState';
 
 // Opaque-origin workers expose getRandomValues but not randomUUID.
 export function opaqueId() {
@@ -14,25 +14,17 @@ export function opaqueId() {
 // from a concealed pile must not regain either its old alias or schema ref.
 type Associations = {
 	cards: Map<string, { alias: string; hand?: string; definition?: string }>;
-	covers: Map<string, string>;
 	piles: Map<string, string[]>;
 };
 
 export function presentation(setup: RulesSetup, source: TableState, previous?: Associations) {
-	const covers = new Map(previous?.covers);
 	const piles = new Map<string, string[]>();
-	const samples = new Map<string | undefined, string>();
-	for (const node of Object.values(setup.table.nodes)) {
-		if (!node.stack || !node.container?.children.length) continue;
-		const definition = setup.table.nodes[node.container.children[0]].card?.definitionId;
-		if (definition) samples.set(node.deckName, definition);
-	}
+	const samples = pileDefinitions(setup.table);
 
 	const table: TableState = { rootId: source.rootId, nodes: Object.create(null) };
 	const cards: Associations['cards'] = new Map();
 	const backs = new Map<string, string>();
 	const faces = new Map<string, string>();
-	const images = new Map<string, string>();
 
 	function card(
 		id: string,
@@ -43,10 +35,7 @@ export function presentation(setup: RulesSetup, source: TableState, previous?: A
 		if (!definition || !setup.art[definition])
 			throw new Error('Missing artwork for a card or pile. Check the table setup.');
 		const art = setup.art[definition];
-		const back = covers.get(art.back) ?? opaqueId();
-		covers.set(art.back, back);
-		backs.set(id, back);
-		images.set(back, art.back);
+		backs.set(id, art.back);
 		if (!pile) faces.set(id, art.front);
 		table.nodes[id] = {
 			x: 0,
@@ -112,14 +101,10 @@ export function presentation(setup: RulesSetup, source: TableState, previous?: A
 	function apply(state: BoardGameRoomState) {
 		const hands = projectTable(table, state);
 		for (const [id, back] of backs) state.components.get(id)!.backId = back;
-		for (const [map, urls] of [
-			[state.faces, faces],
-			[state.backs, images]
-		] as const) {
-			prune(map, new Set(urls.keys()));
-			for (const [id, url] of urls) if (!map.has(id)) map.set(id, new Artwork(url));
-		}
+		prune(state.faces, new Set(faces.keys()));
+		for (const [id, assetId] of faces)
+			if (!state.faces.has(id)) state.faces.set(id, new Face(assetId));
 		return hands;
 	}
-	return { cards, covers, piles, apply };
+	return { cards, piles, apply };
 }

@@ -88,16 +88,17 @@ Store normalized art privately by digest in S3. Keep the immutable manifest,
 sanitized setup, art references and player limits once per publication.
 Replace `private_room.rules` with a publication reference after
 backfill. Commit bundle, publication, room, membership and ready status in one
-transaction after verifying any external objects. The invite page selects
-only public metadata and layout; faces travel through seat views.
+transaction after verifying any external objects.
 
 The [game server lookup](../packages/db/src/private-rooms.ts) resolves the
 invitation and room together. Load and verify the pinned publication at room
-creation, request manifest-bound rasters from the app's private artifact
-reader, keep verified bytes in a bounded read-only cache and pass only the
-bundle and required state to execution. No bucket credentials in the game
-server, no storage access in the broker and no shared artifact directory
-mounted in a sandbox.
+creation and recovery. Pass only the bundle and required state to execution.
+
+The room page gives participants the sanitized layout and the unique image
+digests from the verified manifest. The browser starts fetching the WebPs
+in the lobby and shares one Pixi texture per digest on demand. Colyseus sends
+each visible component's back ID and filters the mapping from card alias to
+front ID by seat. Artwork itself is shared across seats.
 
 ## Local transport
 
@@ -199,7 +200,7 @@ Room → players   one filtered patch per seat at revision 18; retire the draw o
 Room → sender    rules:accepted { revision: 17, id: "c7130efae42136b4ada7ab6ea67089ae", committedRevision: 18 }
 ```
 
-The drawing player receives a private card alias and face; observers see the
+The drawing player receives a private card alias and face ID; observers see the
 pile shrink. The client supplies neither seat, move arguments nor permission
 to act on an older revision.
 

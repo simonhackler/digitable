@@ -324,11 +324,10 @@ in {
     extraEnvironment =
       internalEnvironment
       // {
-        RULES_APP_URL = "http://127.0.0.1:${toString appPort}";
         BETTER_AUTH_URL = "${studioOrigin}/app";
       };
     extraServiceConfig = {
-      ExecStart = rulesExec "${studioPackage}/packages/game-server/node_modules/.bin/tsx src/index.ts";
+      ExecStart = "${studioPackage}/packages/game-server/node_modules/.bin/tsx src/index.ts";
     };
   };
 
