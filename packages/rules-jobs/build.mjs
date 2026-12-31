@@ -2,10 +2,10 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import esbuild from 'esbuild';
 import ts from 'typescript';
-import { check, integer, parseJson, shape } from './protocol.mjs';
+import { check, decodeSources, integer, parseJson } from './protocol.mjs';
 
 const sourceLimit = 2 * 1024 * 1024;
-const headerLimit = 64 * 1024;
+const headerLimit = 1024;
 const game = 'game.ts';
 const setup = 'setup/setup.generated.ts';
 const contract = '@digitable/rules-runtime';
@@ -26,24 +26,10 @@ async function readProject() {
 	}
 	const header = bytes.readUInt32BE();
 	integer(header, 1, headerLimit);
-	let offset = 4 + header;
+	const offset = 4 + header;
 	integer(length - offset, 1, sourceLimit);
 	const input = parseJson(bytes.subarray(4, offset), headerLimit);
-	shape(input, ['files']);
-	check(Array.isArray(input.files) && input.files.length === 2);
-	const sources = new Map();
-	for (const file of input.files) {
-		shape(file, ['path', 'bytes']);
-		check((file.path === game || file.path === setup) && !sources.has(file.path));
-		integer(file.bytes, 1, length - offset);
-		const text = new TextDecoder('utf-8', { fatal: true }).decode(
-			bytes.subarray(offset, offset + file.bytes)
-		);
-		sources.set(file.path, text);
-		offset += file.bytes;
-	}
-	check(offset === length);
-	return sources;
+	return decodeSources(input, bytes.subarray(offset, length));
 }
 
 // Inspect both files *before* transpilation: unused imports, re-exports,

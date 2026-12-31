@@ -153,16 +153,17 @@ slot before staging inputs. Bound pending connections and bytes; never queue
 live moves behind builds. Enforce owner and match quotas in the authenticated
 callers and global limits independently in the broker.
 
-| Operation                 | JSON input                                       | Binary attachment                        | Success                           |
-| ------------------------- | ------------------------------------------------ | ---------------------------------------- | --------------------------------- |
-| `build`                   | File list with normalized paths and byte lengths | Concatenated UTF-8 sources in list order | Bundle attachment only            |
-| `image`                   | Expected raster dimensions                       | One static WebP                          | Normalized raster attachment only |
-| `preflight`, `initialize` | `{ table, numPlayers, seed }`                    | Pinned bundle                            | `Execution`                       |
-| `move`                    | `{ checkpoint, submission }`                     | Pinned bundle                            | `Execution` or JSON `null`        |
-| `restore`                 | `{ checkpoint }`                                 | Pinned bundle                            | `Execution`                       |
+| Operation                 | JSON input                    | Binary attachment                               | Success                           |
+| ------------------------- | ----------------------------- | ----------------------------------------------- | --------------------------------- |
+| `build`                   | `{ gameBytes, setupBytes }`   | UTF-8 `game.ts` then `setup/setup.generated.ts` | Bundle attachment only            |
+| `image`                   | Expected raster dimensions    | One static WebP                                 | Normalized raster attachment only |
+| `preflight`, `initialize` | `{ table, numPlayers, seed }` | Pinned bundle                                   | `Execution`                       |
+| `move`                    | `{ checkpoint, submission }`  | Pinned bundle                                   | `Execution` or JSON `null`        |
+| `restore`                 | `{ checkpoint }`              | Pinned bundle                                   | `Execution`                       |
 
 Use the [job and execution limits](rules-sandbox.md#3-isolate-jobs-on-the-production-machine).
-Cap file-list JSON at 64 KiB and image metadata at 1 KiB. For `image`, cap
+Cap build and image metadata at 1 KiB. Both source lengths must be positive,
+sum to the attachment length and delimit valid UTF-8. For `image`, cap
 compressed input and normalized output at 4 MiB each, dimensions at
 2048 × 2048 and the publication at 32 megapixels. The isolated decoder
 accepts only static WebP, including for legacy backfill. Verify dimensions

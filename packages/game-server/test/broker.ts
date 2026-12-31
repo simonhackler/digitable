@@ -5,53 +5,34 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Encoder, Decoder } from '@colyseus/schema';
-import { job } from '@digitable/rules-protocol/client';
+import { buildJob, job } from '@digitable/rules-protocol/client';
 import { parseJson, validateExecution } from '@digitable/rules-protocol';
-import type { Execution } from '@digitable/rules-runtime';
+import { offers, projectSources, scenarios } from '../../../e2e/fixtures/rules';
 import type { RulesSetup } from '@svg-table/table/rules';
 import { projection } from '../src/sync/runtime';
 import { BoardGameRoomState } from '../src/sync/schema/MyRoomState';
 import { recordTimeline } from '../src/sync/timeline';
 import { submissions } from '../src/rules/queue';
 
-const [role, dir, root = '../..'] = process.argv.slice(2);
+const [role, dir] = process.argv.slice(2);
 const runnerDigest = process.env.RULES_RUNNER_DIGEST;
 assert.ok(['publish', 'play', 'reference'].includes(role) && dir);
 if (role !== 'reference') assert.match(runnerDigest ?? '', /^[0-9a-f]{64}$/);
 
 async function run() {
-	for (const name of ['crazy-eights', 'western-cards', 'western-draft']) {
-		const draft = name === 'western-draft';
-		const project = draft ? 'western-cards' : name;
-		const { setup: table, states }: { setup: RulesSetup['table']; states: Execution[] } =
-			JSON.parse(readFileSync(join(dir, `${name}.json`), 'utf8'));
+	for (const { name, input, states } of scenarios(dir)) {
+		const { table, numPlayers, seed } = input;
 		const art: RulesSetup['art'] = {};
 		for (const { card } of Object.values(table.nodes)) {
 			const id = card?.definitionId;
 			if (id) art[id] = { width: 63, height: 88, front: `face:${id}`, back: 'back' };
 		}
 		const setup = { gameId: name, table, art };
-		const numPlayers = states[0].checkpoint.state.ctx.numPlayers;
-		const seed = name === 'crazy-eights' ? 'game2' : 'inspection';
 		const facts = { setup, numPlayers, seed, game: states[0].checkpoint.game };
-		const input = { table, numPlayers, seed };
 		const path = join(dir, `${name}.mjs`);
 		if (role === 'publish') {
-			const sources = ['game.ts', 'setup/setup.generated.ts'].map((file) => {
-				const src =
-					draft && file === 'game.ts'
-						? 'packages/game-server/src/rules/draft.mts'
-						: `projects/${project}/${file}`;
-				const data = Buffer.from(
-					readFileSync(join(root, src), 'utf8').replace(
-						'@digitable/western-cards/setup',
-						'./setup/setup.generated'
-					)
-				);
-				return { path: file, data };
-			});
-			const files = sources.map(({ path, data }) => ({ path, bytes: data.length }));
-			const bundle = await job('build', { files }, Buffer.concat(sources.map((s) => s.data)));
+			const { source, bindings } = projectSources(name);
+			const bundle = await buildJob(source, bindings);
 			const bundleDigest = createHash('sha256').update(bundle).digest('hex');
 			const result = await job('preflight', input, bundle, { bundleDigest, runnerDigest });
 			assert.deepEqual(
@@ -109,7 +90,7 @@ async function run() {
 		let cursor = -1;
 		for (;;) {
 			const previous = match.execution;
-			const { ctx, _stateID: revision } = previous.checkpoint.state;
+			const revision = previous.checkpoint.state._stateID;
 			for (const { seat, decoder } of players) {
 				const { restore, frames } = timeline.since(seat, Math.max(0, cursor));
 				for (const step of cursor < 0 ? restore : frames) decoder.decode(step.bytes);
@@ -127,9 +108,9 @@ async function run() {
 			}
 			if (revision === states.length - 1) break;
 			cursor = revision;
-			const seats = ctx.phase === 'inspect' ? ['0', '1'] : [ctx.currentPlayer];
+			const batch = offers(previous);
 			const replies: unknown[] = [];
-			for (const seat of seats) {
+			for (const { seat } of batch) {
 				const id = JSON.parse(room.seats.get(seat)!.choices)[0].id;
 				queued.set(seat, performance.now());
 				queue.submit(
@@ -141,7 +122,7 @@ async function run() {
 			await queue.drain();
 			assert.deepEqual(
 				replies,
-				seats.map((_, i) => ({ committedRevision: revision + i + 1 }))
+				batch.map((_, i) => ({ committedRevision: revision + i + 1 }))
 			);
 		}
 		times.sort((a, b) => a - b);

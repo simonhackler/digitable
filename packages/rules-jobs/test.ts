@@ -1,12 +1,9 @@
 // Linux process-level smoke test. Run from the repository root after build:engine.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { compileTable } from '../table/src/setup';
-import { createRuntime, type Execution } from '../rules-runtime/src';
-import { game as western } from '../../projects/western-cards/game';
-import { table as westernTable } from '../../projects/western-cards/setup/setup.generated';
-import { table as crazyTable } from '../../projects/crazy-eights/setup/setup.generated';
+import { join } from 'node:path';
+import type { Execution } from '../rules-runtime/src';
+import { offers, projectSources, scenarios } from '../../e2e/fixtures/rules';
 
 function command(cmd: string[], stdin?: Buffer) {
 	const result = Bun.spawnSync(cmd, { stdin, maxBuffer: 32 * 1024 * 1024 });
@@ -24,7 +21,7 @@ const paths = command([
 	`let
 		pkgs = (builtins.getFlake (toString ./infrastructure/nix)).inputs.nixpkgs.legacyPackages.x86_64-linux;
 		jobs = import ./packages/rules-jobs { inherit pkgs; };
-	in [ jobs.build jobs.run jobs.decode jobs.encode pkgs.bubblewrap ]`
+	in [ jobs.build jobs.run jobs.decode jobs.encode pkgs.bubblewrap pkgs.deno ]`
 ]).split('\n');
 const [build, run, decode, encode] = ['build', 'run', 'decode', 'encode'].map((name) =>
 	paths.find((p) => p.endsWith(`-rules-${name}`))!
@@ -73,29 +70,15 @@ function frame(text: string, data = Buffer.alloc(0)) {
 	return Buffer.concat([size, Buffer.from(text), data]);
 }
 
-function sources(source: string, setup: string, path = 'game.ts') {
-	const files = [
-		{ path, bytes: Buffer.byteLength(source) },
-		{ path: 'setup/setup.generated.ts', bytes: Buffer.byteLength(setup) }
-	];
-	return frame(JSON.stringify({ files }), Buffer.from(source + setup));
+function sources(source: string, setup: string) {
+	const sizes = { gameBytes: Buffer.byteLength(source), setupBytes: Buffer.byteLength(setup) };
+	return frame(JSON.stringify(sizes), Buffer.from(source + setup));
 }
 
 function call(op: string, input: object): Execution {
 	const bytes = job(run, frame(JSON.stringify({ v: 1, op, input })));
 	assert.equal(bytes.readUInt32BE(), bytes.length - 4);
 	return JSON.parse(bytes.toString('utf8', 4));
-}
-
-async function deck(project: string, deckName: string) {
-	const text = await Bun.file(`projects/${project}/components/${deckName}/data.csv`).text();
-	const [header, ...rows] = text.trim().split(/\r?\n/);
-	const cards = rows.map((row) => {
-		const values = row.split(',');
-		const fields = Object.fromEntries(header.split(',').map((key, index) => [key, values[index]]));
-		return { id: fields.id, width: 63, height: 88, fields };
-	});
-	return { deckName, cards };
 }
 
 try {
@@ -121,13 +104,16 @@ try {
 	job(decode, frame(dims, animated), true);
 	console.log('Static WebP → RGBA → WebP, dimensions and malformed frames passed.');
 
-	const source = await Bun.file('projects/crazy-eights/game.ts').text();
-	const setup = await Bun.file('projects/crazy-eights/setup/setup.generated.ts').text();
+	if (!process.env.RULES_FIXTURES) {
+		const deno = paths.find((path) => path.includes('-deno-'));
+		command(['env', `RULES_FIXTURES=${dir}`, 'bun', 'e2e/rules-runtime.ts', `${deno}/bin/deno`]);
+	}
+	const { source, bindings: setup } = projectSources('crazy-eights');
 	const input = sources(source, setup);
 	const bundle = job(build, input);
 	assert.deepEqual(job(build, input), bundle);
-	job(build, sources(source, setup, '../game.ts'), true);
-	job(build, sources(source, setup, 'setup/setup.generated.ts'), true);
+	job(build, sources('', setup), true);
+	job(build, sources(source, ''), true);
 	job(build, sources(' '.repeat(2 ** 21), setup), true);
 	job(build, input.subarray(0, -1), true);
 	job(build, Buffer.concat([input, Buffer.from('!')]), true);
@@ -167,103 +153,30 @@ try {
 	job(run, frame(restore.replace('"v":1', '"v":2')), true);
 	job(run, frame(restore.replace('{}', '{"a":' + '['.repeat(65) + ']'.repeat(65) + '}')), true);
 	job(run, Buffer.from([0xff, 0xff, 0xff, 0xff]), true);
-	writeFileSync(game, bundle);
 	console.log('Reproducible offline build and rejected inputs passed.');
 
-	// Use the original uninterrupted Bun scenario as the oracle, including reshuffle.
-	const playing = await deck('crazy-eights', 'playing');
-	const reference = await Bun.build({
-		entrypoints: ['e2e/fixtures/crazy-eights-runtime.ts'],
-		target: 'browser',
-		outdir: dir,
-		define: { 'process.env.NODE_ENV': '"production"' },
-		plugins: [
-			{
-				name: 'reference',
-				setup(builder) {
-					builder.onResolve(
-						{ filter: /^(boardgame\.io\/core|@svg-table\/table(\/setup)?)$/ },
-						({ path }) => ({ path: Bun.resolveSync(path, resolve('packages/rules-runtime')) })
+	for (const { name, input, states } of scenarios(process.env.RULES_FIXTURES ?? dir)) {
+		const { source, bindings } = projectSources(name);
+		writeFileSync(game, name === 'crazy-eights' ? bundle : job(build, sources(source, bindings)));
+		let state = call('initialize', input);
+		assert.deepEqual(state, states[0]);
+		let index = 0;
+		while (index < states.length - 1) {
+			for (const submission of offers(state)) {
+				const { checkpoint } = state;
+				if (index === 50) assert.deepEqual(call('restore', { checkpoint }), state);
+				if (!index)
+					assert.equal(
+						call('move', { checkpoint, submission: { ...submission, revision: 1 } }),
+						null
 					);
-				}
+				state = call('move', { checkpoint, submission });
+				assert.deepEqual(state, states[++index]);
 			}
-		]
-	});
-	assert.ok(reference.success);
-	const states = command(
-		['bun', reference.outputs[0].path],
-		Buffer.from(
-			JSON.stringify({
-				cards: playing.cards,
-				until: 200
-			})
-		)
-	)
-		.split('\n')
-		.map((text) => JSON.parse(text));
-	let state = call('initialize', {
-		table: compileTable(structuredClone(crazyTable), [playing]),
-		numPlayers: 3,
-		seed: 'game2'
-	});
-	assert.deepEqual(state, states[0]);
-	for (const expected of states.slice(1)) {
-		const { checkpoint } = state;
-		const { ctx, _stateID: revision } = checkpoint.state;
-		if (revision === 50) assert.deepEqual(call('restore', { checkpoint }), state);
-		const seat = ctx.currentPlayer;
-		const { move, args } = state.seats[seat].actions[0];
-		const submission = { seat, revision, action: { move, args } };
-		if (!revision)
-			assert.equal(call('move', { checkpoint, submission: { ...submission, revision: 1 } }), null);
-		state = call('move', { checkpoint, submission });
-		assert.deepEqual(state, expected);
+		}
+		assert.deepEqual(call('restore', { checkpoint: state.checkpoint }), state);
+		console.log(`${name}: ${index} moves and restore matched Bun.`);
 	}
-	assert.equal(state.checkpoint.state.ctx.gameover.winner, '0');
-	console.log(`Crazy Eights: ${states.length} executions matched Bun.`);
-
-	const westernSource = await Bun.file('projects/western-cards/game.ts').text();
-	const bindings = await Bun.file('projects/western-cards/setup/setup.generated.ts').text();
-	const start = {
-		table: compileTable(structuredClone(westernTable), [await deck('western-cards', 'western')]),
-		numPlayers: 2,
-		seed: 'inspection'
-	};
-	const draft = Bun.file('packages/game-server/src/rules/draft.mts');
-	if (await draft.exists()) {
-		const legacy = (await draft.text()).replace(
-			'@digitable/western-cards/setup',
-			'./setup/setup.generated'
-		);
-		writeFileSync(game, job(build, sources(legacy, bindings)));
-		assert.equal(call('initialize', start).checkpoint.game, 'western-draft');
-	}
-	writeFileSync(game, job(build, sources(westernSource, bindings)));
-	const runtime = createRuntime(western);
-	let local = runtime.initialize(start);
-	assert.deepEqual(call('initialize', start), local);
-	function act(seat: string, revision = local.checkpoint.state._stateID) {
-		const { move, args } = local.seats[seat].actions[0];
-		const submission = { seat, revision, action: { move, args } };
-		const { checkpoint } = local;
-		const next = runtime.move(checkpoint, submission);
-		assert.ok(next);
-		assert.deepEqual(call('move', { checkpoint, submission }), next);
-		local = next;
-	}
-	while (local.checkpoint.state.ctx.phase !== 'inspect') {
-		assert.ok(local.checkpoint.state._stateID < 16);
-		act(local.checkpoint.state.ctx.currentPlayer);
-	}
-	for (const move of ['look', 'hide']) {
-		const revision = local.checkpoint.state._stateID;
-		assert.equal(local.seats['0'].actions[0].move, move);
-		act('0', revision);
-		act('1', revision);
-	}
-	assert.notEqual(local.checkpoint.state.ctx.phase, 'inspect');
-	assert.deepEqual(call('restore', { checkpoint: local.checkpoint }), local);
-	console.log('Western Cards: simultaneous inspection and restore matched Bun.');
 } finally {
 	rmSync(dir, { recursive: true, force: true });
 }

@@ -9,7 +9,6 @@ import (
 	"encoding/json/v2"
 	"io"
 	"math"
-	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -95,10 +94,7 @@ func (h header) valid(role, runner string) bool {
 		if role != "publish" || h.RunnerDigest != "" || h.BundleDigest != "" {
 			return false
 		}
-		if h.Op == "build" {
-			return h.Input <= 64<<10 && h.Attachment <= 2*mib
-		}
-		return h.Input <= 1024
+		return h.Input <= 1024 && (h.Op == "image" || h.Attachment <= frameMax)
 	case "preflight":
 		if role != "publish" {
 			return false
@@ -248,29 +244,14 @@ func pixels(input []byte) int {
 	return d.Width * d.Height * 4
 }
 
-type sourceFile struct {
-	Path  string `json:"path"`
-	Bytes int    `json:"bytes"`
-}
-
-var filePath = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./-]*$`)
-
 func sources(input, data []byte) bool {
-	var manifest struct {
-		Files []sourceFile `json:"files"`
+	var sizes struct {
+		Game  int `json:"gameBytes"`
+		Setup int `json:"setupBytes"`
 	}
-	if json.Unmarshal(input, &manifest, json.RejectUnknownMembers(true)) != nil || len(manifest.Files) > 128 {
-		return false
-	}
-	seen := map[string]bool{}
-	for _, f := range manifest.Files {
-		if !filePath.MatchString(f.Path) || path.Clean(f.Path) != f.Path || seen[f.Path] || f.Bytes <= 0 || f.Bytes > len(data) || !utf8.Valid(data[:f.Bytes]) {
-			return false
-		}
-		data = data[f.Bytes:]
-		seen[f.Path] = true
-	}
-	return len(data) == 0 && seen["game.ts"]
+	return json.Unmarshal(input, &sizes, json.RejectUnknownMembers(true)) == nil &&
+		sizes.Game > 0 && sizes.Game < len(data) && sizes.Setup == len(data)-sizes.Game &&
+		utf8.Valid(data[:sizes.Game]) && utf8.Valid(data[sizes.Game:])
 }
 
 type job struct {

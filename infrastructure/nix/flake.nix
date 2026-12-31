@@ -770,6 +770,7 @@
       ln -s ${studioPackage}/packages/game-server/node_modules packages/game-server/
       cp ${../../packages/game-server/test/broker.ts} packages/game-server/test/broker.ts
       cp ${../../e2e/rules-runtime.ts} e2e/rules-runtime.ts
+      cp ${../../e2e/fixtures/rules.ts} e2e/fixtures/rules.ts
       cp ${../../e2e/fixtures/crazy-eights-runtime.ts} e2e/fixtures/crazy-eights-runtime.ts
       cp ${../../e2e/fixtures/western-runtime.ts} e2e/fixtures/western-runtime.ts
       cp -r ${studioPackage}/projects .

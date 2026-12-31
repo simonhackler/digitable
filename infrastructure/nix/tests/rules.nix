@@ -124,7 +124,7 @@ in
             for identity, mode in [(app, "publish"), (game, "play")]:
                 print(server.succeed("cd ${studio.reference}/packages/game-server && " + identity +
                     "env RULES_RUNNER_DIGEST=${rules.runnerDigest} ./node_modules/.bin/tsx test/broker.ts " +
-                    mode + " /tmp/fixtures ../.."))
+                     mode + " /tmp/fixtures"))
             print(server.succeed("journalctl -u 'rules-*' | grep peak_bytes | tail"))
       ''}
       with subtest("fail closed with runsc disabled"):
