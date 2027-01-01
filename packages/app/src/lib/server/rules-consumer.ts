@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isHttpError } from '@sveltejs/kit';
-import { job, JobError } from '@digitable/rules-protocol/client';
+import { buildJob, job, JobError } from '@digitable/rules-protocol/client';
 import { and, eq, gt, gte, inArray, lte, or, sql } from 'drizzle-orm';
 import { db } from '@svg-table/db/client';
 import { manifestDigest, sha256, verifyManifest } from '@svg-table/db/rules';
@@ -16,9 +16,9 @@ import {
 	type RulesManifest,
 	type StagedSlot
 } from '@svg-table/db/schema';
-import { tableLayout, type RulesSetup } from '@svg-table/table/rules';
+import type { RulesSetup } from '@svg-table/table/rules';
 import { logWarn } from './otel-log';
-import { buildPublication } from './rules-build';
+import { preflight } from './rules-build';
 import {
 	assertPublisher,
 	bindArtwork,
@@ -94,7 +94,6 @@ async function normalize(input: Input, slots: StagedSlot[], signal: AbortSignal)
 	const art: RulesSetup['art'] = Object.create(null);
 	let total = 0;
 	let background: string | null = null;
-	let dataUrl: string | null = null;
 	for (const slot of bound) {
 		signal.throwIfAborted();
 		const { image, width, height, side, cardId } = slot;
@@ -116,8 +115,6 @@ async function normalize(input: Input, slots: StagedSlot[], signal: AbortSignal)
 		const digest = normalized.get(image)!;
 		if (side === 'background') {
 			background = digest;
-			const bytes = await readObject('art', digest, signal);
-			dataUrl = `data:image/webp;base64,${bytes.toString('base64')}`;
 			continue;
 		}
 		if (!cardId || !slot.cardWidth || !slot.cardHeight) throw new JobError('invalid');
@@ -132,34 +129,19 @@ async function normalize(input: Input, slots: StagedSlot[], signal: AbortSignal)
 	for (const card of Object.values(art)) {
 		if (!card.front || !card.back) throw new JobError('invalid');
 	}
-	return { art, images, background, layout: tableLayout(input.layout.table, dataUrl) };
+	return { art, images, background };
 }
 
-type Source = {
-	id: string;
-	projectId: string;
-	checkpointId: string;
-	pinDigest: string;
-	archiveDigest: string;
-	projectName: string;
-	pin: unknown;
-};
-
-async function prepare(
-	source: Source,
-	input: Input,
-	slots: StagedSlot[],
-	signal: AbortSignal,
-	progress: (stage: 'building' | 'checking') => Promise<void>
+async function preparePublication(
+	row: Claim,
+	{ input, pin, projectName }: Omit<ArchivedInput, 'files'>,
+	{ art, images, background }: Awaited<ReturnType<typeof normalize>>,
+	bundle: Uint8Array,
+	signal: AbortSignal
 ) {
-	const { art, images, background, layout } = await normalize(input, slots, signal);
-	await progress('building');
-	const { game, bundle, bundleDigest } = await buildPublication(input, art, signal, () =>
-		progress('checking')
-	);
-	if (sha256(bundle) !== bundleDigest) throw new JobError('invalid');
-	const setup: RulesSetup = { gameId: game, table: input.table, art };
-	const { id, projectId, checkpointId, pinDigest, archiveDigest, pin, projectName } = source;
+	const { setup, bundleDigest, runnerDigest } = await preflight(input, art, bundle, signal);
+	const { id, projectId, checkpointId, expectedDigest, archiveDigest } = row;
+	const layout = input.layout;
 	const manifest: RulesManifest = {
 		version: 1,
 		protocol: 1,
@@ -167,9 +149,9 @@ async function prepare(
 		id,
 		projectId,
 		checkpointId,
-		pinDigest,
+		pinDigest: expectedDigest,
 		archiveDigest,
-		game,
+		game: setup.gameId,
 		minPlayers: input.minPlayers,
 		maxPlayers: input.maxPlayers,
 		images,
@@ -179,7 +161,7 @@ async function prepare(
 		bundleDigest,
 		// The pinned builder closure includes the toolchain, engine, runtime and table packages.
 		builderDigest: process.env.RULES_BUILDER_DIGEST ?? '',
-		runnerDigest: process.env.RULES_RUNNER_DIGEST ?? ''
+		runnerDigest
 	};
 	const publication = {
 		id,
@@ -197,31 +179,45 @@ async function prepare(
 		objectKey('archive', archiveDigest),
 		...Object.keys(images).map((digest) => objectKey('art', digest))
 	];
-	return async (tx: Transaction) => {
-		signal.throwIfAborted();
-		const retained = await tx
-			.update(rulesObjects)
-			.set({ expiresAt: null })
-			.where(inArray(rulesObjects.key, keys))
-			.returning({ key: rulesObjects.key });
-		if (retained.length !== keys.length) throw new Error('Artifact reservation lost');
-		await tx
-			.insert(rulesBundles)
-			.values({ digest: bundleDigest, bytes: Buffer.from(bundle) })
-			.onConflictDoNothing();
-		const [stored] = await tx
-			.select()
-			.from(rulesBundles)
-			.where(eq(rulesBundles.digest, bundleDigest))
-			.for('share');
-		if (sha256(stored.bytes) !== bundleDigest) throw new Error('Corrupt stored bundle');
-		await tx.insert(rulesPublications).values(publication);
-	};
+	return { publication, keys, bundle };
+}
+
+async function persistPublication(
+	tx: Transaction,
+	{ publication, keys, bundle }: Awaited<ReturnType<typeof preparePublication>>
+) {
+	const retained = await tx
+		.update(rulesObjects)
+		.set({ expiresAt: null })
+		.where(inArray(rulesObjects.key, keys))
+		.returning({ key: rulesObjects.key });
+	if (retained.length !== keys.length) throw new Error('Artifact reservation lost');
+	const { bundleDigest } = publication;
+	await tx
+		.insert(rulesBundles)
+		.values({ digest: bundleDigest, bytes: Buffer.from(bundle) })
+		.onConflictDoNothing();
+	const [stored] = await tx
+		.select()
+		.from(rulesBundles)
+		.where(eq(rulesBundles.digest, bundleDigest))
+		.for('share');
+	if (sha256(stored.bytes) !== bundleDigest) throw new Error('Corrupt stored bundle');
+	await tx.insert(rulesPublications).values(publication);
 }
 
 async function publish(row: Claim) {
 	const signal = AbortSignal.timeout(270_000);
 	let stage = 'archive';
+	async function progress(state: 'building' | 'checking') {
+		stage = state === 'building' ? 'build' : 'preflight';
+		const [current] = await db
+			.update(jobs)
+			.set({ state })
+			.where(owns(row))
+			.returning({ id: jobs.id });
+		if (!current) throw new Error('Lease expired');
+	}
 	try {
 		const { id, ownerId, projectId, checkpointId, expectedDigest, archiveDigest, passwordHash } =
 			row;
@@ -240,38 +236,27 @@ async function publish(row: Claim) {
 			);
 		if (!art) throw new JobError('invalid');
 		const bytes = await readObject('archive', archiveDigest, signal);
-		const { pin, projectName, input } = JSON.parse(bytes.toString('utf8')) as ArchivedInput;
+		const { input, pin, projectName } = JSON.parse(bytes.toString('utf8')) as ArchivedInput;
 		const reused = [...new Set(art.slots.filter((slot) => slot.reuse).map((slot) => slot.digest))];
 		stage = 'image';
 		await reusable(projectId, reused);
-		const persist = await prepare(
-			{
-				id,
-				projectId,
-				projectName,
-				checkpointId,
-				pin,
-				pinDigest: expectedDigest,
-				archiveDigest
-			},
-			input,
-			art.slots,
-			signal,
-			async (state) => {
-				stage = state === 'building' ? 'build' : 'preflight';
-				const [current] = await db
-					.update(jobs)
-					.set({ state })
-					.where(owns(row))
-					.returning({ id: jobs.id });
-				if (!current) throw new Error('Lease expired');
-			}
+		const artwork = await normalize(input, art.slots, signal);
+		await progress('building');
+		const bundle = await buildJob(input.source, input.bindings, signal);
+		await progress('checking');
+		const prepared = await preparePublication(
+			row,
+			{ input, pin, projectName },
+			artwork,
+			bundle,
+			signal
 		);
 		stage = 'publication';
 		await db.transaction(async (tx) => {
 			await assertPublisher(ownerId, projectId, tx);
 			await reusable(projectId, reused, tx);
-			await persist(tx);
+			signal.throwIfAborted();
+			await persistPublication(tx, prepared);
 			const [room] = await tx
 				.insert(privateRooms)
 				.values({

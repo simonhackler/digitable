@@ -97,17 +97,20 @@ func TestBinaryLimits(t *testing.T) {
 	if pixels([]byte(`{"width":2048,"height":2048}`)) != 16*mib || pixels([]byte(`{"width":2049,"height":1}`)) != 0 {
 		t.Fatal("pixel boundary")
 	}
-	if !sources([]byte(`{"files":[{"path":"game.ts","bytes":2}]}`), []byte("é")) {
+	if !sources([]byte(`{"gameBytes":2,"setupBytes":1}`), []byte("éx")) {
 		t.Fatal("UTF-8 lengths")
 	}
 	for _, m := range []string{
-		`{"files":[{"path":"game.ts","bytes":1}]}`,
-		`{"files":[{"path":"game.ts","bytes":1},{"path":"game.ts","bytes":1}]}`,
-		`{"files":[{"path":"game.ts","bytes":1},{"path":"x/../y","bytes":1}]}`,
+		`{"gameBytes":1,"setupBytes":2}`,
+		`{"gameBytes":2,"setupBytes":0}`,
+		`{"gameBytes":1,"setupBytes":1,"path":"game.ts"}`,
 	} {
 		if sources([]byte(m), []byte("ab")) {
-			t.Fatal("bad manifest")
+			t.Fatal("bad source lengths or unexpected fields")
 		}
+	}
+	if sources([]byte(`{"gameBytes":1,"setupBytes":1}`), []byte("é")) {
+		t.Fatal("split UTF-8 character")
 	}
 }
 

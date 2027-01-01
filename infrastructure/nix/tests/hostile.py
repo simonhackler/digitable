@@ -87,9 +87,8 @@ elif mode == "publish":
     game = (root / "game.ts").read_bytes()
     setup = (root / "setup/setup.generated.ts").read_bytes()
     for suffix in (b"", b'import "node:fs";'):
-        files = [dict(path="game.ts", bytes=len(game)),
-                 dict(path="setup/setup.generated.ts", bytes=len(setup + suffix))]
-        status = reply(send(game + setup + suffix, role="publish", op="build", payload=dict(files=files)))
+        sizes = dict(gameBytes=len(game), setupBytes=len(setup + suffix))
+        status = reply(send(game + setup + suffix, role="publish", op="build", payload=sizes))
         assert (status == "ok") == (not suffix), status
 elif mode == "available":
     assert reply(send(good)) == "ok"

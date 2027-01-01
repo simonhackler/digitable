@@ -2397,9 +2397,8 @@ test('draft rooms reject foreign choices, duplicate picks and freeform initializ
 		expect(packet).toHaveLength(3);
 		for (const choice of packet) {
 			if (choice.type !== 'play') throw new Error('Expected three playable cards');
-			const face = picker.state.faces.get(choice.cardId)?.url;
-			expect(face).toBeTruthy();
-			expect(hidden).not.toContain(face);
+			expect(picker.state.faces.get(choice.cardId)?.assetId).toMatch(/^[a-f0-9]{64}$/);
+			expect(waiting.state.faces?.has(choice.cardId)).toBeFalsy();
 			expect(hidden).not.toContain(choice.cardId);
 			expect(hidden).not.toContain(choice.id);
 		}

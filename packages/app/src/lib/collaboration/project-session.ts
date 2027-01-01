@@ -161,15 +161,6 @@ export type PublicationCapture = {
 	snapshot: ProjectSnapshot;
 };
 
-// Use the open editor's queue and repo. Opening a second session here can
-// miss unprojected edits or capture a different checkout.
-const publishers = new Set<{ name: string; capture(): Promise<PublicationCapture> }>();
-export async function capturePublication(projectName: string): Promise<PublicationCapture> {
-	const matches = [...publishers].filter((session) => session.name === projectName);
-	if (matches.length !== 1) throw new Error('Open the working project before publishing.');
-	return matches[0].capture();
-}
-
 export type ProjectSession = {
 	name: string;
 	rootUrl: AutomergeUrl;
@@ -190,6 +181,7 @@ export type ProjectSession = {
 	members<K extends ProjectMemberKind>(kind: K): ProjectMemberRef<K>[];
 	subscribeInventory(listener: () => void): () => void;
 	snapshot(): Promise<Result<ProjectSnapshot, CollaborationError>>;
+	capturePublication(): Promise<PublicationCapture>;
 	put(
 		input: ProjectInput | ProjectInput[],
 		options?: { message?: string }
@@ -1232,9 +1224,9 @@ export async function openProjectSession(
 				);
 				if (error) throw new Error(error.message);
 			}
-			const publisher = {
+			return {
 				name: project.name,
-				async capture() {
+				async capturePublication() {
 					await network.requirePublisher(historyHandle.url);
 					if (closed || closePromise) throw new Error('The project session is closing.');
 					const projectId = projectNamespace(historyHandle.url);
@@ -1257,11 +1249,7 @@ export async function openProjectSession(
 						expectedDigest: publicationDigest(pin),
 						snapshot: sourceSnapshot(source)
 					};
-				}
-			};
-			publishers.add(publisher);
-			return {
-				name: project.name,
+				},
 				rootUrl: graph.projectHandle.url,
 				historyUrl: lockId,
 				setCloud: (enabled: boolean) => network.setCloud(historyHandle, enabled),
@@ -1490,7 +1478,6 @@ export async function openProjectSession(
 							CollaborationError.SynchronizationFailed({ project: project.name, cause })
 					}),
 				close: async () => {
-					publishers.delete(publisher);
 					if (closePromise) return closePromise;
 					if (closed) return { data: undefined, error: null };
 					stopWatching?.();
@@ -1717,6 +1704,9 @@ function createHistoricalProjectSession({
 			return () => historyHandle.off('change', notify);
 		},
 		createCheckpoint: () => readOnly<ProjectCheckpointId>(),
+		capturePublication: async () => {
+			throw new Error('Open the current project to publish rules.');
+		},
 		forkFromCheckpoint: (checkpointId, name) =>
 			tryAsync({
 				try: () =>

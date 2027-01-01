@@ -169,8 +169,7 @@ test('rules retry pins the original checkpoint, survives reload and reuses artwo
 		expect(new Set(hands.flat()).size).toBe(cards * 2);
 	}
 	await play(first, 'Original', 5);
-	// Joining the invitation must not grant access to the designer's
-	// publication receipt or the private raster endpoint, even with known IDs.
+	// Participants can read the published artwork but not the designer's receipt.
 	const status = `/app/api/playtests/rules/${submissionId}`;
 	const ready = await page.request.get(status);
 	await expect(ready).toBeOK();
@@ -183,8 +182,8 @@ test('rules retry pins the original checkpoint, survives reload and reuses artwo
 		next.entries.every((entry) => !entry.part && /^[a-f0-9]{64}$/.test(entry.digest ?? ''))
 	).toBe(true);
 	const face = next.entries.find((entry) => entry.side === 'front')!;
-	const art = `/app/api/internal/rules/art/${face.digest}?publicationId=${submissionId}`;
-	expect((await guest.request.get(art)).status()).toBe(404);
+	const art = `/app/api/playtests/${new URL(first).pathname.split('/').pop()}/assets/${face.digest}`;
+	await expect(await guest.request.get(art)).toBeOK();
 	const links = page.getByLabel('Playtest invite link');
 	await expect(links).toHaveCount(2, { timeout: 90_000 });
 	const second = await links.first().inputValue();

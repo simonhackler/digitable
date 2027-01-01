@@ -223,28 +223,6 @@ describe('projection and next-request budgets', () => {
 		assert.throws(() => validateExecution(value, facts));
 	});
 
-	test('charges repeated public faces for every seat', () => {
-		const { nodes, value, facts } = fixture(20);
-		nodes.copy.faceUp = true;
-		facts.setup.art.ace.front = 'a'.repeat(2 * 1024 * 1024);
-		assert.throws(() => validateExecution(value, facts));
-		nodes.copy.faceUp = false;
-		validateExecution(value, facts);
-	});
-
-	test('charges a shared face once per visible instance within a seat', () => {
-		const { nodes, value, facts } = fixture();
-		facts.setup.art.ace.front = 'a'.repeat(2 * 1024 * 1024);
-		for (const id of ['one', 'two', 'three']) {
-			nodes[id] = card(id);
-			nodes.hand.container!.children.push(id);
-		}
-		validateExecution(value, facts);
-		nodes.four = card('four');
-		nodes.hand.container!.children.push('four');
-		assert.throws(() => validateExecution(value, facts));
-	});
-
 	test('a valid result frame must still fit inside the next runner envelope', () => {
 		const { state, value, facts } = fixture();
 		const deep = '['.repeat(60) + '0' + ']'.repeat(60);

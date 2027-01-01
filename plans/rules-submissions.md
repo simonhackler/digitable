@@ -88,16 +88,17 @@ Store normalized art privately by digest in S3. Keep the immutable manifest,
 sanitized setup, art references and player limits once per publication.
 Replace `private_room.rules` with a publication reference after
 backfill. Commit bundle, publication, room, membership and ready status in one
-transaction after verifying any external objects. The invite page selects
-only public metadata and layout; faces travel through seat views.
+transaction after verifying any external objects.
 
 The [game server lookup](../packages/db/src/private-rooms.ts) resolves the
 invitation and room together. Load and verify the pinned publication at room
-creation, request manifest-bound rasters from the app's private artifact
-reader, keep verified bytes in a bounded read-only cache and pass only the
-bundle and required state to execution. No bucket credentials in the game
-server, no storage access in the broker and no shared artifact directory
-mounted in a sandbox.
+creation and recovery. Pass only the bundle and required state to execution.
+
+The room page gives participants the sanitized layout and the unique image
+digests from the verified manifest. The browser starts fetching the WebPs
+in the lobby and shares one Pixi texture per digest on demand. Colyseus sends
+each visible component's back ID and filters the mapping from card alias to
+front ID by seat. Artwork itself is shared across seats.
 
 ## Local transport
 
@@ -153,16 +154,17 @@ slot before staging inputs. Bound pending connections and bytes; never queue
 live moves behind builds. Enforce owner and match quotas in the authenticated
 callers and global limits independently in the broker.
 
-| Operation                 | JSON input                                       | Binary attachment                        | Success                           |
-| ------------------------- | ------------------------------------------------ | ---------------------------------------- | --------------------------------- |
-| `build`                   | File list with normalized paths and byte lengths | Concatenated UTF-8 sources in list order | Bundle attachment only            |
-| `image`                   | Expected raster dimensions                       | One static WebP                          | Normalized raster attachment only |
-| `preflight`, `initialize` | `{ table, numPlayers, seed }`                    | Pinned bundle                            | `Execution`                       |
-| `move`                    | `{ checkpoint, submission }`                     | Pinned bundle                            | `Execution` or JSON `null`        |
-| `restore`                 | `{ checkpoint }`                                 | Pinned bundle                            | `Execution`                       |
+| Operation                 | JSON input                    | Binary attachment                               | Success                           |
+| ------------------------- | ----------------------------- | ----------------------------------------------- | --------------------------------- |
+| `build`                   | `{ gameBytes, setupBytes }`   | UTF-8 `game.ts` then `setup/setup.generated.ts` | Bundle attachment only            |
+| `image`                   | Expected raster dimensions    | One static WebP                                 | Normalized raster attachment only |
+| `preflight`, `initialize` | `{ table, numPlayers, seed }` | Pinned bundle                                   | `Execution`                       |
+| `move`                    | `{ checkpoint, submission }`  | Pinned bundle                                   | `Execution` or JSON `null`        |
+| `restore`                 | `{ checkpoint }`              | Pinned bundle                                   | `Execution`                       |
 
 Use the [job and execution limits](rules-sandbox.md#3-isolate-jobs-on-the-production-machine).
-Cap file-list JSON at 64 KiB and image metadata at 1 KiB. For `image`, cap
+Cap build and image metadata at 1 KiB. Both source lengths must be positive,
+sum to the attachment length and delimit valid UTF-8. For `image`, cap
 compressed input and normalized output at 4 MiB each, dimensions at
 2048 × 2048 and the publication at 32 megapixels. The isolated decoder
 accepts only static WebP, including for legacy backfill. Verify dimensions
@@ -199,7 +201,7 @@ Room → players   one filtered patch per seat at revision 18; retire the draw o
 Room → sender    rules:accepted { revision: 17, id: "c7130efae42136b4ada7ab6ea67089ae", committedRevision: 18 }
 ```
 
-The drawing player receives a private card alias and face; observers see the
+The drawing player receives a private card alias and face ID; observers see the
 pile shrink. The client supplies neither seat, move arguments nor permission
 to act on an older revision.
 
