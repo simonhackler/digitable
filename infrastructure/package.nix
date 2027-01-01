@@ -43,14 +43,23 @@
       chmod -R u+w "$out"
       cd "$out"
       bun install --ignore-scripts --frozen-lockfile ${lib.optionalString production "--production"}
-      ${lib.optionalString (!production) "(cd svgedit && bun install --ignore-scripts --frozen-lockfile)"}
       # Bun races when hoisting fallback versions and linking transitive CLIs.
-      # Keep the declared dependency links and the workspaces' own .bin directories.
-      rm -rf node_modules/.bun/node_modules
+      # Retain only the runtime lookups needed by Drizzle and Colyseus.
       find node_modules/.bun -type d -name .bin -prune -exec rm -rf {} +
+      ${
+        if production
+        then ''
+          find node_modules/.bun/node_modules -type l \
+            ! -name pg ! -name drizzle-orm ! -path '*/@colyseus/better-call' -delete
+        ''
+        else ''
+          (cd svgedit && bun install --ignore-scripts --frozen-lockfile)
+          rm -rf node_modules/.bun/node_modules
+        ''
+      }
     '';
   buildDeps = dependencies false "sha256-R1n1gY/K50b20oh+sfljEFYF3vjgrb/QmQDuCA0azNA=";
-  runtimeDeps = dependencies true "sha256-d7YIXgQ6qo0/zNXDmGD5IPEuFYmZWKwzDHmp65FqaeQ=";
+  runtimeDeps = dependencies true "sha256-+i+l/FVwcDBw8URpF8ILz2FzLNzbxK4pE55sv8SAHoQ=";
 in
   assert lib.assertMsg (manifest.packageManager == "bun@${bun.version}") "Update the deployment Bun pin to ${manifest.packageManager}";
     pkgs.stdenvNoCC.mkDerivation {
