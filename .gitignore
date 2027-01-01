@@ -38,7 +38,6 @@ storybook-static
 .devmode.json
 .devenv
 
-# Nix VM artifacts
-infrastructure/nix/result
-infrastructure/nix/*.qcow2
+# NixOS installer identity
+infrastructure/studio.age
 result

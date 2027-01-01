@@ -52,8 +52,11 @@ const sockets = new WebSocketServer({ noServer: true });
 const listener = new WebSocketListenerAdapter(sockets, {
 	audience: { serviceName: new URL(origin).host }
 });
+const storage = new SQLiteStorageAdapter(join(dataDir, 'repo.sqlite'));
+// Open the lazy SQLite worker before accepting connections, even on an empty install.
+await storage.loadMany([]);
 const backend = new SubductionBackend({
-	storage: new SQLiteStorageAdapter(join(dataDir, 'repo.sqlite')),
+	storage,
 	signer: Subduction.createMemorySigner(readFileSync(identity)),
 	syncPolicy(document, peer) {
 		const connection = peers.get(peer);

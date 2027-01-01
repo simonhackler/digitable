@@ -1,6 +1,6 @@
 # Hosted rules sandbox
 
-**Decision: run on the existing `studio-prod` machine.** Verify isolation
+**Decision: run on the existing `studio` machine.** Verify isolation
 before enabling [Automerge checkpoint publication](rules-publication.md). The first milestone is a
 production-equivalent NixOS test that builds and plays Crazy Eights, rejects
 hostile fixtures and proves another match stays usable. Immutable publication,
@@ -134,8 +134,8 @@ private inspection, Peek, Switch and the original draft.
 
 ### 3. Isolate jobs on the production machine
 
-Add a NixOS module alongside [the existing services](../infrastructure/nix/hosts/studio.nix)
-and import it in `studio-prod` and the integration VM. Pin [gVisor `runsc`
+Add a NixOS module alongside [the existing services](../infrastructure/services.nix)
+and import it in `studio` and the integration VM. Pin [gVisor `runsc`
 with `systrap`](https://gvisor.dev/docs/architecture_guide/platforms/), the
 minimal root filesystems and broker in the flake. No nested VM or extra
 machine is required. The host kernel, gVisor and local supervisor are trusted;
@@ -143,7 +143,7 @@ a host compromise would also affect the app and DB. Protect local services
 and bound **aggregate** contention before running any uploaded code.
 
 ```text
-studio-prod
+studio
   system.slice     Caddy, PostgreSQL, app, game-server, studio, sync-server
   rules.slice      rules-broker.service (Unix sockets only)
     rules-publish.slice   bounded build, image and preflight jobs
@@ -203,8 +203,7 @@ Reserve that capacity plus headroom first. Set `MemoryHigh`, `MemoryMax`,
 enforce smaller child budgets so publishing cannot consume play capacity.
 Include broker buffers and tmpfs in the budget. Start with one publication
 slot and two play slots **only if** they fit. At the proposed ceilings those
-jobs alone need 1.5 GiB and 1.5 CPUs; the [2 GiB development VM](../infrastructure/nix/hosts/studio-vm.nix)
-is not a sizing estimate. Configure a separate integration VM profile. Refuse
+jobs alone need 1.5 GiB and 1.5 CPUs. Configure a separate integration VM profile. Refuse
 an undersized configuration rather than borrowing from production services.
 Limit concurrent jobs, request rate and queued bytes per publisher and
 globally; reject excess work before spawning. Charge failed attempts too.
@@ -346,7 +345,7 @@ fresh offers. Reject stale offers and test a crash between write and broadcast.
 
 - Run the production profile on a capable CI runner. Verify rootless `runsc`,
   delegated cgroup limits and job cleanup on the deployed kernel. Record
-  actual CPU, RAM, disk and baseline service load on `studio-prod`.
+  actual CPU, RAM, disk and baseline service load on `studio`.
 - Measure one-shot execution at pilot concurrency against the 1 s move budget.
   If it misses, revisit worker lifetime explicitly and repeat the isolation
   and recovery gates before changing it.

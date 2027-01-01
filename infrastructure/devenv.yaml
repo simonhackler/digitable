@@ -1,0 +1,15 @@
+inputs:
+  nixpkgs:
+    url: github:NixOS/nixpkgs/nixos-26.11
+  bun-nixpkgs:
+    url: github:NixOS/nixpkgs/b86751bc4085f48661017fa226dee99fab6c651b
+  disko:
+    url: github:nix-community/disko
+    inputs:
+      nixpkgs:
+        follows: nixpkgs
+  sops-nix:
+    url: github:Mic92/sops-nix
+    inputs:
+      nixpkgs:
+        follows: nixpkgs
