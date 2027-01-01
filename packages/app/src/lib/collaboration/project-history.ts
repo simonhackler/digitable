@@ -87,8 +87,15 @@ export async function recordProjectCheckpoint(
 			const history = historyHandle.doc();
 			assert(history, 'The project history is unavailable while checkpointing.');
 			const match = history.checkpoints[checkpoint.id];
-			if (match && match.branchId === branchId && sameCheckpointState(match, checkpoint))
+			if (match) {
+				assert(
+					match.id === checkpoint.id &&
+						match.branchId === branchId &&
+						sameCheckpointState(match, checkpoint),
+					'The recorded checkpoint descriptor changed.'
+				);
 				return match.id;
+			}
 			// Older manifests may have non-deterministic IDs.
 			const branch = branchCheckpoints(history, branchId);
 			const existing = branch.find((candidate) => sameCheckpointState(candidate, checkpoint));
@@ -491,6 +498,9 @@ function sameCheckpointState(left: ProjectCheckpoint, right: ProjectCheckpoint):
 			const rightMember = right.members[id];
 			return (
 				!!rightMember &&
+				leftMember.kind === rightMember.kind &&
+				leftMember.componentId === rightMember.componentId &&
+				leftMember.hash === rightMember.hash &&
 				leftMember.url === rightMember.url &&
 				leftMember.path === rightMember.path &&
 				sameHeads(leftMember.heads, rightMember.heads)

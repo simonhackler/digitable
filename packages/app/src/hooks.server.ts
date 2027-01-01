@@ -2,13 +2,20 @@ import { building } from '$app/environment';
 import { resolve as resolvePath } from '$app/paths';
 import { svelteKitHandler } from 'better-auth/svelte-kit';
 import { trace, SpanStatusCode } from '@opentelemetry/api';
-import { redirect, type Handle, type HandleServerError } from '@sveltejs/kit';
+import { redirect, type Handle, type HandleServerError, type ServerInit } from '@sveltejs/kit';
 import { getMissingCurrentPolicies } from '@svg-table/db/policies';
 
 import { auth } from '$lib/server/auth';
 import { logError, logInfo, toError } from '$lib/server/otel-log';
 
 const APP_BASE = '/app';
+
+export const init: ServerInit = async () => {
+	if (building || process.env.RULES_ENABLED !== '1' || !process.env.DATABASE_URL) return;
+
+	const { startConsumer } = await import('$lib/server/rules/consumer');
+	startConsumer();
+};
 
 const publicPathPrefixes = [
 	`${APP_BASE}/api/auth`,

@@ -212,7 +212,7 @@ export async function listProjectImageFiles(fileSystem: FsDir, projectName: stri
 	return images.sort((a, b) => a.localeCompare(b));
 }
 
-function spreadsheetDataFromCsv(
+export function spreadsheetDataFromCsv(
 	svgData: Map<string, ColumnWithData>,
 	csvData: { header: string[]; data: string[][] }
 ): SpreadsheetData {

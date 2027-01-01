@@ -7,14 +7,36 @@ on:
     branches: [main, develop]
 
 jobs:
+  rules-sandbox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - &require-kvm
+        name: Require KVM
+        run: |
+          test -c /dev/kvm
+          sudo chmod 0666 /dev/kvm
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+            max-jobs = 2
+      - name: Test rules isolation and hosted execution
+        run: nix build -L --no-link "git+file://$PWD?dir=infrastructure/nix&submodules=1#rules-sandbox"
+
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
         with:
           submodules: recursive
+
+      - *require-kvm
 
       - name: Install Nix
         uses: cachix/install-nix-action@v31
@@ -30,11 +52,12 @@ jobs:
       - name: Install dependencies
         run: devenv shell -- bun install --frozen-lockfile
 
-      - name: Start services
+      - name: Start services with hosted rules
         run: |
           sudo -v
           devenv up -d
-          devenv processes wait --timeout 300
+          devenv processes wait --timeout 900
+          test "$(devenv shell -- printenv RULES_ENABLED)" = 1
 
       # Use the running stack. `devenv test` would try to start it again
       # after running the enterTest tasks.
@@ -44,11 +67,20 @@ jobs:
       - name: Check formatting
         run: git diff --exit-code -- . ':!projects/'
 
+      - name: Check freeform invitations and API access with hosted rules disabled
+        run: |
+          devenv processes down
+          export DEV_RULES=false
+          devenv up -d app
+          devenv processes wait --timeout 300
+          test "$(devenv shell -- printenv RULES_ENABLED)" = 0
+          devenv shell -- bun run playwright test e2e/rules-{publication,submissions}.test.ts --reporter=list
+
       - name: Show process logs on failure
         if: failure()
         run: |
           devenv processes list || true
-          for process in postgres garage studio app docs game-server sync-server proxy; do
+          for process in postgres garage studio app docs game-server sync-server proxy rules; do
             devenv processes logs "$process" --lines 100 || true
           done
 

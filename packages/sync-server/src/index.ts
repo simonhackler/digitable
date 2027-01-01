@@ -9,6 +9,8 @@ import { WebSocketListenerAdapter } from '@automerge/automerge-repo-subduction-n
 import { SQLiteStorageAdapter } from '@automerge/automerge-repo-subduction-storage-sqlite';
 import { Pool } from 'pg';
 import { WebSocket, WebSocketServer } from 'ws';
+import type { AutomergeUrl } from '@automerge/automerge-repo';
+import { exportHandler } from './export.js';
 
 const port = Number(process.env.PORT ?? '3030');
 const dataDir = process.env.AUTOMERGE_DATA_DIR ?? 'automerge-sync-data';
@@ -52,8 +54,9 @@ const sockets = new WebSocketServer({ noServer: true });
 const listener = new WebSocketListenerAdapter(sockets, {
 	audience: { serviceName: new URL(origin).host }
 });
+const filename = join(dataDir, 'repo.sqlite');
 const backend = new SubductionBackend({
-	storage: new SQLiteStorageAdapter(join(dataDir, 'repo.sqlite')),
+	storage: new SQLiteStorageAdapter(filename),
 	signer: Subduction.createMemorySigner(readFileSync(identity)),
 	syncPolicy(document, peer) {
 		const connection = peers.get(peer);
@@ -86,7 +89,15 @@ const backend = new SubductionBackend({
 	]
 });
 
-const server = createServer((_, response) => response.writeHead(404).end());
+const server = createServer(
+	exportHandler(filename, process.env.RULES_INTERNAL_TOKEN, async (project, user) => {
+		const result = await db.query<{ history_url: AutomergeUrl }>(
+			'SELECT history_url FROM project WHERE id = $1 AND owner_id = $2 AND disabled_at IS NULL',
+			[project, user]
+		);
+		return result.rows[0]?.history_url;
+	})
+);
 server.on('upgrade', (request, socket, head) => {
 	socket.on('error', () => socket.destroy());
 	const url = URL.parse(request.url ?? '/', 'http://localhost');

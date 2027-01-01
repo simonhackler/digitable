@@ -8,25 +8,32 @@
 	import { zod4 } from 'sveltekit-superforms/adapters';
 	import z from 'zod';
 	import type { PlayMode } from '$lib/playtests/rules-publication';
-	import { games } from '@svg-table/table/games';
 
 	interface Props {
 		title: string;
 		actionName: string;
 		creatingName: string;
 		publication?: boolean;
-		onSubmit: (name: string, password: string | undefined, mode: PlayMode, gameId: string) => void;
+		disabled?: boolean;
+		rules?: { message: string; ready: boolean };
+		onCheckRules?: () => void;
+		onSubmit: (name: string, password: string | undefined, mode: PlayMode) => void;
 	}
 	const {
 		onSubmit: createRoom,
 		title,
 		actionName,
 		creatingName,
-		publication = false
+		publication = false,
+		disabled = false,
+		onCheckRules,
+		rules
 	}: Props = $props();
 	let mode = $state<PlayMode>('freeform');
-	const registered = Object.entries(games);
-	let gameId = $state(registered[0][0]);
+	let creating = $state(false);
+	const blocked = $derived(
+		disabled || creating || (mode === 'rules' && (!publication || !rules?.ready))
+	);
 	const createRoomSchema = z.object({
 		name: z.string().min(3).max(40),
 		password: z.string().max(32).optional()
@@ -35,9 +42,10 @@
 		SPA: true,
 		validators: zod4(createRoomSchema),
 		onUpdate({ form }) {
-			if (form.valid) {
+			if (form.valid && !blocked) {
 				creating = true;
-				createRoom($formData.name, $formData.password, mode, gameId);
+				createRoom($formData.name, $formData.password, mode);
+				$formData.password = '';
 				mode = 'freeform';
 				creating = false;
 				open = false;
@@ -45,14 +53,21 @@
 		}
 	});
 	const { form: formData, enhance } = form;
-	let creating = $state(false);
 	let open = $state(false);
 </script>
 
-<Dialog.Root bind:open>
+<Dialog.Root
+	bind:open
+	onOpenChange={(value) => {
+		if (!value) {
+			mode = 'freeform';
+			$formData.password = '';
+		}
+	}}
+>
 	<Dialog.Trigger>
 		{#snippet child({ props })}
-			<Button {...props} class="self-start" disabled={creating}>
+			<Button {...props} class="self-start" disabled={creating || disabled}>
 				{creating ? creatingName : actionName}
 			</Button>
 		{/snippet}
@@ -76,7 +91,12 @@
 				<Form.Control>
 					{#snippet children({ props })}
 						<Form.Label>Password</Form.Label>
-						<Input {...props} bind:value={$formData.password} />
+						<Input
+							{...props}
+							type="password"
+							autocomplete="new-password"
+							bind:value={$formData.password}
+						/>
 					{/snippet}
 				</Form.Control>
 				<Form.FieldErrors />
@@ -84,26 +104,24 @@
 			{#if publication}
 				<label class="grid gap-2 text-sm font-medium">
 					Play mode
-					<select class="border-input bg-background h-9 rounded-md border px-3" bind:value={mode}>
+					<select
+						class="border-input bg-background h-9 rounded-md border px-3"
+						bind:value={mode}
+						onchange={(event) => {
+							if (event.currentTarget.value === 'rules') onCheckRules?.();
+						}}
+					>
 						<option value="freeform">Freeform</option>
 						<option value="rules">Rules-based</option>
 					</select>
 				</label>
 				{#if mode === 'rules'}
-					<label class="grid gap-2 text-sm font-medium">
-						Rules game
-						<select
-							class="border-input bg-background h-9 rounded-md border px-3"
-							bind:value={gameId}
-						>
-							{#each registered as [id, game] (id)}
-								<option value={id}>{game.label}</option>
-							{/each}
-						</select>
-					</label>
+					<p class="text-muted-foreground text-sm" aria-live="polite">
+						{rules?.message ?? 'Checking rules…'}
+					</p>
 					<p class="text-muted-foreground text-sm">
-						Multiplayer uses the selected server rules with this project's setup. To play your
-						edited rules locally, choose Play game in Code Flow.
+						Publish the working revision. Enable cloud sync in Share project and keep this tab open
+						until the build is queued.
 					</p>
 				{/if}
 			{/if}
@@ -113,7 +131,7 @@
 						<Button {...props} variant="outline" disabled={creating}>Cancel</Button>
 					{/snippet}
 				</Dialog.Close>
-				<Button type="submit" disabled={creating}>
+				<Button type="submit" disabled={blocked}>
 					{creating ? creatingName : actionName}
 				</Button>
 			</Dialog.Footer>

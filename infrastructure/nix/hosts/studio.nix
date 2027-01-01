@@ -55,6 +55,18 @@
   studioSecretServiceConfig = lib.optionalAttrs enableAppSecrets {
     EnvironmentFile = config.sops.templates."studio.env".path;
   };
+  rulesExec = command:
+    if config.services.digitable-rules.enable
+    then "${pkgs.writeShellScript "with-rules-token" ''
+      set -eu
+      read -r RULES_INTERNAL_TOKEN < "$CREDENTIALS_DIRECTORY/rules-token"
+      export RULES_INTERNAL_TOKEN
+      exec ${command}
+    ''}"
+    else command;
+  internalEnvironment = {
+    RULES_ENABLED = lib.mkDefault "0";
+  };
   mkNodeService = {
     description,
     port,
@@ -96,6 +108,7 @@
 in {
   imports = [
     (modulesPath + "/profiles/qemu-guest.nix")
+    ../modules/rules.nix
   ];
 
   sops = lib.mkIf enableAppSecrets {
@@ -130,8 +143,6 @@ in {
   networking.useDHCP = lib.mkDefault true;
   system.stateVersion = "25.11";
 
-  nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
-
   nix.settings.experimental-features = ["nix-command" "flakes"];
 
   boot.loader.systemd-boot.enable = true;
@@ -159,7 +170,18 @@ in {
     ];
 
     authentication = lib.mkOverride 10 ''
-      local all all trust
+      local all postgres peer map=admin
+      local ${databaseName} ${databaseUser} peer map=studio
+      local all all reject
+    '';
+    identMap = ''
+      admin postgres postgres
+      admin root postgres
+      studio db-migrate ${databaseUser}
+      studio studio ${databaseUser}
+      studio app ${databaseUser}
+      studio sync-server ${databaseUser}
+      studio game-server ${databaseUser}
     '';
   };
 
@@ -173,6 +195,15 @@ in {
         ${caddySiteAddress}.extraConfig = ''
           encode zstd gzip
 
+          @publication path /app/api/playtests/rules /app/api/playtests/rules/
+          request_body @publication {
+            max_size 4096
+          }
+          @artwork path /app/api/playtests/rules/artwork /app/api/playtests/rules/artwork/
+          request_body @artwork {
+            max_size 9437184
+          }
+
           handle /app/sync {
             forward_auth 127.0.0.1:${toString appPort} {
               uri /app/api/sync-auth
@@ -184,6 +215,13 @@ in {
           }
 
           handle /app* {
+            @internal path /app/api/internal /app/api/internal/*
+            respond @internal 404
+            @compressedRules {
+              path /app/api/playtests/rules /app/api/playtests/rules/*
+              header Content-Encoding *
+            }
+            respond @compressedRules 415
             reverse_proxy 127.0.0.1:${toString appPort}
           }
 
@@ -211,9 +249,10 @@ in {
 
   systemd.services.db-migrate = {
     description = "Digitable database migrations";
+    path = [pkgs.nodejs];
     wantedBy = ["multi-user.target"];
-    after = ["postgresql.service"];
-    wants = ["postgresql.service"];
+    after = ["postgresql.target"];
+    requires = ["postgresql.target"];
     before = ["studio.service" "app.service"];
 
     environment = {
@@ -223,6 +262,8 @@ in {
 
     serviceConfig = {
       Type = "oneshot";
+      DynamicUser = true;
+      User = "db-migrate";
       WorkingDirectory = "${studioPackage}/packages/db";
       ExecStart = "${bunPackage}/bin/bun run db:migrate";
       RemainAfterExit = true;
@@ -250,9 +291,15 @@ in {
     description = "Digitable App";
     port = appPort;
     workingDirectory = "${studioPackage}/packages/app";
-    extraServiceConfig = appSecretServiceConfig;
+    extraServiceConfig =
+      appSecretServiceConfig
+      // {
+        ExecStart = rulesExec "${pkgs.nodejs}/bin/node build";
+      };
     extraEnvironment =
-      {
+      internalEnvironment
+      // {
+        RULES_SYNC_URL = "http://127.0.0.1:${toString syncServerPort}";
         BETTER_AUTH_URL = "${studioOrigin}/app";
         OTEL_SERVICE_NAME = "digitable-app";
         OTEL_SERVICE_VERSION = tracewayAppVersion;
@@ -274,9 +321,11 @@ in {
     description = "Digitable Game Server";
     port = gameServerPort;
     workingDirectory = "${studioPackage}/packages/game-server";
-    extraEnvironment = {
-      BETTER_AUTH_URL = "${studioOrigin}/app";
-    };
+    extraEnvironment =
+      internalEnvironment
+      // {
+        BETTER_AUTH_URL = "${studioOrigin}/app";
+      };
     extraServiceConfig = {
       ExecStart = "${studioPackage}/packages/game-server/node_modules/.bin/tsx src/index.ts";
     };
@@ -286,12 +335,14 @@ in {
     description = "Digitable Automerge Sync Server";
     port = syncServerPort;
     workingDirectory = "${studioPackage}/packages/sync-server";
-    extraEnvironment = {
-      AUTOMERGE_DATA_DIR = "/var/lib/automerge-sync";
-      AUTOMERGE_SYNC_ORIGIN = studioOrigin;
-    };
+    extraEnvironment =
+      internalEnvironment
+      // {
+        AUTOMERGE_DATA_DIR = "/var/lib/automerge-sync";
+        AUTOMERGE_SYNC_ORIGIN = studioOrigin;
+      };
     extraServiceConfig = {
-      ExecStart = "${pkgs.nodejs}/bin/node build/src/index.js";
+      ExecStart = rulesExec "${studioPackage}/packages/sync-server/node_modules/.bin/tsx src/index.ts";
       StateDirectory = "automerge-sync";
     };
   };

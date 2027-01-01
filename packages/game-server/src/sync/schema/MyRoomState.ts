@@ -185,11 +185,12 @@ export class Player extends Schema {
 	}
 }
 
-export class Artwork extends Schema {
-	@type('string') url: string;
-	constructor(url = '') {
+// The asset catalog is shared, but only authorized seats see this association.
+export class Face extends Schema {
+	@type('string') assetId: string;
+	constructor(assetId = '') {
 		super();
-		this.url = url;
+		this.assetId = assetId;
 	}
 }
 
@@ -222,8 +223,7 @@ export class BoardGameRoomState extends Schema {
 	@view() @type({ map: LayoutNode }) positions: MapSchema<LayoutNode>;
 	@view() @type({ map: Flippable }) flippable: MapSchema<Flippable>;
 	@view() @type({ map: Seat }) seats = new MapSchema<Seat>();
-	@view() @type({ map: Artwork }) faces = new MapSchema<Artwork>();
-	@view() @type({ map: Artwork }) backs = new MapSchema<Artwork>();
+	@view() @type({ map: Face }) faces = new MapSchema<Face>();
 	@type({ map: Stack }) stacks: MapSchema<Stack>;
 	@type({ map: Player }) players: MapSchema<Player>;
 	@type({ map: Stroke }) strokes: MapSchema<Stroke>;

@@ -13,6 +13,7 @@
 		setPlaytestReconnectToken
 	} from '$lib/play/playtest-room-helpers';
 	import type { PlayRoom } from '$lib/play/room-types';
+	import { preloadArtwork, type RulesBoard } from '$lib/play/rules-session';
 	import { importPlaytestProject, playtestImportFolderName } from '$lib/playtests/project-transfer';
 	import { Client, getStateCallbacks } from '@colyseus/sdk';
 	import type { BoardGameRoomState } from 'boardgame-server/src/sync/schema/MyRoomState';
@@ -29,11 +30,13 @@
 
 	let { data }: PageProps = $props();
 	let status = $state('Joining room...');
+	let unavailable = $state(false);
 	let failure = $state<string | null>(null);
 	let room = $state<PlayRoom | null>(null);
 	let roomName = $state('Room');
 	let phase = $state<'lobby' | 'playing'>('lobby');
 	let players = $state<LobbyPlayer[]>([]);
+	let rulesLayout = $state.raw<RulesBoard>();
 	let importedPlaytest = $state<{
 		projectName: string;
 		fileSystem: FsDir;
@@ -80,7 +83,7 @@
 						}...`
 					: 'Waiting for everyone to ready up...';
 		}
-		void enterPlayIfReady();
+		enterPlayIfReady();
 	}
 
 	async function connectRoom() {
@@ -109,6 +112,9 @@
 		}
 
 		room = playRoom;
+		playRoom.onMessage('rules:unavailable', () => {
+			unavailable = true;
+		});
 		setPlaytestReconnectToken(data.privateRoomId, data.roomId, playRoom.reconnectionToken);
 		const callbacks = getStateCallbacks(playRoom);
 		callbacks(playRoom.state).onChange(() => refreshLobbyState(playRoom));
@@ -120,7 +126,17 @@
 		refreshLobbyState(playRoom);
 	}
 
-	async function importProject() {
+	async function loadBoard() {
+		const layout = data.rulesLayout;
+		if (layout) {
+			rulesLayout = {
+				table: layout.table,
+				customTableSvg: null,
+				background: layout.background,
+				images: preloadArtwork(data.playtestId, layout.assets)
+			};
+			return;
+		}
 		const fsDir = await OPFSAdapter.create();
 		const folderName = playtestImportFolderName(data.projectName, data.playtestId);
 		status = 'Saving playtest locally...';
@@ -130,18 +146,18 @@
 			projectName: folderName,
 			fileSystem: fsDir
 		};
-		await enterPlayIfReady();
+		enterPlayIfReady();
 	}
 
-	async function enterPlayIfReady() {
-		if (playReady || !room || (!data.rulesLayout && !importedPlaytest) || phase !== 'playing')
-			return;
+	function enterPlayIfReady() {
+		if (playReady || !room || (!rulesLayout && !importedPlaytest) || phase !== 'playing') return;
 
 		setPlaytestReconnectToken(data.privateRoomId, data.roomId, room.reconnectionToken);
 		playReady = true;
 	}
 
 	function readyUp() {
+		unavailable = false;
 		room?.send('cmd', { commandType: 'ready', payload: {} });
 	}
 
@@ -157,7 +173,7 @@
 
 	onMount(async () => {
 		try {
-			await Promise.all([connectRoom(), data.rulesLayout ? undefined : importProject()]);
+			await Promise.all([loadBoard(), connectRoom()]);
 		} catch (error) {
 			clearPlaytestRoomPassword(data.privateRoomId, data.roomId);
 			failure = error instanceof Error ? error.message : 'Could not join room';
@@ -176,7 +192,7 @@
 	<PlaySurface
 		projectName={importedPlaytest?.projectName ?? data.projectName}
 		fileSystem={importedPlaytest?.fileSystem}
-		rulesLayout={data.rulesLayout}
+		{rulesLayout}
 		roomConnection={privatePlaytestConnection(data.privateRoomId, data.roomId, room)}
 		playtestFeedback={{ playtestId: data.playtestId }}
 		{e2e}
@@ -198,6 +214,11 @@
 				</p>
 			</header>
 
+			{#if unavailable}
+				<p class="text-destructive text-sm" role="alert">
+					Rules could not start. Ready up again to retry.
+				</p>
+			{/if}
 			{#if failure}
 				<p class="text-destructive text-sm" role="alert">{failure}</p>
 				<a

@@ -9,6 +9,7 @@
 		"./policies": "./src/policies.ts",
 		"./schema": "./src/schema/index.ts",
 		"./private-rooms": "./src/private-rooms.ts",
+		"./rules": "./src/rules.ts",
 		"./tickets": "./src/tickets.ts"
 	},
 	"scripts": {
@@ -19,6 +20,7 @@
 		"policies:sync": "bun src/sync-policies.ts"
 	},
 	"dependencies": {
+		"@digitable/rules-runtime": "workspace:*",
 		"@svg-table/table": "workspace:*",
 		"dotenv": "17.4.2",
 		"drizzle-kit": "0.31.10",

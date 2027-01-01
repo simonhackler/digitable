@@ -60,7 +60,8 @@ export const load: PageServerLoad = async ({ cookies, locals, params, url }) => 
 		});
 	}
 
-	const playerLimits = playtestPlayerLimitsFromFiles(playtest.files, room.gameId);
+	if (room.legacy || (room.publicationId && !room.limits)) error(503, 'Rules unavailable');
+	const playerLimits = playtestPlayerLimitsFromFiles(playtest.files, room.limits);
 	if (playerLimits.error) {
 		error(400, playerLimits.error.message);
 	}

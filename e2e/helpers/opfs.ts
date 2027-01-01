@@ -107,6 +107,26 @@ export async function openOpfsSeedPage(page: Page) {
 	await page.goto('/app/placeholder.svg');
 }
 
+export async function writeCurrentWorkspaceMarker(page: Page) {
+	await writeOpfsText(
+		page,
+		'/.digitable.json',
+		JSON.stringify({
+			schemaVersion: 1,
+			lastOpenedAppVersion: 'dev',
+			digitableVersion: '0.0.1',
+			updatedAt: '2026-05-16T12:00:00.000Z'
+		})
+	);
+}
+
+export async function seedPixiProject(page: Page, projectSlug: string) {
+	await openOpfsSeedPage(page);
+	await seedProjectFiles(page, projectSlug);
+	await writeCurrentWorkspaceMarker(page);
+	await saveOpfsStoragePreference(page);
+}
+
 export async function seedProjects(
 	page: Page,
 	options?: { projectNames?: string[]; includeFileAssets?: boolean }

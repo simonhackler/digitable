@@ -1,8 +1,9 @@
 import config from '@colyseus/tools';
-import { monitor } from '@colyseus/monitor';
 import { playground } from '@colyseus/playground';
-import { LobbyRoom } from 'colyseus';
+import { LobbyRoom, matchMaker, ServerError } from 'colyseus';
+import { activeMatches, expireMatches } from '@svg-table/db/rules';
 import { createRequire } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
 
 /**
  * Import your Room files
@@ -18,6 +19,48 @@ const requireFromColyseusCore = createRequire(
 const { WebSocketTransport } = requireFromColyseusCore(
 	'@colyseus/ws-transport'
 ) as typeof import('@colyseus/ws-transport');
+
+// Retry failed rooms one at a time without holding up freeform matchmaking.
+async function restoreMatches() {
+	await matchMaker.onReady;
+	let pending: Awaited<ReturnType<typeof activeMatches>> | undefined;
+	for (const wait of [0, 1000, 5000, 15000]) {
+		if (wait) await delay(wait);
+		pending ??= await activeMatches().catch((): undefined => undefined);
+		if (!pending) continue;
+		const failed: typeof pending = [];
+		for (const { roomId, ...options } of pending) {
+			if (matchMaker.getLocalRoomById(roomId)) continue;
+			try {
+				await matchMaker.handleCreateRoom(
+					'private_room',
+					{ ...options, recover: true },
+					undefined,
+					roomId
+				);
+			} catch (error) {
+				if (error instanceof ServerError && error.code === 410) continue;
+				failed.push({ roomId, ...options });
+			}
+		}
+		if (!failed.length) return;
+		pending = failed;
+	}
+	console.error('Rules recovery incomplete', { failed: pending?.length });
+}
+
+async function sweepMatches() {
+	try {
+		for (const { roomId, fence } of await expireMatches()) {
+			const room = matchMaker.getLocalRoomById(roomId);
+			if (room instanceof PrivateCommandRoom) room.expire(fence);
+		}
+	} catch {
+		console.error('Rules match cleanup unavailable');
+	} finally {
+		setTimeout(sweepMatches, 60_000).unref();
+	}
+}
 
 export default config({
 	initializeTransport: (options) => {
@@ -77,18 +120,12 @@ export default config({
 		if (process.env.NODE_ENV !== 'production') {
 			app.use('/', playground());
 		}
-
-		/**
-		 * Use @colyseus/monitor
-		 * It is recommended to protect this route with a password
-		 * Read more: https://docs.colyseus.io/tools/monitor/#restrict-access-to-the-panel-using-a-password
-		 */
-		app.use('/monitor', monitor());
 	},
 
 	beforeListen: () => {
-		/**
-		 * Before before gameServer.listen() is called.
-		 */
+		if (process.env.RULES_ENABLED === '1') {
+			void sweepMatches();
+			void restoreMatches();
+		}
 	}
 });

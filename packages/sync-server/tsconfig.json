@@ -4,6 +4,7 @@
 		"target": "ESNext",
 		"module": "ESNext",
 		"moduleResolution": "bundler",
+		"types": ["node", "svelte"],
 		"strict": true,
 		"skipLibCheck": true,
 		"composite": true

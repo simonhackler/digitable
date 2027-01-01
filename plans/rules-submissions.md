@@ -9,11 +9,13 @@ interface can start a sandbox, and it is local to the execution host.
 ## Designer submission
 
 1. On the [playtest page](../packages/app/src/routes/games/[gameName]/playtests/+page.svelte)
-   capture one project checkpoint and sync it. Send only the server-bound
-   project ID, selected checkpoint ID, expected descriptor digest and optional
-   room password. The digest detects a changed history entry, not authorization.
+   capture one project checkpoint and sync it. Use the existing browser
+   renderer on that snapshot and [stage the artwork](#artwork-staging).
+   The expected descriptor digest detects a changed history entry; it does
+   not authorize access.
 2. `POST /app/api/playtests/rules` with an authenticated same-origin request,
-   a fresh `Idempotency-Key` and JSON `{ projectId, checkpointId, expectedDigest, password? }`.
+   a fresh `Idempotency-Key` and JSON
+   `{ projectId, checkpointId, expectedDigest, artworkId, password? }`.
    Resolve project name and game metadata at the checkpoint. Keep the old
    `POST /app/api/playtests` handler for freeform only after cutover.
 3. Check authentication and admission before buffering. Enforce a 4 KiB wire limit
@@ -23,19 +25,24 @@ interface can start a sandbox, and it is local to the execution host.
    requesting a [verified source pin](rules-publication.md#1-pin-and-authorize-the-source).
    Return a retryable `sync_pending` if exact heads are not yet durable.
    Bound export separately: 64 KiB for `game.json`, 2 MiB of sources, 2 MiB
-   for table and fields, 8 MiB for referenced image bytes combined. Enforce
-   the smaller full-frame execution limit at preflight. Count actual bytes.
-4. The app hashes the password for room access and records the immutable
-   pin with an owner-scoped submission. Return `202 { submissionId }` only once
-   the job is recoverable. A repeated key for the same owner and request
-   returns the same submission; conflicting reuse returns `409`. Use a keyed
+   for table and fields, 32 MiB for referenced source images combined.
+   Cap structured files at 38 MiB, the internal base64 export at 52 MiB and
+   the private archive including build inputs at 64 MiB. Enforce the smaller
+   full-frame execution limit at preflight. Count actual bytes.
+4. Match the staged artwork to the publisher, verified pin and expected
+   slots. Hash the room password and atomically attach the immutable pin
+   and complete staged set to the submission. Return `202 { submissionId }`
+   only once the job can finish with the browser closed. A repeated key for
+   the same owner and request returns the same submission; conflicting reuse
+   returns `409`. Use a keyed
    request fingerprint; never log or persist the cleartext password. Reject
    oversize input with `413`, excess submissions with `429`.
-5. A bounded app-side consumer claims the row with an expiring lease. Run
-   isolated rendering for each uncached set of render inputs and an offline
-   build from that pin. Run sequential `initialize`
-   preflights for each supported player count on the publication budget.
-   Validate outputs as for a real match; discard preflight state and seeds.
+5. A bounded app-side consumer claims the row with an expiring lease. Normalize
+   each new WebP in a separate `image` job and build the rules offline from
+   the pin. Run sequential `initialize` preflights for each supported player
+   count on the publication budget.
+   Validate the state, seat policies and legal actions without creating a
+   room. Discard preflight state and seeds.
    Bind the final transaction to the active lease so a restarted consumer
    cannot publish twice. Bound total publication time and image count, limit
    retries and expire abandoned staging objects.
@@ -46,23 +53,52 @@ interface can start a sandbox, and it is local to the execution host.
    stage/code and optionally a bounded source location, never raw process
    output. Register the feedback import once the invitation exists.
 
-**Storage:** Keep the private Automerge pin separate from the invitation's
+### Artwork staging
+
+`POST /app/api/playtests/rules/artwork` is a separate authenticated,
+same-origin, streaming multipart upload. The 4 KiB publication request
+references the upload by ID. Check publish rights and quotas before accepting
+image bytes. Read a bounded manifest first: `{ projectId, checkpointId,
+expectedDigest, entries }`. Each entry maps a card definition and side
+(`front` or `back`) or the single public background to a WebP part or an
+authorized reference to previously normalized art from this project.
+Multiple slots may share one part. Never accept paths, URLs or bucket keys.
+
+- Limit the manifest to 256 KiB and new WebP bytes to 8 MiB total, 4 MiB
+  per distinct image. Bound part count, header bytes and total wire bytes
+  at the proxy and app. Reject unreferenced parts and duplicate slot keys.
+  Stream to private staging, hashing actual bytes. Recheck access for reused
+  art and enforce the publication's final size and pixel budgets on reuse.
+- Return an opaque `artworkId` only for a complete, immutable upload bound
+  to the publisher, project, checkpoint and descriptor digest. Keep it
+  available across `sync_pending` retries. Expire partial and unclaimed
+  uploads; retain claimed inputs through job recovery.
+- Before queuing, derive the exact slots and allowed dimensions from pinned
+  definitions and setup, including whether a background is expected. Reject
+  missing, extra or mismatched bindings. Check actual dimensions during
+  normalization. Only the normalized digest for each slot enters the final
+  art index. A digest alone never authorizes reuse.
+
+### Storage
+
+Keep the private Automerge pin separate from the invitation's
 [downloadable files](../packages/app/src/lib/server/playtest-storage.ts).
 For v1 store the bounded bundle as opaque PostgreSQL `bytea` keyed by digest.
 Store normalized art privately by digest in S3. Keep the immutable manifest,
 sanitized setup, art references and player limits once per publication.
 Replace `private_room.rules` with a publication reference after
 backfill. Commit bundle, publication, room, membership and ready status in one
-transaction after verifying any external objects. The invite page selects
-only public metadata and layout; faces travel through seat views.
+transaction after verifying any external objects.
 
 The [game server lookup](../packages/db/src/private-rooms.ts) resolves the
 invitation and room together. Load and verify the pinned publication at room
-creation, request manifest-bound rasters from the app's private artifact
-reader, keep verified bytes in a bounded read-only cache and pass only the
-bundle and required state to execution. No bucket credentials in the game
-server, no storage access in the broker and no shared artifact directory
-mounted in a sandbox.
+creation and recovery. Pass only the bundle and required state to execution.
+
+The room page gives participants the sanitized layout and the unique image
+digests from the verified manifest. The browser starts fetching the WebPs
+in the lobby and shares one Pixi texture per digest on demand. Colyseus sends
+each visible component's back ID and filters the mapping from card alias to
+front ID by seat. Artwork itself is shared across seats.
 
 ## Local transport
 
@@ -118,23 +154,25 @@ slot before staging inputs. Bound pending connections and bytes; never queue
 live moves behind builds. Enforce owner and match quotas in the authenticated
 callers and global limits independently in the broker.
 
-| Operation                 | JSON input                                       | Binary attachment                        | Success                           |
-| ------------------------- | ------------------------------------------------ | ---------------------------------------- | --------------------------------- |
-| `build`                   | File list with normalized paths and byte lengths | Concatenated UTF-8 sources in list order | Bundle attachment only            |
-| `image`                   | Render recipe, dimensions, staged input lengths  | Template, row and referenced asset bytes | Normalized raster attachment only |
-| `preflight`, `initialize` | `{ table, numPlayers, seed }`                    | Pinned bundle                            | `Execution`                       |
-| `move`                    | `{ checkpoint, submission }`                     | Pinned bundle                            | `Execution` or JSON `null`        |
-| `restore`                 | `{ checkpoint }`                                 | Pinned bundle                            | `Execution`                       |
+| Operation                 | JSON input                    | Binary attachment                               | Success                           |
+| ------------------------- | ----------------------------- | ----------------------------------------------- | --------------------------------- |
+| `build`                   | `{ gameBytes, setupBytes }`   | UTF-8 `game.ts` then `setup/setup.generated.ts` | Bundle attachment only            |
+| `image`                   | Expected raster dimensions    | One static WebP                                 | Normalized raster attachment only |
+| `preflight`, `initialize` | `{ table, numPlayers, seed }` | Pinned bundle                                   | `Execution`                       |
+| `move`                    | `{ checkpoint, submission }`  | Pinned bundle                                   | `Execution` or JSON `null`        |
+| `restore`                 | `{ checkpoint }`              | Pinned bundle                                   | `Execution`                       |
 
 Use the [job and execution limits](rules-sandbox.md#3-isolate-jobs-on-the-production-machine).
-Cap file-list JSON at 64 KiB and image metadata at 1 KiB. Start with 4 MiB
-per image job input/output, 2048 × 2048 pixels maximum, 32 megapixels per
-publication. The image job renders offline or decodes a legacy raster in
-isolation. Use a fixed recipe enum, not commands or paths. A separate trusted encoder
-reads only validated dimensions and exactly `width × height × 4` bytes.
-Verify dimensions while decoding; charge the publication's
-aggregate work even for failed images. Do not rely on metadata supplied by
-the caller. Keep the image codec and builder out of the Deno runtime image.
+Cap build and image metadata at 1 KiB. Both source lengths must be positive,
+sum to the attachment length and delimit valid UTF-8. For `image`, cap
+compressed input and normalized output at 4 MiB each, dimensions at
+2048 × 2048 and the publication at 32 megapixels. The isolated decoder
+accepts only static WebP, including for legacy backfill. Verify dimensions
+before allocation and reject animation, invalid data and excess output.
+A separate fixed encoder receives only validated dimensions and exactly
+`width × height × 4` RGBA bytes (at most 16 MiB internally), never the
+original file or metadata. Charge failed decodes against the work budget.
+Keep the image codec and builder out of the Deno runtime image.
 
 For execution, the broker verifies the bundle digest, stages the module
 read-only and selects a fixed runner. Pass **only** `u32be(length)` followed
@@ -159,31 +197,80 @@ Room resolves    offers[seat=0][id] → { move: "take", args: [] }
 Room → broker    op: "move", input: { checkpoint: <private revision 17>,
                    submission: { revision: 17, seat: "0", action: { move: "take", args: [] } } }
 Runner → broker  { checkpoint: <candidate revision 18>, seats: <all policies and actions> }
-Room → players   one filtered patch per seat at revision 18; replace all old offers
+Room → players   one filtered patch per seat at revision 18; retire the draw offer
+Room → sender    rules:accepted { revision: 17, id: "c7130efae42136b4ada7ab6ea67089ae", committedRevision: 18 }
 ```
 
-The client supplies neither seat nor move arguments. Reject extra keys,
-malformed IDs, non-integer revisions, replaced sessions and unoffered choices
-before spending a slot. Keep one in-flight request per room. Bind its ID to
-the publication, room generation, revision, seat and session on the host.
-After the await, require the same live binding and apply the [transactional
-projection](rules-sandbox.md#2-make-projection-transactional). The drawing
-player receives a private card alias and face; observers see the pile shrink.
-Correlate `rules:rejected` with the submitting client's pending revision and
-offer ID. Never include a replacement offer, checkpoint or other seat's state
-in a rejection. Coalesce identical in-flight submissions from the same
-session so a duplicate cannot clear pending before the first result.
+The drawing player receives a private card alias and face ID; observers see the
+pile shrink. The client supplies neither seat, move arguments nor permission
+to act on an older revision.
 
-| Outcome                                       | Room behavior                                           | Client behavior                               |
-| --------------------------------------------- | ------------------------------------------------------- | --------------------------------------------- |
-| Accepted                                      | Commit once; retire all revision 17 offers              | Revision 18 patch clears pending              |
-| Duplicate, stale, foreign or `null`           | No commit; send `rules:rejected` to sender              | Clear pending; use current offers             |
-| Busy, timeout, invalid result or crash        | Retain revision and offers; send a bounded failure code | Clear pending; retry manually after backoff   |
-| Session replaced, room disposed or late reply | Discard result; never send it to the new session        | Reconnect using the current filtered snapshot |
-| Connection lost after commit                  | Never replay automatically                              | Resync; old revision cannot commit twice      |
+### Simultaneous submissions
 
-Client timeouts trigger resync, never optimistic state changes. A retry uses
-a new internal request ID and passes every check again. Test two simultaneous
-offers, duplicates before and after commit, a late reply after reconnect,
-malformed final-seat data and a broker restart mid-call. Exactly one revision
-may commit from a given base, and only the host can make that decision.
+**Accept concurrently, execute in arrival order, commit one revision at a
+time.** Use the [boardgame.io per-match queue pattern](../boardgame.io/src/server/transport/socketio.ts)
+in the existing Colyseus room. The game uses `activePlayers`, stages and its
+own state to decide who can act and when to resolve combined choices. For
+secret bids, for example, the game records private bids and reveals the
+result when everyone has submitted. The room needs no bidding or round logic.
+
+1. **Admit.** Accept exactly `{ revision, id }` from the authenticated seat.
+   Reject malformed IDs, negative, unsafe or future revisions, replaced sessions and
+   unoffered choices before spending a slot. Resolve the opaque ID against
+   that seat's offers and retain the original action, submitted revision,
+   session, seat, publication and room generation. Allow one pending choice
+   per seat, including the executing one. Coalesce identical requests from
+   the same session while queued or executing. Bound queued bytes and request
+   rates; reserve space for every seat. Another seat acting never causes a
+   `busy` rejection. Broker capacity limits are independent of this queue.
+2. **Execute.** At the head of the FIFO, recheck the session, room and offer.
+   Bind a fresh broker request ID to the **latest** checkpoint's revision
+   (the execution base). Send that checkpoint with the **original** submitted
+   revision, seat and action. Never rewrite a stale request to look current.
+3. **Decide inside isolation.** Use the [same runtime as local play](rules-sandbox.md#implementation-checkpoint-1-simultaneous-moves-in-the-headless-runtime).
+   boardgame.io checks the current move's `ignoreStaleStateID` setting.
+   The action must still be legal for that seat.
+4. **Commit.** After the await, require the same live binding, roster and
+   execution base. Persist `base + 1` before applying the
+   [live projection](rules-sandbox.md#2-project-the-committed-table-once).
+   Finish or discard the result before starting the next
+   job, including after a timeout, crash or cancellation. Never merge
+   competing checkpoints.
+
+**Offer lifetime.** Carry the move's opt-in from the engine in the private
+action description as a validated boolean, defaulting to false. Ordinary
+offers expire on any commit. For opted-in moves, retain an opaque ID only
+while the same seat is continuously offered the same unambiguous action
+(move and structurally equal arguments) with the same visible choice and
+opt-in. Reject revisions before the ID was issued. This covers a click still in transit
+when another seat commits, without keeping past offer maps. Retire the ID
+on consumption, withdrawal, changed identity or loss of authorization.
+Check the same ID again at dequeue, even if an equivalent action now exists.
+Never revive it when a similar choice reappears. A game must withdraw or
+distinguish choices between rounds, or use strict revisions. The host checks
+offer ownership and continuity; only the engine decides move legality.
+
+### Submission outcomes
+
+Track pending by `{ revision, id }` on the submitting connection. Send
+`rules:accepted { revision, id, committedRevision }` after commit or
+`rules:rejected { revision, id, code }` for a failed validly formed request.
+Echo the original pair only to the submitting session. Never include private
+arguments, replacement offers, checkpoints or another seat's state.
+
+| Outcome                                           | Room behavior                                           | Client behavior                                                                           |
+| ------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Another seat commits                              | Deliver the filtered patch                              | Update the table; keep own submission pending                                             |
+| Accepted                                          | Commit once and consume the offer                       | Wait for matching acceptance and a view at or beyond `committedRevision`, in either order |
+| Expired, foreign, already consumed or `null`      | No commit; reject                                       | Clear only matching pending; use current choices                                          |
+| Broker overload, timeout, invalid result or crash | Keep committed state and offers; report bounded failure | Clear matching pending; retry manually after backoff if still offered                     |
+| Session replaced, room disposed or late reply     | Cancel affected work and discard obsolete results       | Reconnect from committed filtered state                                                   |
+| Connection lost after commit                      | Never replay automatically                              | Resync; a consumed offer cannot commit twice                                              |
+
+Client timeouts trigger resync, never optimistic changes or automatic replay.
+Retries use fresh broker request IDs and repeat all checks. Test simultaneous
+inspection and private bidding, two claims on one exclusive card, a late
+click after another commit, a prior round's expired choice, duplicates before
+and after commit, reconnect while queued or executing, malformed last-seat
+data and a broker restart mid-call. Verify progress for the next seat after
+failure and at most one commit per execution base.

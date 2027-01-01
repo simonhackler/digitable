@@ -1,0 +1,22 @@
+{
+	"name": "@digitable/project",
+	"version": "0.0.1",
+	"private": true,
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts",
+		"./model": "./src/model.ts",
+		"./identifiers": "./src/identifiers.ts"
+	},
+	"dependencies": {
+		"@automerge/automerge-repo": "3.0.0",
+		"@noble/hashes": "^2.4.0",
+		"@svg-table/svgeditor": "workspace:*",
+		"papaparse": "^5.5.3",
+		"wellcrafted": "^0.35.0",
+		"zod": "4.4.1"
+	},
+	"devDependencies": {
+		"@types/papaparse": "^5.5.1"
+	}
+}

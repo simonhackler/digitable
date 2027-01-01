@@ -1,5 +1,7 @@
 # AGENTS.md
 
+NEVER create a worktree of this parent repository unless explicitly prompted. Feel free to create worktrees for the git submodules in this repository.
+
 Essential information for AI coding agents working in this SVG Table monorepo.
 This project is a boardgame design and testing tool
 

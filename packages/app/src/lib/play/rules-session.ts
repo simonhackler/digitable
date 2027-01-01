@@ -1,12 +1,57 @@
 import { Texture } from 'pixi.js';
-import type { RulesView } from '@svg-table/table/rules';
+import { resolve } from '$app/paths';
+import type { RulesLayout, RulesView } from '@svg-table/table/rules';
 import type { BoardGameRoomState, Component } from 'boardgame-server/src/sync/schema/MyRoomState';
 import { connectRoomAnimations } from './animations/room-animations';
 import type { Animator } from './animations/animator';
 import type { ParsedSvg } from './initComponent';
 import type { TableConnection } from './room-types';
 
+export type RulesBoard = RulesLayout & {
+	images: ReadonlyMap<string, HTMLImageElement | HTMLCanvasElement>;
+	background: string | null;
+};
+
+// Start every download in the lobby; create textures only for rendered assets.
+export function preloadArtwork(playtestId: string, assets: string[]) {
+	const images = new Map<string, HTMLImageElement>();
+	for (const digest of assets) {
+		const image = new Image();
+		image.src = resolve('/api/playtests/[playtestId]/assets/[digest]', { playtestId, digest });
+		images.set(digest, image);
+	}
+	return images;
+}
+
+export function rulesTextures(images: RulesBoard['images']) {
+	const textures = new Map<string, Promise<Texture>>();
+	async function load(assetId: string) {
+		const image = images.get(assetId);
+		if (!image) throw new Error('Missing artwork');
+		if (image instanceof HTMLImageElement) await image.decode();
+		return Texture.from(image, true);
+	}
+	return {
+		get(assetId: string) {
+			const cached = textures.get(assetId);
+			if (cached) return cached;
+			const pending = load(assetId);
+			textures.set(assetId, pending);
+			return pending;
+		},
+		destroy() {
+			for (const pending of textures.values())
+				void pending.then(
+					(texture) => texture.destroy(true),
+					() => {}
+				);
+			textures.clear();
+		}
+	};
+}
+
 type Options = Omit<Parameters<typeof connectRoomAnimations>[1], 'refreshStrokes'> & {
+	texture: (assetId: string) => Promise<Texture>;
 	room: TableConnection;
 	animator: Animator;
 	cards: Map<string, ParsedSvg>;
@@ -17,34 +62,18 @@ type Options = Omit<Parameters<typeof connectRoomAnimations>[1], 'refreshStrokes
 };
 
 export function connectRules(options: Options) {
-	const { room, cards, items, hand, animator } = options;
+	const { room, cards, items, hand, animator, texture } = options;
 	let state = room.state;
 	const transitions = connectRoomAnimations(room, { ...options, refreshStrokes() {} }, true);
-	const textures = new Map<string, Promise<Texture>>();
-	const loading = new Set<string>();
 	const fronts = new Set<string>();
 	const subscriptions: (() => void)[] = [];
 	let revision: number | undefined;
 
-	function texture(url: string) {
-		const cached = textures.get(url);
-		if (cached) return cached;
-		const image = new Image();
-		image.src = url;
-		const next = image
-			.decode()
-			.then(() => Texture.from(image, true))
-			.finally(() => loading.delete(url));
-		loading.add(url);
-		textures.set(url, next);
-		return next;
-	}
-
 	function prepare(id: string) {
 		if (cards.has(id)) return;
 		const { width, height } = state.positions.get(id)!;
-		const back = state.backs.get(state.components.get(id)!.backId!)!.url;
-		const front = state.faces?.get(id)?.url;
+		const back = state.components.get(id)!.backId!;
+		const front = state.faces?.get(id)?.assetId;
 		if (front) fronts.add(id);
 		cards.set(id, {
 			id,
@@ -81,10 +110,10 @@ export function connectRules(options: Options) {
 				options.add(component, state);
 			}),
 			changes.components.onRemove(remove),
-			changes.faces.onAdd(({ url }, id) => {
+			changes.faces.onAdd(({ assetId }, id) => {
 				const card = cards.get(id);
 				if (card) {
-					card.front = () => texture(url);
+					card.front = () => texture(assetId);
 					fronts.add(id);
 				}
 				items.get(id)?.clientFlippable?.sync({ isFaceUp: true });
@@ -145,8 +174,7 @@ export function connectRules(options: Options) {
 		transitions.reset();
 		if (state === room.state) return;
 		unbind();
-		// Keep public objects, but never carry hand sprites or a previously
-		// authorized front texture across an access change.
+		// Retain the shared textures, but clear private card associations.
 		for (const [id, component] of state.components) {
 			if (
 				!room.state.components.has(id) ||
@@ -156,14 +184,6 @@ export function connectRules(options: Options) {
 				remove(component, id);
 		}
 		state = room.state;
-		const allowed = new Set(
-			[...(state.faces?.values() ?? []), ...(state.backs?.values() ?? [])].map((art) => art.url)
-		);
-		for (const [url, pending] of textures) {
-			if (allowed.has(url)) continue;
-			textures.delete(url);
-			void pending.then((value) => value.destroy(true));
-		}
 		bind();
 	}
 
@@ -177,25 +197,17 @@ export function connectRules(options: Options) {
 				return state.faces?.has(item.id) ? card?.front() : card?.back();
 			});
 			await Promise.all([animator.settled(), ...prepared]);
-			// Card faces load lazily when Pixi first collects their sprites.
-			if (!loading.size) return;
-			await Promise.all([...loading].map((url) => textures.get(url)));
-			await animator.settled();
 		},
 		leave: () => hand.transition(animator, false),
 		enter: () => hand.transition(animator, true)
 	});
-	const rejected = room.onRejected(update);
 	update();
 	return {
 		...transitions,
 		destroy() {
 			unbind();
 			unsubscribe();
-			rejected();
 			transitions.destroy();
-			for (const pending of textures.values()) void pending.then((value) => value.destroy(true));
-			textures.clear();
 		}
 	};
 }

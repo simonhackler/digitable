@@ -1,5 +1,12 @@
 import { createProjectNetwork, loadProjectDocument, type ProjectRepo } from './project-network';
 import type { ProjectAccess } from './project-sharing';
+import {
+	projectNamespace,
+	publicationDigest,
+	resolvePublication,
+	selectPin
+} from '@digitable/project';
+import { createSnapshot, sourceSnapshot } from './publication';
 import type { FsChanges, FsDir } from '$lib/components/file-browser/adapters/adapter';
 import { createProjectLoader } from './project-loader';
 import { openProjectDocuments } from './project-opening';
@@ -147,6 +154,13 @@ export type ProjectSnapshot = {
 export type ProjectInputData = string | Blob | ArrayBuffer | ArrayBufferView;
 export type ProjectInput = { path: ProjectInputPath; data: ProjectInputData };
 
+export type PublicationCapture = {
+	projectId: string;
+	checkpointId: string;
+	expectedDigest: string;
+	snapshot: ProjectSnapshot;
+};
+
 export type ProjectSession = {
 	name: string;
 	rootUrl: AutomergeUrl;
@@ -167,6 +181,7 @@ export type ProjectSession = {
 	members<K extends ProjectMemberKind>(kind: K): ProjectMemberRef<K>[];
 	subscribeInventory(listener: () => void): () => void;
 	snapshot(): Promise<Result<ProjectSnapshot, CollaborationError>>;
+	capturePublication(): Promise<PublicationCapture>;
 	put(
 		input: ProjectInput | ProjectInput[],
 		options?: { message?: string }
@@ -303,26 +318,7 @@ function snapshotGraph(graph: ProjectGraph): ProjectSnapshot {
 			document
 		};
 	});
-	const byPath = new Map(members.map((member) => [member.path, member]));
-	return {
-		rootUrl: graph.projectHandle.url,
-		rootHeads,
-		components: Object.entries(root.components).map(([id, component]) => ({
-			id,
-			name: component.name
-		})),
-		member(kind, path) {
-			const member = byPath.get(path);
-			return (member?.kind === kind ? member : undefined) as
-				| ProjectSnapshotMember<typeof kind>
-				| undefined;
-		},
-		members(kind) {
-			return members.filter((member) => member.kind === kind) as ProjectSnapshotMember<
-				typeof kind
-			>[];
-		}
-	};
+	return createSnapshot(graph.projectHandle.url, rootHeads, root.components, members);
 }
 
 async function inputBytes(data: ProjectInputData): Promise<Uint8Array> {
@@ -1230,6 +1226,30 @@ export async function openProjectSession(
 			}
 			return {
 				name: project.name,
+				async capturePublication() {
+					await network.requirePublisher(historyHandle.url);
+					if (closed || closePromise) throw new Error('The project session is closing.');
+					const projectId = projectNamespace(historyHandle.url);
+					const checkpointId = await explicitCheckpointOperation(async () => {
+						// Include external edits even before the next filesystem watcher tick.
+						changed(null);
+						await synchronize(true);
+						return recordExplicitCheckpoint('Rules playtest');
+					});
+					const history = historyHandle.doc()!;
+					const pin = selectPin(projectId, historyHandle.url, history, checkpointId);
+					if (pin.branchId !== branchId || history.checkedOutBranchId !== branchId)
+						throw new Error('The checked-out project branch changed.');
+					await projectRepo.flush([historyHandle.documentId]);
+					const signal = AbortSignal.timeout(15_000);
+					const source = await resolvePublication(pin, (url) => projectRepo.find(url, { signal }));
+					return {
+						projectId,
+						checkpointId,
+						expectedDigest: publicationDigest(pin),
+						snapshot: sourceSnapshot(source)
+					};
+				},
 				rootUrl: graph.projectHandle.url,
 				historyUrl: lockId,
 				setCloud: (enabled: boolean) => network.setCloud(historyHandle, enabled),
@@ -1684,6 +1704,9 @@ function createHistoricalProjectSession({
 			return () => historyHandle.off('change', notify);
 		},
 		createCheckpoint: () => readOnly<ProjectCheckpointId>(),
+		capturePublication: async () => {
+			throw new Error('Open the current project to publish rules.');
+		},
 		forkFromCheckpoint: (checkpointId, name) =>
 			tryAsync({
 				try: () =>

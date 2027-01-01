@@ -83,6 +83,62 @@ VM ports:
 - `ssh demo@localhost -p 2222`
 - `localhost:15432`
 
+## Hosted rules
+
+Hosted rules are off by default, including on `studio-prod`. Before enabling
+`services.digitable-rules.enable`, run the required integration test from the
+repository root on an x86-64 Linux builder with KVM and initialized submodules:
+
+```bash
+nix build -L --no-link "git+file://$PWD?dir=infrastructure/nix&submodules=1#rules-sandbox"
+```
+
+`#rules-boundary` exercises the launch slots with test service identities,
+without building the web apps. `#rules-sandbox` also builds the deployed
+services, checks PostgreSQL peer mappings and private endpoints, and runs
+the seeded game and projection scenarios. The ordinary 2 GiB development
+VM is too small. The integration VM uses four CPUs and 6 GiB; size the host
+from measured baseline service load and repeat the probes and latency checks
+before enabling publication. Missing or failing checks block rollout.
+
+The [browser tests](../../e2e/rules-publication.md) run in the normal devenv
+stack with Garage and the `#rules-dev` broker VM.
+
+Apply migrations through `0008_expire_rules_matches` before enabling hosted rules.
+Matches expire 24 hours after creation or the last committed start or move.
+Reconnecting and restarting the server do not extend that deadline. The game
+server skips expired matches during recovery and sweeps them every minute.
+Legacy invitations with `private_room.rules` still set remain unavailable
+until migrated separately.
+
+### Operation
+
+The app and game server get separate sockets under `/run/digitable-rules`.
+The broker verifies the current systemd user, then reserves a publication
+slot or one of two play slots. The `rules` slice is capped at two CPUs and
+1792 MiB including the broker, launchers and tmpfs. The supervisor uses
+delegated cgroup v2 controllers; `runsc --ignore-cgroups` keeps ownership
+of these limits and teardown in the supervisor. There is no alternate runtime.
+Check readiness and resource counters with `journalctl -u 'rules-*'`.
+
+The private HTTP credential is generated once at
+`/var/lib/digitable-private/token` and delivered with `LoadCredential` only
+to app, sync and game. Preserve this root-only file with database backups:
+it also keys the publication idempotency fingerprints. The runner and
+builder IDs are lowercase SHA-256 digests of the respective Nix output
+path strings. Changing either pin requires verifying existing publications.
+
+To stop hosted execution immediately, stop the listeners and all active
+jobs, then redeploy with the module disabled:
+
+```bash
+systemctl stop rules-{publish,play,publish0,play0,play1}.socket
+systemctl stop rules-broker.service rules-{publish0,play0,play1}.service
+```
+
+For local database administration use `sudo -u postgres psql app`. Only
+the named studio services and the migration unit can connect as `app`.
+
 ## Deploy
 
 `studio-prod` is fixed to `digitable.ink`. Nix builds the engine from the pinned

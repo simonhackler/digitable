@@ -1,5 +1,5 @@
 import type { Game, LegalAction, State } from 'boardgame.io';
-import { getAvailableMoves, getLegalActions } from 'boardgame.io/core';
+import { allowsStaleStateID, getAvailableMoves, getLegalActions } from 'boardgame.io/core';
 import { CreateGameReducer, InitializeGame, ProcessGameConfig } from 'boardgame.io/internal';
 
 // Logic Preview also supports games without a table and moves with free-form inputs.
@@ -46,7 +46,7 @@ export function createEngine<G>(source: Game<G>) {
 		const actions = getLegalActions(game, G, ctx, seat).map((action) => {
 			const config = available[action.move];
 			const label = typeof config === 'object' ? config.metadata?.label : undefined;
-			return { ...action, label };
+			return { ...action, label, ignoreStaleStateID: allowsStaleStateID(config) || undefined };
 		});
 		return { moves, actions };
 	}

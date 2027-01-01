@@ -19,6 +19,7 @@ export * from './project-presence-state.svelte';
 export * from './presence-page';
 export * from './presence-surfaces';
 export * from './project-session';
+export { publicationSnapshot, type PublicationFile } from './publication';
 export * from './project-sharing';
 export * from './project-svg-interactions';
 export * from './reconciler';

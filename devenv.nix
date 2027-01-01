@@ -17,6 +17,16 @@
   postgresPort = config.processes.postgres.ports.main.value;
   databaseUrl = "postgres://${dbUser}:${dbPass}@127.0.0.1:${toString postgresPort}/${dbName}";
   garageS3Port = config.processes.garage.ports.s3.value;
+  rulesEnabled =
+    pkgs.stdenv.hostPlatform.system == "x86_64-linux"
+    && builtins.pathExists /dev/kvm
+    && builtins.getEnv "DEV_RULES" != "false";
+  rulesProfile = lib.optionalString rulesEnabled ''
+    . "$DEVENV_STATE/rules-vm/env"
+  '';
+  rulesEnv = rulesProfile + lib.optionalString rulesEnabled ''
+    export RULES_INTERNAL_TOKEN="$(cat "$DEVENV_STATE/.env.rules")"
+  '';
   worktreePath = config.devenv.root;
   worktreeId = builtins.substring 0 8 (builtins.hashString "sha256" worktreePath);
   gitDir =
@@ -57,6 +67,10 @@
 
     http://${siteHost}:${toString sitePort}, http://127.0.0.1:${toString sitePort}, http://localhost:${toString sitePort} {
       encode zstd gzip
+
+      handle /app/api/internal/* {
+        respond 404
+      }
 
       handle /app/sync {
         forward_auth 127.0.0.1:${toString appPort} {
@@ -173,6 +187,8 @@ in {
   };
 
   env = {
+    RULES_ENABLED = if rulesEnabled then "1" else "0";
+    RULES_SOCKET_DIR = "${config.env.DEVENV_RUNTIME}/rules";
     PORT = toString sitePort;
     DATABASE_URL = databaseUrl;
     POSTGRES_DB = dbName;
@@ -327,13 +343,27 @@ in {
   };
 
   tasks."test:timeline" = {
-    exec = "bun run --cwd packages/game-server mocha -r tsx test/timeline_test.ts --exit";
+    exec = "bun run --cwd packages/game-server mocha -r tsx test/timeline_test.ts test/submissions_test.ts --exit";
     showOutput = true;
     before = [ "test:rules-runtime" ];
   };
 
   tasks."test:rules-runtime" = {
-    exec = "bun run e2e/rules-runtime.ts ${lib.getExe pkgs.deno}";
+    exec = ''
+      set -eu
+      export RULES_FIXTURES="''${RULES_FIXTURES:-${config.env.DEVENV_STATE}/rules-fixtures}"
+      mkdir -p "$RULES_FIXTURES"
+      bun run e2e/rules-runtime.ts ${lib.getExe pkgs.deno}
+      bun run --cwd packages/game-server tsx test/broker.ts reference "$RULES_FIXTURES"
+      bun test packages/rules-protocol/test
+      bun run --filter=@svg-table/sync-server test
+    '';
+    showOutput = true;
+    before = [ "test:rules-recovery" ];
+  };
+
+  tasks."test:rules-recovery" = {
+    exec = ''bun run --cwd packages/game-server tsx test/recovery.ts "''${RULES_FIXTURES:-${config.env.DEVENV_STATE}/rules-fixtures}"'';
     showOutput = true;
     before = [ "test:e2e" ];
   };
@@ -345,6 +375,40 @@ in {
   };
 
   processes = {
+    rules = lib.mkIf rulesEnabled {
+      exec = ''
+        if ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ]; then
+          echo 'KVM access required for hosted rules. Use DEV_RULES=false devenv up to skip.' >&2
+          exit 1
+        fi
+        umask 077
+        mkdir -p "$RULES_SOCKET_DIR"
+        rm -f "$RULES_SOCKET_DIR"/{publish,play}.sock
+        if ! [ -s "$DEVENV_STATE/.env.rules" ]; then
+          ${pkgs.openssl}/bin/openssl rand -hex 32 > "$DEVENV_STATE/.env.rules"
+        fi
+        nix build --out-link "$DEVENV_STATE/rules-vm" \
+          "git+file://$DEVENV_ROOT?dir=infrastructure/nix&submodules=1#rules-dev"
+        export QEMU_NET_OPTS="hostfwd=unix:$RULES_SOCKET_DIR/publish.sock-:8101,hostfwd=unix:$RULES_SOCKET_DIR/play.sock-:8102"
+        export TMPDIR="$RULES_SOCKET_DIR" USE_TMPDIR=1
+        exec "$DEVENV_STATE/rules-vm/run" -enable-kvm
+      '';
+      # Wait for the broker's isolation probes and both guest relays. A
+      # request ID alone is a framed, deliberately invalid request.
+      ready = {
+        exec = ''
+          for role in publish play; do
+            printf '\x00\x00\x00\x30{"requestId":"00000000000000000000000000000000"}' |
+              ${pkgs.socat}/bin/socat - UNIX-CONNECT:"$RULES_SOCKET_DIR/$role.sock" |
+              grep -aq '"status":"invalid"' || exit 1
+          done
+        '';
+        period = 2;
+        timeout = 900;
+      };
+      before = ["devenv:processes:sync-server" "devenv:processes:game-server"];
+    };
+
     studio = {
       ports.http.allocate = 5174;
       exec = "bun run --filter=studio dev -- --host 127.0.0.1 --port ${toString studioPort} --strictPort";
@@ -357,6 +421,7 @@ in {
     app = {
       ports.http.allocate = 5173;
       exec = ''
+        ${rulesEnv}
         . "${config.env.DEVENV_STATE}/garage/playtests.env"
         exec bun run --filter=@svg-table/app dev -- --host 127.0.0.1 --port ${toString appPort} --strictPort
       '';
@@ -367,6 +432,7 @@ in {
       env.NODE_ENV = "development";
       env.ORIGIN = studioOrigin;
       env.PUBLIC_GAME_SERVER_URL = "ws://localhost:${toString serverPort}";
+      env.RULES_SYNC_URL = "http://127.0.0.1:${toString syncServerPort}";
     };
 
     docs = {
@@ -379,7 +445,10 @@ in {
 
     game-server = {
       ports.http.allocate = 2567;
-      exec = "bun run --filter=boardgame-server start";
+      exec = ''
+        ${rulesProfile}
+        exec bun run --filter=boardgame-server start
+      '';
       env.PORT = toString serverPort;
     };
 
@@ -387,6 +456,7 @@ in {
       after = ["db:migrate"];
       ports.http.allocate = 3030;
       exec = ''
+        ${rulesEnv}
         mkdir -p .devenv/state/automerge-sync
         exec bun run --filter=@svg-table/sync-server start
       '';

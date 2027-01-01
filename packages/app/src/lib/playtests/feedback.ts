@@ -76,7 +76,8 @@ export function readPlaytestFeedbackRegistry(session: ProjectSession): PlaytestF
 export async function registerPlaytestFeedbackImport(
 	session: ProjectSession,
 	playtestId: string,
-	playtestName: string
+	playtestName: string,
+	checkpointId?: string
 ): Promise<Result<void, Error>> {
 	const registry = readPlaytestFeedbackRegistry(session);
 	const existing = registry.playtests.find((playtest) => playtest.playtestId === playtestId);
@@ -90,6 +91,7 @@ export async function registerPlaytestFeedbackImport(
 					...registry.playtests,
 					{
 						playtestId,
+						checkpointId,
 						name: playtestName,
 						createdAt: new Date().toISOString(),
 						importedFeedbackIds: []
@@ -108,8 +110,7 @@ export async function importRegisteredPlaytestFeedback(input: {
 	fetchFeedback: (playtestId: string) => Promise<RemotePlaytestFeedback[]>;
 }): Promise<Result<number, PlaytestFeedbackImportError>> {
 	const registry = readPlaytestFeedbackRegistry(input.session);
-	let importedCount = 0;
-	let nextRegistry = registry;
+	const imported = new Map<string, Set<string>>();
 	const files: Array<{ path: `feedback/${string}.md`; data: string }> = [];
 
 	for (const playtest of registry.playtests) {
@@ -128,20 +129,20 @@ export async function importRegisteredPlaytestFeedback(input: {
 				`feedback/${sessionFolder(playtest)}/${feedbackFileName(note)}` as `feedback/${string}.md`;
 			files.push({ path: writePath, data: note.markdown });
 			importedIds.add(note.id);
-			importedCount += 1;
 		}
-
-		nextRegistry = {
-			...nextRegistry,
-			playtests: nextRegistry.playtests.map((candidate) =>
-				candidate.playtestId === playtest.playtestId
-					? { ...candidate, importedFeedbackIds: [...importedIds].sort() }
-					: candidate
-			)
-		};
+		imported.set(playtest.playtestId, importedIds);
 	}
 
-	if (importedCount > 0) {
+	if (files.length > 0) {
+		// A resumed publication may register an invitation during the fetches.
+		const nextRegistry = readPlaytestFeedbackRegistry(input.session);
+		for (const playtest of nextRegistry.playtests) {
+			const ids = imported.get(playtest.playtestId);
+			if (ids)
+				playtest.importedFeedbackIds = [
+					...new Set([...playtest.importedFeedbackIds, ...ids])
+				].sort();
+		}
 		const written = await input.session.put([
 			...files,
 			{ path: REGISTRY_PATH, data: JSON.stringify(nextRegistry, null, 2) }
@@ -149,5 +150,5 @@ export async function importRegisteredPlaytestFeedback(input: {
 		if (written.error) return Err(new Error(written.error.message));
 	}
 
-	return Ok(importedCount);
+	return Ok(files.length);
 }

@@ -1,5 +1,18 @@
 import type { RulesSetup } from '@svg-table/table/rules';
-import { index, jsonb, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import type { Execution } from '@digitable/rules-runtime';
+import { sql } from 'drizzle-orm';
+import {
+	bigint,
+	index,
+	json,
+	jsonb,
+	pgTable,
+	primaryKey,
+	text,
+	timestamp,
+	uuid
+} from 'drizzle-orm/pg-core';
+import { rulesPublications } from './rules';
 
 export const privateRooms = pgTable('private_room', {
 	id: uuid('id').primaryKey().defaultRandom(),
@@ -7,8 +20,35 @@ export const privateRooms = pgTable('private_room', {
 	inviteCode: text('invite_code').unique(),
 	passwordHash: text('password_hash'),
 	rules: jsonb('rules').$type<RulesSetup>(),
+	publicationId: uuid('publication_id')
+		.unique()
+		.references(() => rulesPublications.id),
 	createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 });
+
+export const matchExpiry = sql`now() + interval '24 hours'`;
+export const rulesMatches = pgTable(
+	'rules_match',
+	{
+		roomId: text('room_id').primaryKey(),
+		roomName: text('room_name').notNull(),
+		passwordHash: text('password_hash'),
+		privateRoomId: uuid('private_room_id')
+			.notNull()
+			.references(() => privateRooms.id, { onDelete: 'cascade' }),
+		publicationId: uuid('publication_id')
+			.notNull()
+			.references(() => rulesPublications.id),
+		fence: uuid('fence').notNull(),
+		expiresAt: timestamp('expires_at', { withTimezone: true }).notNull().default(matchExpiry),
+		revision: bigint('revision', { mode: 'number' }),
+		roster: text('roster').array(),
+		names: text('names').array(),
+		seed: text('seed'),
+		execution: json('execution').$type<Execution>()
+	},
+	(t) => [index('rules_match_expiry').on(t.expiresAt)]
+);
 
 export const privateRoomMembers = pgTable(
 	'private_room_member',

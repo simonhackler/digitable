@@ -118,7 +118,7 @@ export function worker(
 		code,
 		...options
 	}: { code: string; preview?: PreviewTable; physical?: RulesSetup; playerCount?: number },
-	receive: (data: unknown) => boolean,
+	receive: (data: unknown) => boolean | 'ignore',
 	fail: (message: string) => void
 ) {
 	const frame = document.createElement('iframe');
@@ -136,8 +136,11 @@ export function worker(
 		}, 5000);
 	}
 	port1.onmessage = ({ data }) => {
+		const result = receive(data);
+		// An unrelated receipt must not cancel the current command's watchdog.
+		if (result === 'ignore') return;
 		clearTimeout(timer);
-		if (receive(data)) return;
+		if (result) return;
 		stop();
 		fail(typeof data?.error === 'string' ? data.error : 'Invalid playtest response.');
 	};

@@ -6,6 +6,8 @@ import {
 	type ProjectMemberSeed
 } from './project-member-codec';
 import type { ProjectMemberKind } from './model';
+import { classifyProjectFile } from '@digitable/project';
+export { classifyProjectFile };
 
 export type ProjectFileSource = {
 	path: string;
@@ -93,32 +95,6 @@ export async function projectFileSource(
 		...classification,
 		snapshot: { hash },
 		seed: () => seedProjectMember(classification.kind, bytes, { hash, allowMissingIds: true })
-	};
-}
-
-export function classifyProjectFile(path: string):
-	| {
-			kind: ProjectMemberKind;
-			componentName?: string;
-			side?: 'front' | 'back';
-	  }
-	| undefined {
-	if (path === 'game.json') return { kind: 'game-metadata' };
-	if (path === 'rules.md') return { kind: 'rules' };
-	if (path === 'game.ts') return { kind: 'code-flow' };
-	if (path === 'setup/table.svg') return { kind: 'table-setup' };
-	if (path === 'feedback/playtests.json') return { kind: 'feedback-registry' };
-	if (/^feedback\/.+\.md$/i.test(path)) return { kind: 'feedback-markdown' };
-	if (path.startsWith('assets/') && path.length > 'assets/'.length) return { kind: 'asset' };
-	const component = /^components\/([^/]+)\/(front\.svg|back\.svg|data\.csv)$/.exec(path);
-	if (!component) return undefined;
-	if (component[2] === 'data.csv') {
-		return { kind: 'component-data', componentName: component[1] };
-	}
-	return {
-		kind: 'component-svg',
-		componentName: component[1],
-		side: component[2] === 'front.svg' ? 'front' : 'back'
 	};
 }
 

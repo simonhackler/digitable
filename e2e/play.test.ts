@@ -1,14 +1,21 @@
 import { expect, test, type Page, type Request, type Response } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { Client } from '../packages/game-server/node_modules/@colyseus/sdk/build/index.mjs';
 import type { BoardGameRoomState } from '../packages/game-server/src/sync/schema/MyRoomState';
 import type { RulesChoice } from '../packages/table/src/rules';
 import { signUp as createUser } from './helpers/auth';
 import {
+	createPlaytestRoom,
+	joinPlaytestRoom,
+	openPlaytestRoomList
+} from './helpers/playtest-room';
+import {
 	openOpfsSeedPage,
 	readOpfsText,
 	saveOpfsStoragePreference,
-	seedProjectFiles,
+	seedPixiProject,
 	writeBufferToOPFS,
+	writeCurrentWorkspaceMarker,
 	writeOpfsFiles,
 	writeOpfsText
 } from './helpers/opfs';
@@ -25,35 +32,16 @@ import {
 } from './helpers/pixi';
 
 const playtestAppOrigin = process.env.PLAYTEST_APP_ORIGIN ?? '';
+const hostedRules = process.env.RULES_ENABLED === '1';
 
 function appPath(pathname: string) {
 	return `${playtestAppOrigin}/app${pathname}`;
-}
-
-async function writeCurrentWorkspaceMarker(page: Page) {
-	await writeOpfsText(
-		page,
-		'/.digitable.json',
-		JSON.stringify({
-			schemaVersion: 1,
-			lastOpenedAppVersion: 'dev',
-			digitableVersion: '0.0.1',
-			updatedAt: '2026-05-16T12:00:00.000Z'
-		})
-	);
 }
 
 async function openPixiProject(page: Page, projectSlug: string) {
 	await seedPixiProject(page, projectSlug);
 	await page.goto(`/app/games/${projectSlug}/play?e2e=1`);
 	await waitForPixi(page);
-}
-
-async function seedPixiProject(page: Page, projectSlug: string) {
-	await openOpfsSeedPage(page);
-	await seedProjectFiles(page, projectSlug);
-	await writeCurrentWorkspaceMarker(page);
-	await saveOpfsStoragePreference(page);
 }
 
 async function setProjectPlayerLimits(
@@ -992,34 +980,50 @@ async function startPlaytestAndGetInvite(
 	page: Page,
 	projectSlug: string,
 	password = '',
-	rules: boolean | string = false
+	rules?: 'western-cards' | 'western-draft'
 ) {
+	if (rules === 'western-draft') {
+		const draft = await readFile(
+			new URL('../packages/game-server/src/rules/draft.mts', import.meta.url),
+			'utf8'
+		);
+		await writeOpfsText(
+			page,
+			`/${projectSlug}/game.ts`,
+			draft.replace('@digitable/western-cards/setup', './setup/setup.generated')
+		);
+	}
 	await page.goto(appPath(`/games/${projectSlug}/playtests`));
 	await expect(page).toHaveURL(new RegExp(`/app/games/${projectSlug}/playtests`));
 	await expect(page.getByRole('heading', { name: 'Playtests' })).toBeVisible({ timeout: 45_000 });
+	if (rules) {
+		await page.getByRole('button', { name: 'Share project' }).click();
+		await page.getByRole('button', { name: 'Enable cloud sync' }).click();
+		await expect(page.getByRole('button', { name: 'Create invitation' })).toBeVisible({
+			timeout: 15_000
+		});
+		await page.keyboard.press('Escape');
+	}
 	await page.getByRole('button', { name: 'Create Playtest' }).click();
 	const dialog = page.getByRole('dialog');
 	await dialog.getByLabel('Name').fill('E2E playtest');
-	if (rules) await dialog.getByLabel('Play mode').selectOption('rules');
-	if (typeof rules === 'string') await dialog.getByLabel('Rules game').selectOption(rules);
+	if (rules) {
+		await dialog.getByLabel('Play mode').selectOption('rules');
+		await expect(dialog.getByText(/Rules ready · 2 players/)).toBeVisible({ timeout: 15_000 });
+	}
 	if (password) {
 		await dialog.getByLabel('Password').fill(password);
 	}
 	await dialog.getByRole('button', { name: 'Create Playtest' }).click();
 	const inviteInput = page.getByLabel('Playtest invite link').first();
-	await expect(inviteInput).toHaveValue(/\/app\/playtests\/[0-9a-f-]+/, { timeout: 30_000 });
+	await expect(inviteInput).toHaveValue(/\/app\/playtests\/[0-9a-f-]+/, {
+		timeout: rules ? 150_000 : 30_000
+	});
 	await expect(page.getByRole('link', { name: 'Open' }).first()).toHaveAttribute(
 		'href',
 		/\/app\/playtests\/[0-9a-f-]+$/
 	);
 	return inviteInput.inputValue();
-}
-
-async function openPlaytestRoomList(page: Page, inviteUrl: string) {
-	await page.goto(`${inviteUrl}?e2e=1`);
-	await expect(page).toHaveURL(/\/app\/playtests\/[0-9a-f-]+\?e2e=1$/);
-	await expect(page.locator('[data-sidebar="sidebar"]')).toHaveCount(0);
-	await expect(page.getByRole('heading', { name: /Rooms for/ })).toBeVisible();
 }
 
 async function unlockPlaytestInvite(page: Page, inviteUrl: string, password: string) {
@@ -1031,34 +1035,6 @@ async function unlockPlaytestInvite(page: Page, inviteUrl: string, password: str
 	await page.getByRole('button', { name: 'Continue' }).click();
 	await expect(page).toHaveURL(/\/app\/playtests\/[0-9a-f-]+\?e2e=1$/);
 	await expect(page.getByRole('heading', { name: /Rooms for/ })).toBeVisible();
-}
-
-async function createPlaytestRoom(page: Page, inviteUrl: string, roomName: string, password = '') {
-	await openPlaytestRoomList(page, inviteUrl);
-	await page.getByRole('button', { name: 'Create Room' }).click();
-	const dialog = page.getByRole('dialog');
-	await dialog.getByLabel('Name').fill(roomName);
-	if (password) {
-		await dialog.getByLabel('Password').fill(password);
-	}
-	await dialog.getByRole('button', { name: 'Create Room' }).click();
-	await expect(page).toHaveURL(/\/app\/playtests\/[0-9a-f-]+\/rooms\/[A-Za-z0-9_-]+\?e2e=1$/);
-	await expect(page.getByRole('heading', { name: roomName })).toBeVisible();
-	await expect(page.getByText('Playtest E2E (You)')).toBeVisible();
-	await expect(page.getByRole('button', { name: 'Ready' })).toBeVisible();
-	return page.url();
-}
-
-async function joinPlaytestRoom(page: Page, inviteUrl: string, roomName: string, password = '') {
-	await openPlaytestRoomList(page, inviteUrl);
-	await page.getByRole('button', { name: new RegExp(roomName) }).click();
-	if (password) {
-		const dialog = page.getByRole('dialog');
-		await dialog.getByLabel('Password').fill(password);
-		await dialog.getByRole('button', { name: 'Join room' }).click();
-	}
-	await expect(page).toHaveURL(/\/app\/playtests\/[0-9a-f-]+\/rooms\/[A-Za-z0-9_-]+\?e2e=1$/);
-	await expect(page.getByRole('heading', { name: roomName })).toBeVisible();
 }
 
 async function readyAndWaitForPixi(page: Page) {
@@ -1866,6 +1842,45 @@ test('Crazy Eights preserves private hands and animates unseen draws in order', 
 	expect((await pixiState(page)).handCardIds).toHaveLength(6);
 });
 
+test('local rules render authored text literally and accept new choices after rejection', async ({
+	page
+}) => {
+	test.setTimeout(60_000);
+	await seedPixiProject(page, 'crazy-eights');
+	const label = '<img src=x onerror="alert(1)">';
+	const status = '<b>Score</b>';
+	await writeOpfsText(
+		page,
+		'/crazy-eights/game.ts',
+		`import { INVALID_MOVE } from 'boardgame.io/core';
+		export const game = {
+			setup: (_, table) => ({ table, score: 0 }),
+			playerView: ({ G }) => ({ status: '${status} ' + G.score }),
+			moves: {
+				invalid: { metadata: { label: '${label}' }, enumerate: () => [[]], move: () => INVALID_MOVE },
+				score: {
+					enumerate: () => [[]],
+					move: ({ G }) => {
+						// A spurious reply from authored worker code must not settle this move.
+						postMessage({ rejected: { revision: G.score, id: '0'.repeat(32), code: 'expired' } });
+						G.score++;
+					}
+				}
+			}
+		};`
+	);
+	await page.goto('/app/games/crazy-eights/play?rules=1&e2e=1');
+	const view = page.getByLabel('Game status');
+	await expect(view).toHaveText(`${status} 0`, { timeout: 30_000 });
+	await page.getByRole('button', { name: label, exact: true }).click();
+	await expect(page.getByLabel('Move status')).toContainText('expired');
+	await expect(view).toHaveText(`${status} 0`);
+	for (const score of [1, 2]) {
+		await page.getByRole('button', { name: 'score', exact: true }).click();
+		await expect(view).toHaveText(`${status} ${score}`);
+	}
+});
+
 test('local rules table passes the packet privately and resumes after editing', async ({
 	page
 }) => {
@@ -2080,8 +2095,9 @@ for (const effect of ['Peek', 'Switch']) {
 		page,
 		browser
 	}) => {
+		test.skip(!hostedRules, 'Requires the hosted rules broker');
 		// Two software-rendered tables play through the draft and shootout.
-		test.setTimeout(180_000);
+		test.setTimeout(330_000);
 		const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
 		try {
 			await signUp(page);
@@ -2143,9 +2159,26 @@ for (const effect of ['Peek', 'Switch']) {
 					})
 					.toEqual([`${row(actor)}:cell:${position - 1}`]);
 			}
-			for (const actor of [first, second]) {
-				await actor.getByRole('button', { name: 'Look at my cards' }).click();
-				await actor.getByRole('button', { name: 'Hide my cards' }).click();
+			// Both players can inspect independently, even if the other player's
+			// update arrives between their click and their own acknowledgement.
+			await Promise.all(
+				[first, second].map((actor) =>
+					actor.getByRole('button', { name: 'Look at my cards' }).click()
+				)
+			);
+			const hide = (actor: Page) => actor.getByRole('button', { name: 'Hide my cards' });
+			for (const actor of [first, second]) await expect(hide(actor)).toBeEnabled();
+			if (effect === 'Peek') {
+				await first.context().setOffline(true);
+				await expect(first.getByLabel('Move status')).toContainText('Reconnecting');
+				await expect(hide(first)).toBeDisabled();
+				await hide(second).click();
+				await expect(second.getByLabel('Game status')).toContainText('Waiting');
+				await first.context().setOffline(false);
+				await expect(hide(first)).toBeEnabled();
+				await hide(first).click();
+			} else {
+				await Promise.all([hide(first).click(), hide(second).click()]);
 			}
 			await expect(second.getByRole('button', { name: 'Shoot · Position 1' })).toBeVisible();
 			for (const viewer of [first, second]) {
@@ -2199,7 +2232,8 @@ test('Western Cards rules draft passes the packet and permits one private inspec
 	page,
 	browser
 }) => {
-	test.setTimeout(180_000);
+	test.skip(!hostedRules, 'Requires the hosted rules broker');
+	test.setTimeout(330_000);
 	const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
 	try {
 		await signUp(page);
@@ -2218,7 +2252,7 @@ test('Western Cards rules draft passes the packet and permits one private inspec
 				)
 				.replace('id="western-discard"', 'id="custom-discard"')
 		);
-		const invite = await startPlaytestAndGetInvite(page, 'western-cards', '', true);
+		const invite = await startPlaytestAndGetInvite(page, 'western-cards', '', 'western-draft');
 		await createPlaytestRoom(page, invite, 'Draft table');
 		await openAnonymousPlaytestInvite(guest, invite);
 		await joinPlaytestRoom(guest, invite, 'Draft table');
@@ -2301,12 +2335,19 @@ test('draft rooms reject foreign choices, duplicate picks and freeform initializ
 	page,
 	browser
 }) => {
-	test.setTimeout(120_000);
+	test.skip(!hostedRules, 'Requires the hosted rules broker');
+	test.setTimeout(270_000);
 	const guest = await browser.newPage({ baseURL: test.info().project.use.baseURL });
 	await signUp(page);
 	await seedPixiProject(page, 'western-cards');
-	const publication = page.waitForResponse('**/api/playtests');
-	const invite = await startPlaytestAndGetInvite(page, 'western-cards', '', true);
+	const publication = page.waitForResponse(
+		async (response) =>
+			/\/api\/playtests\/rules\/[a-f0-9-]+$/.test(response.url()) &&
+			response.ok() &&
+			(await response.json()).state === 'ready',
+		{ timeout: 200_000 }
+	);
+	const invite = await startPlaytestAndGetInvite(page, 'western-cards', '', 'western-draft');
 	const { privateRoomId, playtestId } = await (await publication).json();
 	const lobby = guest.waitForRequest(/\/matchmake\/joinOrCreate\/lobby/);
 	await openAnonymousPlaytestInvite(guest, invite);
@@ -2331,9 +2372,15 @@ test('draft rooms reject foreign choices, duplicate picks and freeform initializ
 		await clientFor(guest)
 	).joinById<BoardGameRoomState>(host.roomId, { privateRoomId });
 	try {
-		const rejected = new Set<string>();
+		const accepted: { session: string; receipt: unknown }[] = [];
+		const rejected: { session: string; receipt: unknown }[] = [];
 		for (const room of [host, peer]) {
-			room.onMessage('rules:rejected', () => rejected.add(room.sessionId));
+			room.onMessage('rules:accepted', (receipt) =>
+				accepted.push({ session: room.sessionId, receipt })
+			);
+			room.onMessage('rules:rejected', (receipt) =>
+				rejected.push({ session: room.sessionId, receipt })
+			);
 			room.send('cmd', { commandType: 'ready', payload: {} });
 		}
 		await expect.poll(() => peer.state.phase).toBe('playing');
@@ -2350,9 +2397,8 @@ test('draft rooms reject foreign choices, duplicate picks and freeform initializ
 		expect(packet).toHaveLength(3);
 		for (const choice of packet) {
 			if (choice.type !== 'play') throw new Error('Expected three playable cards');
-			const face = picker.state.faces.get(choice.cardId)?.url;
-			expect(face).toBeTruthy();
-			expect(hidden).not.toContain(face);
+			expect(picker.state.faces.get(choice.cardId)?.assetId).toMatch(/^[a-f0-9]{64}$/);
+			expect(waiting.state.faces?.has(choice.cardId)).toBeFalsy();
 			expect(hidden).not.toContain(choice.cardId);
 			expect(hidden).not.toContain(choice.id);
 		}
@@ -2362,11 +2408,25 @@ test('draft rooms reject foreign choices, duplicate picks and freeform initializ
 			payload: { tableItems: [{ id: 'a', type: 'card', componentIds: ['a'], x: 0, y: 0 }] }
 		});
 		waiting.send('rules:move', pick);
-		await expect.poll(() => rejected.has(waiting.sessionId)).toBe(true);
+		const expired = { ...pick, code: 'expired' };
+		await expect.poll(() => rejected).toEqual([{ session: waiting.sessionId, receipt: expired }]);
 		expect(seat(waiting).revision).toBe(pick.revision);
 		picker.send('rules:move', pick);
 		picker.send('rules:move', pick);
-		await expect.poll(() => rejected.has(picker.sessionId)).toBe(true);
+		await expect
+			.poll(() => accepted)
+			.toEqual([
+				{ session: picker.sessionId, receipt: { ...pick, committedRevision: pick.revision + 1 } }
+			]);
+		// In-flight duplicates coalesce. A replay after commit has its own rejection.
+		picker.send('rules:move', pick);
+		await expect
+			.poll(() => rejected)
+			.toEqual([
+				{ session: waiting.sessionId, receipt: expired },
+				{ session: picker.sessionId, receipt: expired }
+			]);
+		expect(accepted).toHaveLength(1);
 		await expect.poll(() => choices(waiting).length).toBe(2);
 		await expect.poll(() => seat(picker).revision).toBe(pick.revision + 1);
 		expect(seat(waiting).revision).toBe(pick.revision + 1);
@@ -2391,7 +2451,16 @@ test('draft rooms reject foreign choices, duplicate picks and freeform initializ
 			await expect.poll(() => replacement.state.seats?.size).toBe(1);
 			expect([...seat(replacement).hand]).toEqual(remaining);
 			expect(choices(replacement)[0].id).toBe(next.id);
+			replacement.onMessage('rules:accepted', (receipt) =>
+				accepted.push({ session: replacement.sessionId, receipt })
+			);
 			replacement.send('rules:move', next);
+			await expect
+				.poll(() => accepted.at(-1))
+				.toEqual({
+					session: replacement.sessionId,
+					receipt: { ...next, committedRevision: next.revision + 1 }
+				});
 			await expect.poll(() => seat(picker).revision).toBe(next.revision + 1);
 			expect(seat(picker).playedBy).toBe(replacement.sessionId);
 			expect(remaining).toContain(seat(picker).playedCard);

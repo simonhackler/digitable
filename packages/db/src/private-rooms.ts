@@ -1,9 +1,9 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
-import type { RulesSetup } from '@svg-table/table/rules';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { db } from './client';
-import { privateRoomMembers, privateRooms } from './schema';
+import { privateRoomMembers, privateRooms, rulesPublications } from './schema';
+import { manifestFields, sha256, verifyManifest } from './rules';
 
 export type PrivateRoomRole = 'owner' | 'player' | 'spectator';
 
@@ -14,13 +14,13 @@ function normalizePassword(value: string | null | undefined) {
 	return value?.trim() ?? '';
 }
 
-function hashPassword(password: string) {
+export function hashPassword(password: string) {
 	const salt = randomBytes(16).toString('base64url');
 	const hash = scryptSync(password, salt, PASSWORD_KEY_LENGTH).toString('base64url');
 	return `${PASSWORD_HASH_PREFIX}$${salt}$${hash}`;
 }
 
-function verifyPassword(password: string, passwordHash: string) {
+export function verifyPassword(password: string, passwordHash: string) {
 	const [prefix, salt, hash] = passwordHash.split('$');
 	if (prefix !== PASSWORD_HASH_PREFIX || !salt || !hash) return false;
 
@@ -34,7 +34,6 @@ export async function createPrivateRoom(input: {
 	ownerUserId: string;
 	inviteCode?: string | null;
 	password?: string | null;
-	rules?: RulesSetup;
 }) {
 	const password = normalizePassword(input.password);
 	const [room] = await db
@@ -42,8 +41,7 @@ export async function createPrivateRoom(input: {
 		.values({
 			ownerUserId: input.ownerUserId,
 			inviteCode: input.inviteCode,
-			passwordHash: password ? hashPassword(password) : null,
-			rules: input.rules
+			passwordHash: password ? hashPassword(password) : null
 		})
 		.returning({ id: privateRooms.id, inviteCode: privateRooms.inviteCode });
 
@@ -74,25 +72,40 @@ export async function addPrivateRoomMember(input: {
 	});
 }
 
+const playtestSetup = {
+	publicationId: privateRooms.publicationId,
+	legacy: sql<boolean>`${privateRooms.rules} is not null`
+};
+
 export async function getPrivateRoomByInviteCode(inviteCode: string) {
 	const [room] = await db
 		.select({
 			id: privateRooms.id,
 			passwordHash: privateRooms.passwordHash,
-			gameId: sql<
-				string | null
-			>`case when ${privateRooms.rules} is not null then coalesce(${privateRooms.rules}->>'gameId', '') end`
+			...playtestSetup,
+			publication: { ...manifestFields, layout: rulesPublications.layout }
 		})
 		.from(privateRooms)
+		.leftJoin(
+			rulesPublications,
+			and(eq(rulesPublications.id, privateRooms.publicationId), isNull(rulesPublications.revokedAt))
+		)
 		.where(eq(privateRooms.inviteCode, inviteCode))
 		.limit(1);
 
-	return room ?? null;
+	if (!room) return null;
+	const { publication, ...invite } = room;
+	if (!invite.publicationId) return { ...invite, limits: null, layout: null };
+	if (!publication || process.env.RULES_ENABLED !== '1') return null;
+	const { minPlayers, maxPlayers, layoutDigest, images, background } = verifyManifest(publication);
+	if (sha256(JSON.stringify(publication.layout)) !== layoutDigest) return null;
+	const layout = { table: publication.layout.table, assets: Object.keys(images), background };
+	return { ...invite, limits: { minPlayers, maxPlayers }, layout };
 }
 
 export async function getPlaytestSetup(inviteCode: string, privateRoomId: string) {
 	const [room] = await db
-		.select({ rules: privateRooms.rules })
+		.select(playtestSetup)
 		.from(privateRooms)
 		.where(and(eq(privateRooms.inviteCode, inviteCode), eq(privateRooms.id, privateRoomId)));
 	return room;

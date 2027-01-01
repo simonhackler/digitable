@@ -1,5 +1,6 @@
 import { loadProjectDocument, type ProjectRepo, type ProjectHandle } from './project-network';
-import { isValidAutomergeUrl, type DocHandle } from '@automerge/automerge-repo';
+import type { DocHandle } from '@automerge/automerge-repo';
+import { validateProjectStructure } from '@digitable/project';
 import { projectMemberCodec } from './project-member-codec';
 import {
 	GAME_METADATA_MEMBER_ID,
@@ -10,13 +11,10 @@ import {
 	type ProjectDocument,
 	type ProjectMemberDocument
 } from './model';
-import {
-	classifyProjectFile,
-	projectComponentId,
-	projectMemberId,
-	type ProjectFileSource
-} from './project-files';
+import { projectComponentId, projectMemberId, type ProjectFileSource } from './project-files';
 import { Err, trySync } from 'wellcrafted/result';
+
+export { validateProjectStructure };
 
 export type ProjectGraph = {
 	projectHandle: ProjectHandle<ProjectDocument>;
@@ -197,60 +195,4 @@ export function isProjectMemberDocument(
 	value: unknown
 ): boolean {
 	return projectMemberCodec(kind).isDocument(value);
-}
-
-export function validateProjectStructure(project: ProjectDocument): string[] {
-	const errors: string[] = [];
-	const metadata = Object.entries(project.members).filter(
-		([, member]) => member.kind === 'game-metadata'
-	);
-	if (
-		metadata.length !== 1 ||
-		metadata[0]?.[0] !== GAME_METADATA_MEMBER_ID ||
-		project.members[GAME_METADATA_MEMBER_ID]?.path !== 'game.json'
-	) {
-		errors.push('The project must contain exactly one $metadata game.json member.');
-	}
-	const paths = new Set<string>();
-	for (const [id, member] of Object.entries(project.members)) {
-		if (!isValidAutomergeUrl(member.url)) errors.push(`Member ${member.path} has an invalid URL.`);
-		const classification = classifyProjectFile(member.path);
-		if (!classification || classification.kind !== member.kind) {
-			errors.push(`Member ${member.path} is not a recognized ${member.kind} path.`);
-		}
-		if (paths.has(member.path)) errors.push(`Member path ${member.path} is not unique.`);
-		paths.add(member.path);
-		if (member.kind === 'asset' && !member.hash)
-			errors.push(`Asset ${member.path} is missing its hash.`);
-		if (member.kind !== 'asset' && member.hash !== undefined)
-			errors.push(`Mutable member ${member.path} cannot have an asset hash.`);
-		if (id === GAME_METADATA_MEMBER_ID && member.kind !== 'game-metadata')
-			errors.push('$metadata must identify game metadata.');
-	}
-	const names = new Set<string>();
-	for (const component of Object.values(project.components)) {
-		if (names.has(component.name)) errors.push(`Component name ${component.name} is not unique.`);
-		names.add(component.name);
-	}
-	for (const member of Object.values(project.members)) {
-		const classification = classifyProjectFile(member.path);
-		if (classification?.componentName && !member.componentId) {
-			errors.push(`Component member ${member.path} has no owning component.`);
-			continue;
-		}
-		if (!classification?.componentName && member.componentId) {
-			errors.push(`Project member ${member.path} cannot belong to a component.`);
-			continue;
-		}
-		if (!member.componentId) continue;
-		const component = project.components[member.componentId];
-		if (!component) {
-			errors.push(`Member ${member.path} references a missing component.`);
-			continue;
-		}
-		if (classification?.componentName !== component.name) {
-			errors.push(`Member ${member.path} does not match component ${component.name}.`);
-		}
-	}
-	return errors;
 }

@@ -1,6 +1,6 @@
 import type { ProjectSnapshot } from '$lib/collaboration';
 import type { TablePlayback } from '$lib/play/playback';
-import type { RulesLayout } from '@svg-table/table/rules';
+import type { RulesBoard } from '$lib/play/rules-session';
 import type { worker } from './sandbox';
 import { tryAsync } from 'wellcrafted/result';
 import { extractErrorMessage } from 'wellcrafted/error';
@@ -16,7 +16,7 @@ function version(snapshot: ProjectSnapshot) {
 // attaches a renderer only while the table is on screen.
 export class LocalPlaytestSession {
 	connection = $state.raw<TablePlayback>();
-	layout = $state.raw<RulesLayout>();
+	layout = $state.raw<RulesBoard>();
 	mode = $state<'auto' | 'manual' | 'private'>('auto');
 	handoff = $state('');
 	seat = $state('');
@@ -89,26 +89,16 @@ export class LocalPlaytestSession {
 			try: async () => {
 				const source = snapshot.member('code-flow', 'game.ts')?.document.content;
 				if (!source) throw new Error('Add game rules in Code Flow before starting a game.');
-				const [
-					{ compile, worker },
-					{ renderRules },
-					{ compileTable, setupReferences },
-					{ tableLayout, cardArtwork },
-					{ TablePlayback, batch }
-				] = await Promise.all([
-					import('./sandbox'),
-					import('$lib/playtests/render-rules'),
-					import('@svg-table/table/setup'),
-					import('@svg-table/table/rules'),
-					import('$lib/play/playback')
-				]);
+				const [{ compile, worker }, { renderRules }, { TablePlayback, batch, rejection }] =
+					await Promise.all([
+						import('./sandbox'),
+						import('$lib/playtests/render-rules'),
+						import('$lib/play/playback')
+					]);
 				const code = compile(source);
-				const { rules } = await renderRules(project, snapshot, project);
+				const { layout, physical, preview } = await renderRules(project, snapshot);
 				if (generation !== this.generation) return;
-				const { table, decks, background } = rules;
-				const art = cardArtwork(decks);
-				const setupData = compileTable(table, decks);
-				this.layout = tableLayout(table, background);
+				this.layout = layout;
 				this.implementation = version(snapshot);
 				const connection = new TablePlayback((type, payload) => {
 					if (type !== 'rules:move' || this.connection !== connection || this.busy || this.handoff)
@@ -140,25 +130,30 @@ export class LocalPlaytestSession {
 					this.followTurn();
 				};
 				this.runtime = worker(
-					{
-						code,
-						playerCount,
-						physical: { gameId: project, table: setupData, art },
-						preview: {
-							generated: { table, setup: setupReferences(table) },
-							setupData,
-							labels: new Map()
-						}
-					},
+					{ code, playerCount, physical, preview },
 					(data) => {
 						if (generation !== this.generation) return true;
-						if (data && typeof data === 'object' && 'rejected' in data) {
+						const failure = rejection.safeParse(data);
+						if (failure.success) {
+							if (!connection.reject(failure.data.rejected)) return 'ignore';
 							this.busy = false;
-							connection.reject();
 							return true;
 						}
 						const parsed = batch.safeParse(data);
 						if (!parsed.success) return false;
+						const { accepted, frames, restore } = parsed.data;
+						// Only a requested handoff or initial load can replace the decoder.
+						// A move always carries its receipt and one committed frame together.
+						if (accepted) {
+							if (
+								restore.length ||
+								frames.length !== 1 ||
+								frames[0].revision !== accepted.committedRevision
+							)
+								return false;
+							if (!connection.submissions.accept(accepted)) return 'ignore';
+						} else if (!restore.length || connection.submissions.status === 'pending')
+							return 'ignore';
 						void present(parsed.data).catch((cause) => fail(extractErrorMessage(cause)));
 						return true;
 					},

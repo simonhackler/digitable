@@ -1,22 +1,11 @@
 import type { AutomergeUrl, DocHandle } from '@automerge/automerge-repo';
 import { hashBytes } from './filesystem';
-import { isBinaryFileDocument, type ProjectDocument, type ProjectMemberDocument } from './model';
+import type { ProjectDocument, ProjectMemberDocument } from './model';
+import { createAssetVerifier } from '@digitable/project';
 import { projectIndex } from './project-graph';
 import { createSubscriber } from 'svelte/reactivity';
 
-// A changed Automerge document has a new identity, even if its URL is unchanged.
-const hashes = new WeakMap<ProjectMemberDocument, Promise<string>>();
-export async function verifiedAsset(
-	document: ProjectMemberDocument | undefined,
-	expected: string,
-	path: string
-) {
-	if (!isBinaryFileDocument(document)) throw new Error(`Invalid binary asset: ${path}`);
-	const hash = hashes.get(document) ?? hashBytes(document.content);
-	hashes.set(document, hash);
-	if ((await hash) !== expected) throw new Error(`Binary asset ${path} failed hash verification.`);
-	return document.content;
-}
+export const verifiedAsset = createAssetVerifier(hashBytes);
 
 /** Immutable resources belong to the session, not to an individual preview. */
 export function createProjectAssets(
