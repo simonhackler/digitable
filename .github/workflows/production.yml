@@ -1,0 +1,32 @@
+name: Production build
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/production.yml
+      - infrastructure/**
+      - packages/**
+      - projects/western-cards/**
+      - boardgame.io
+      - svgedit
+      - package.json
+      - bun.lock
+      - tsconfig.json
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: cachix/install-nix-action@v31
+      - uses: cachix/cachix-action@v16
+        with:
+          name: devenv
+      - run: nix profile add github:cachix/devenv/v2.4.0
+      - run: devenv build machines.studio
+        working-directory: infrastructure
+      - run: devenv build outputs.test
+        working-directory: infrastructure

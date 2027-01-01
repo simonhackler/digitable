@@ -80,6 +80,11 @@ This opens two Chromium windows with separate demo accounts. Each player's brows
 persists under `.devenv/state/multiplayer/`. To open the same playtest in both windows, pass
 its local invite URL: `devenv shell -- multiplayer '<invite-url>'`.
 
+## Production
+
+See [infrastructure](infrastructure/README.md) for the `studio` NixOS machine,
+deployment, backups and recovery.
+
 ## Code quality
 
 Run project commands inside devenv:

@@ -1,0 +1,9 @@
+keys:
+  - &desktop age1s2x82wv62ydyxsk7v68559r74vfx87znqvsnpp8drqfz29adp98qmcdas8
+  - &studio age18tu8m4llgc2hquy9hkqn7e70hryp0df0ez3629umyzgs6ukl4gsq8tafgx
+creation_rules:
+  - path_regex: ^secrets\.yaml$
+    key_groups:
+      - age:
+          - *desktop
+          - *studio

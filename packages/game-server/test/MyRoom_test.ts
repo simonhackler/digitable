@@ -21,6 +21,13 @@ describe('testing your Colyseus app', () => {
 		await room.waitForNextPatch();
 
 		assert.deepStrictEqual(client1.state.toJSON(), {
+			phase: 'playing',
+			roomName: '',
+			minPlayers: 1,
+			maxPlayers: 20,
+			seats: {},
+			backs: {},
+			faces: {},
 			components: {},
 			positions: {},
 			flippable: {},
@@ -28,6 +35,9 @@ describe('testing your Colyseus app', () => {
 			players: {
 				[client1.sessionId]: {
 					id: client1.sessionId,
+					userId: '',
+					name: 'Player',
+					ready: false,
 					colorIndex: 0,
 					hand: {},
 					selection: {}

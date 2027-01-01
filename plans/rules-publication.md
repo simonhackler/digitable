@@ -8,7 +8,7 @@ game or deploying the server. Publishing another revision never changes an
 existing invitation, even for sessions that start tomorrow.
 
 Use **Automerge once at publication**, then run from verified, immutable
-artifacts. Build and play on the existing `studio-prod` NixOS machine with
+artifacts. Build and play on the existing `studio` NixOS machine with
 gVisor isolation from the first hosted job. The [sandbox plan](rules-sandbox.md)
 defines enforcement and the [submission protocol](rules-submissions.md)
 defines messages and limits. This plan connects both to project history.
@@ -226,13 +226,13 @@ execution, identities, resource limits and what the frontend can interpret.
 
 ## Delivery and release evidence
 
-| Step                                | Required proof                                                                                                                                                                                                                                       |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `feature/rules-runtime` · merged    | Use the shared checkpointed runtime and seeded [restart scenario](../e2e/rules-runtime.ts) as the reference.                                                                                                                                         |
-| `feature/rules-sandbox`             | Verify real NixOS isolation and aggregate budgets in CI and on `studio-prod`. Compare seeded Crazy Eights checkpoints, offers and seat views through restore and reshuffle. Keep a second match and normal services responsive under a failed build. |
-| `feature/rules-publication`         | Implement grants, pinning, export, isolated rendering, build, preflight and atomic publication. Block public enablement pending multiplayer verification.                                                                                            |
-| `feature/rules-sandbox-multiplayer` | Play through two browsers without registration. Verify reconnect privacy, migrated Western invitations and freeform rooms.                                                                                                                           |
-| `feature/rules-persistence`         | Persist the accepted runtime checkpoint, publication, seats and revision before broadcast. Recover after game-server loss, distinct from replacing a worker.                                                                                         |
+| Step                                | Required proof                                                                                                                                                                                                                                  |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `feature/rules-runtime` · merged    | Use the shared checkpointed runtime and seeded [restart scenario](../e2e/rules-runtime.ts) as the reference.                                                                                                                                    |
+| `feature/rules-sandbox`             | Verify real NixOS isolation and aggregate budgets in CI and on `studio`. Compare seeded Crazy Eights checkpoints, offers and seat views through restore and reshuffle. Keep a second match and normal services responsive under a failed build. |
+| `feature/rules-publication`         | Implement grants, pinning, export, isolated rendering, build, preflight and atomic publication. Block public enablement pending multiplayer verification.                                                                                       |
+| `feature/rules-sandbox-multiplayer` | Play through two browsers without registration. Verify reconnect privacy, migrated Western invitations and freeform rooms.                                                                                                                      |
+| `feature/rules-persistence`         | Persist the accepted runtime checkpoint, publication, seats and revision before broadcast. Recover after game-server loss, distinct from replacing a worker.                                                                                    |
 
 Run these publication regressions before enabling the feature:
 
