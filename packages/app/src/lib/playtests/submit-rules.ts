@@ -1,12 +1,11 @@
 import { resolve } from '$app/paths';
-import { capturePublication, type ProjectSession, type ProjectSnapshot } from '$lib/collaboration';
+import type { ProjectSession, ProjectSnapshot, PublicationCapture } from '$lib/collaboration';
 import { del, get, set } from 'idb-keyval';
 import type { Artwork } from './render-publication';
 import type { ArtworkSlot } from './rules-publication';
 import { registerPlaytestFeedbackImport } from './feedback';
 
-type Capture = Awaited<ReturnType<typeof capturePublication>>;
-type Pin = Omit<Capture, 'snapshot'>;
+type Pin = Omit<PublicationCapture, 'snapshot'>;
 type Draft = {
 	pin: Pin;
 	name: string;
@@ -184,7 +183,7 @@ export function rulesPublisher(session: ProjectSession, userId: string) {
 			if (!draft) {
 				if (!name) throw new Error('Start a new playtest.');
 				update('Syncing');
-				const captured = await capturePublication(session.name);
+				const captured = await session.capturePublication();
 				const { projectId, checkpointId, expectedDigest } = captured;
 				snapshot = captured.snapshot;
 				draft = {

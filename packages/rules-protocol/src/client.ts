@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createConnection, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { check, frameBytes, measureJson, parseJson } from './json';
-import { id, integer, list, record, shape, text } from './schema';
+import { decodeSources, id, integer, list, record, shape, text } from './schema';
 
 const headerBytes = 4096;
 const artifactBytes = 4 * 1024 * 1024;
@@ -19,25 +19,15 @@ export class JobError extends Error {
 	}
 }
 
-function sources(input: unknown, attachment: Uint8Array) {
-	shape(input, ['files']);
-	list(input.files, 128);
-	const seen = new Set<string>();
-	const decoder = new TextDecoder('utf-8', { fatal: true });
-	let offset = 0;
-	for (const file of input.files) {
-		shape(file, ['path', 'bytes']);
-		const { path, bytes } = file;
-		check(typeof path === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(path));
-		check(
-			!seen.has(path) && path.split('/').every((part) => part && part !== '.' && part !== '..')
-		);
-		seen.add(path);
-		integer(bytes, 1, attachment.byteLength - offset);
-		decoder.decode(attachment.subarray(offset, offset + bytes));
-		offset += bytes;
-	}
-	check(offset === attachment.byteLength && seen.has('game.ts'));
+export function buildJob(source: string, bindings: string, signal?: AbortSignal) {
+	const game = Buffer.from(source);
+	const setup = Buffer.from(bindings);
+	return job(
+		'build',
+		{ gameBytes: game.length, setupBytes: setup.length },
+		Buffer.concat([game, setup]),
+		{ signal }
+	);
 }
 
 function request(
@@ -51,11 +41,11 @@ function request(
 	if (attachment.byteLength > (op === 'build' ? frameBytes : artifactBytes))
 		throw new JobError('limit');
 	const binary = op === 'build' || op === 'image';
-	const limit = op === 'build' ? 64 * 1024 : op === 'image' ? 1024 : frameBytes;
+	const limit = binary ? 1024 : frameBytes;
 	const payload = Buffer.from(measureJson(input, limit).text);
 	if (binary) {
 		check(bundleDigest === undefined && runnerDigest === undefined);
-		if (op === 'build') sources(input, attachment);
+		if (op === 'build') decodeSources(input, attachment);
 		if (op === 'image') {
 			shape(input, ['width', 'height']);
 			integer(input.width, 1, 2048);

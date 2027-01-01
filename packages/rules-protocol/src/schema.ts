@@ -39,3 +39,16 @@ export function ids(value: unknown, max = 4096): asserts value is string[] {
 	for (const entry of value) id(entry);
 	check(new Set(value).size === value.length);
 }
+
+export function decodeSources(input: unknown, data: Uint8Array) {
+	shape(input, ['gameBytes', 'setupBytes']);
+	const { gameBytes, setupBytes } = input;
+	integer(gameBytes, 1, data.length - 1);
+	integer(setupBytes, 1);
+	check(setupBytes === data.length - gameBytes);
+	const decoder = new TextDecoder('utf-8', { fatal: true });
+	return new Map([
+		['game.ts', decoder.decode(data.subarray(0, gameBytes))],
+		['setup/setup.generated.ts', decoder.decode(data.subarray(gameBytes))]
+	]);
+}

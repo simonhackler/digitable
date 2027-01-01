@@ -110,7 +110,7 @@ describe('one job per connection', () => {
 	test('routes all operations and accepts fragmented binary and JSON replies', async () => {
 		const ids = new Set<string>();
 		const calls: [Parameters<typeof job>, 'play' | 'publish'][] = [
-			[['build', { files: [{ path: 'game.ts', bytes: 3 }] }, Buffer.from('♥')], 'publish'],
+			[['build', { gameBytes: 3, setupBytes: 1 }, Buffer.from('♥x')], 'publish'],
 			[image, 'publish'],
 			[['preflight', start, bundle, pins], 'publish'],
 			[['initialize', start, bundle, pins], 'play'],
@@ -168,19 +168,17 @@ describe('one job per connection', () => {
 			job('image', image[1], Buffer.alloc(4 * 1024 * 1024 + 1)),
 			failure('limit')
 		);
-		for (const files of [
-			[{ path: 'game.ts', bytes: 1 }],
-			[
-				{ path: 'game.ts', bytes: 1 },
-				{ path: '../module.ts', bytes: 2 }
-			],
-			[
-				{ path: 'game.ts', bytes: 1 },
-				{ path: 'game.ts', bytes: 2 }
-			]
+		for (const input of [
+			{ gameBytes: 1, setupBytes: 1 },
+			{ gameBytes: 0, setupBytes: 3 },
+			{ gameBytes: 1, setupBytes: 2, path: 'game.ts' }
 		]) {
-			await assert.rejects(job('build', { files }, Buffer.from('abc')), failure('invalid'));
+			await assert.rejects(job('build', input, Buffer.from('abc')), failure('invalid'));
 		}
+		await assert.rejects(
+			job('build', { gameBytes: 1, setupBytes: 2 }, Buffer.from('♥')),
+			failure('invalid')
+		);
 	});
 });
 

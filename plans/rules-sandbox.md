@@ -253,7 +253,7 @@ broker (0.25).
 | Scope      | Hard ceilings                                                                           |
 | ---------- | --------------------------------------------------------------------------------------- |
 | Execution  | 256 MiB, 0.5 CPU, 64 tasks, no swap; 5 s initialize/restore, 1 s move including startup |
-| Build      | 1 GiB, 0.75 CPU, 128 tasks, 30 s, 64 MiB scratch; 128 files, 2 MiB source, 4 MiB bundle |
+| Build      | 1 GiB, 0.75 CPU, 128 tasks, 30 s, 64 MiB scratch; two files, 2 MiB source, 4 MiB bundle |
 | Image      | 256 MiB, 0.5 CPU, 64 tasks, 5 s; cap decoded pixels before allocation                   |
 | Protocol   | 2 MiB per execution frame, 8 KiB stderr per job, depth 64, 100,000 JSON tokens          |
 | Projection | 20 seats, 4,096 nodes, 256 offers per seat, 1,024 bytes per displayed string            |
@@ -283,9 +283,9 @@ fail closed for rules while normal app and freeform traffic keep working.
 
 ### 4. Build immutable artifacts in isolation
 
-Accept an authenticated, size-limited map of regular source files rooted at
-`game.ts`. Count actual decoded bytes. Reject absolute paths, traversal,
-ambiguous normalization, duplicates, links and archives. Generate setup
+Accept exactly two bounded UTF-8 sources from the authenticated caller:
+`game.ts` followed by `setup/setup.generated.ts`. The builder fixes both
+paths and checks each byte length independently. Generate setup
 bindings from the same frozen inputs as the table. Use a fixed offline
 toolchain in a separate build job, with no user config, plugins, installs,
 lifecycle scripts or native add-ons.
