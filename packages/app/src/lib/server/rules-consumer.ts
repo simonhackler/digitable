@@ -16,7 +16,7 @@ import {
 	type RulesManifest,
 	type StagedSlot
 } from '@svg-table/db/schema';
-import { tableLayout, type RulesSetup } from '@svg-table/table/rules';
+import type { RulesSetup } from '@svg-table/table/rules';
 import { logWarn } from './otel-log';
 import { preflight } from './rules-build';
 import {
@@ -94,7 +94,6 @@ async function normalize(input: Input, slots: StagedSlot[], signal: AbortSignal)
 	const art: RulesSetup['art'] = Object.create(null);
 	let total = 0;
 	let background: string | null = null;
-	let dataUrl: string | null = null;
 	for (const slot of bound) {
 		signal.throwIfAborted();
 		const { image, width, height, side, cardId } = slot;
@@ -116,8 +115,6 @@ async function normalize(input: Input, slots: StagedSlot[], signal: AbortSignal)
 		const digest = normalized.get(image)!;
 		if (side === 'background') {
 			background = digest;
-			const bytes = await readObject('art', digest, signal);
-			dataUrl = `data:image/webp;base64,${bytes.toString('base64')}`;
 			continue;
 		}
 		if (!cardId || !slot.cardWidth || !slot.cardHeight) throw new JobError('invalid');
@@ -132,18 +129,19 @@ async function normalize(input: Input, slots: StagedSlot[], signal: AbortSignal)
 	for (const card of Object.values(art)) {
 		if (!card.front || !card.back) throw new JobError('invalid');
 	}
-	return { art, images, background, layout: tableLayout(input.layout.table, dataUrl) };
+	return { art, images, background };
 }
 
 async function preparePublication(
 	row: Claim,
 	{ input, pin, projectName }: Omit<ArchivedInput, 'files'>,
-	{ art, images, background, layout }: Awaited<ReturnType<typeof normalize>>,
+	{ art, images, background }: Awaited<ReturnType<typeof normalize>>,
 	bundle: Uint8Array,
 	signal: AbortSignal
 ) {
 	const { setup, bundleDigest, runnerDigest } = await preflight(input, art, bundle, signal);
 	const { id, projectId, checkpointId, expectedDigest, archiveDigest } = row;
+	const layout = input.layout;
 	const manifest: RulesManifest = {
 		version: 1,
 		protocol: 1,

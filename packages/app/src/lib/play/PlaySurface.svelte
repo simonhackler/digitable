@@ -91,8 +91,8 @@
 		setPlaytestReconnectToken
 	} from './playtest-room-helpers';
 	import { multiplayer, type PlayRoom, type TableConnection } from './room-types';
-	import type { RulesChoice, RulesLayout, RulesView } from '@svg-table/table/rules';
-	import { connectRules } from './rules-session';
+	import type { RulesChoice, RulesView } from '@svg-table/table/rules';
+	import { connectRules, rulesTextures, type RulesBoard } from './rules-session';
 
 	type PlayRoomConnection =
 		| { kind: 'localPlay' }
@@ -118,7 +118,7 @@
 		e2e = false
 	}: {
 		projectName: string;
-		rulesLayout?: RulesLayout | null;
+		rulesLayout?: RulesBoard | null;
 		fileSystem?: FsDir;
 		snapshot?: ProjectSnapshot;
 		roomConnection?: PlayRoomConnection;
@@ -814,7 +814,10 @@
 
 	async function initEditor(app: Application<Renderer>, previewer: PreviewHelper) {
 		app.stage.eventMode = 'static';
-		const tableLayer = await createTableLayer(localTable);
+		const tableLayer = await createTableLayer(
+			localTable,
+			rulesLayout?.background ? textures?.get(rulesLayout.background) : undefined
+		);
 		viewport.addChild(tableLayer);
 
 		boardContainer = new Container();
@@ -1452,6 +1455,7 @@
 			submissions = room.submissions;
 			transitions = connectRules({
 				...shared,
+				texture: textures!.get,
 				animator,
 				room,
 				cards,
@@ -1495,6 +1499,7 @@
 	const cardLoader = untrack(() =>
 		rulesLayout ? null : createCardLoader(projectName, projectSource())
 	);
+	const textures = untrack(() => rulesLayout && rulesTextures(rulesLayout.images));
 	const [loadedTable, application] = await Promise.all([loadTable(), initApp()]);
 	const tableData = loadedTable.data;
 	const tableBlockMessage = loadedTable.error?.message;
@@ -1606,6 +1611,7 @@
 		document.removeEventListener('contextmenu', blockNativeContextMenu);
 		window.removeEventListener('keydown', handleCameraShortcut);
 		cardLoader?.destroy();
+		textures?.destroy();
 		room?.destroy();
 	});
 

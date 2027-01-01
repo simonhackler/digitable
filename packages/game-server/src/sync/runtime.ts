@@ -190,18 +190,9 @@ function applySeat(
 	}
 	Object.assign(record, fields);
 	syncList(record.hand, hand);
-	const backs = new Set<string>();
-	for (const [id, component] of room.components) {
-		if (!restricted.has(id) && component.backId) backs.add(component.backId);
-	}
-	for (const map of [room.components, room.positions, room.flippable, room.faces, room.backs]) {
+	for (const map of [room.components, room.positions, room.flippable, room.faces]) {
 		for (const [id, item] of map) {
-			const allowed =
-				map === room.faces
-					? exposed.has(id)
-					: map === room.backs
-						? backs.has(id)
-						: !restricted.has(id);
+			const allowed = map === room.faces ? exposed.has(id) : !restricted.has(id);
 			if (allowed && !view.has(item)) view.add(item);
 			if (!allowed && view.has(item)) view.remove(item);
 		}

@@ -21,8 +21,10 @@
     pkgs.stdenv.hostPlatform.system == "x86_64-linux"
     && builtins.pathExists /dev/kvm
     && builtins.getEnv "DEV_RULES" != "false";
-  rulesEnv = lib.optionalString rulesEnabled ''
+  rulesProfile = lib.optionalString rulesEnabled ''
     . "$DEVENV_STATE/rules-vm/env"
+  '';
+  rulesEnv = rulesProfile + lib.optionalString rulesEnabled ''
     export RULES_INTERNAL_TOKEN="$(cat "$DEVENV_STATE/.env.rules")"
   '';
   worktreePath = config.devenv.root;
@@ -444,11 +446,10 @@ in {
     game-server = {
       ports.http.allocate = 2567;
       exec = ''
-        ${rulesEnv}
+        ${rulesProfile}
         exec bun run --filter=boardgame-server start
       '';
       env.PORT = toString serverPort;
-      env.RULES_APP_URL = "http://127.0.0.1:${toString appPort}";
     };
 
     sync-server = {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { Decoder, Encoder, StateView } from '@colyseus/schema';
-import { Artwork, BoardGameRoomState, Seat } from '../src/sync/schema/MyRoomState';
+import { BoardGameRoomState, Face, Seat } from '../src/sync/schema/MyRoomState';
 import { recordTimeline } from '../src/sync/timeline';
 
 describe('recorded table perspectives', () => {
@@ -8,8 +8,8 @@ describe('recorded table perspectives', () => {
 		const room = new BoardGameRoomState();
 		const encoder = new Encoder(room);
 		const views = new Map<string, StateView>();
-		const bomb = new Artwork('public bomb');
-		const peek = new Artwork('private peek');
+		const bomb = new Face('public bomb');
+		const peek = new Face('private peek');
 		room.faces.set('bomb', bomb);
 		room.faces.set('peek', peek);
 		for (const seat of ['0', '1']) {
@@ -63,6 +63,6 @@ describe('recorded table perspectives', () => {
 		}
 		const owner = new Decoder(new BoardGameRoomState());
 		for (const step of timeline.since('0', 3).restore) owner.decode(step.bytes);
-		assert.equal(owner.state.faces.get('peek')?.url, 'private peek');
+		assert.equal(owner.state.faces.get('peek')?.assetId, 'private peek');
 	});
 });

@@ -1,11 +1,9 @@
 import type { TableNode, TableState } from '@svg-table/table';
-import { isPlayTarget, type RulesSetup } from '@svg-table/table/rules';
-import { bytes, check, sameJson } from './json';
+import { isPlayTarget, pileDefinitions, type RulesSetup } from '@svg-table/table/rules';
+import { check, sameJson } from './json';
 import { id, ids, integer, record, shape } from './schema';
 
 const maxNodes = 4096;
-const seatBudget = 8 * 1024 * 1024;
-const revisionBudget = 32 * 1024 * 1024;
 
 function geometry(value: unknown, min = -100_000) {
 	check(typeof value === 'number' && value >= min && value <= 100_000);
@@ -115,37 +113,15 @@ export function validateTable(
 		}
 	}
 
-	const samples = new Map<string | undefined, string>();
-	for (const node of Object.values(setup.table.nodes)) {
-		if (!node.stack || !node.container?.children.length) continue;
-		const sample = setup.table.nodes[node.container.children[0]].card?.definitionId;
-		if (sample) samples.set(node.deckName, sample);
-	}
-	const sizes = new Map<string, { front: number; back: string }>();
-	const images = new Map<string, number>();
-	let uniqueBytes = 0;
-	function image(url: string) {
-		check(typeof url === 'string' && url.length && url.length <= seatBudget);
-		const cached = images.get(url);
-		if (cached !== undefined) return cached;
-		const size = bytes(url);
-		uniqueBytes += size;
-		check(uniqueBytes <= revisionBudget);
-		images.set(url, size);
-		return size;
-	}
+	const samples = pileDefinitions(setup.table);
 	function artwork(definition: string | undefined) {
 		check(definition && Object.hasOwn(setup.art, definition));
-		const cached = sizes.get(definition);
-		if (cached) return cached;
 		const { front, back, width, height } = setup.art[definition];
 		geometry(width, 0);
 		geometry(height, 0);
 		check(width > 0 && height > 0);
-		const size = { front: image(front), back };
-		image(back);
-		sizes.set(definition, size);
-		return size;
+		id(front);
+		id(back);
 	}
 
 	const parents = new Map<string, TableNode>();
@@ -177,8 +153,6 @@ export function validateTable(
 	const pending = [{ node: root, depth: 1 }];
 	const cards = new Map<string, string | undefined>();
 	const targets = new Set<string>();
-	const piles = new Set<string>();
-	let expanded = 0;
 	let visited = 0;
 	while (pending.length) {
 		const { node, depth } = pending.pop()!;
@@ -186,38 +160,17 @@ export function validateTable(
 		visited++;
 		const parent = parents.get(node.id);
 		if (node.card) {
-			if (!parent?.stack && (parent?.hand || node.visible !== false)) {
+			if (!parent?.stack && (parent?.hand || node.visible !== false))
 				cards.set(node.id, parent?.hand?.owner);
-				expanded += artwork(node.card.definitionId).front;
-				check(expanded <= revisionBudget);
-			}
 			continue;
 		}
 		const children = node.container!.children;
 		for (const key of children) pending.push({ node: nodes[key], depth: depth + 1 });
-		if (node.stack && children.length) piles.add(artwork(samples.get(node.deckName)).back);
+		if (node.stack && children.length) artwork(samples.get(node.deckName));
 		if (isPlayTarget(node, root.id)) targets.add(node.id);
 	}
 	for (const node of Object.values(nodes)) if (node.card && !parents.has(node.id)) visited++;
 	check(visited === entries.length);
 
-	// Charge a face for each exposed instance but each shared back only once
-	// per seat. Hosted play supplies the actual data URLs; preflight uses digests.
-	let total = 0;
-	function budget(seat: string, reveals: Set<string>, hidden: Set<string>, choiceBytes: number) {
-		let size = choiceBytes;
-		const backs = new Set(piles);
-		for (const [key, owner] of cards) {
-			if (owner !== undefined && owner !== seat) continue;
-			const node = nodes[key];
-			const art = artwork(node.card!.definitionId);
-			backs.add(art.back);
-			if (!hidden.has(key) && (owner === seat || reveals.has(key) || node.faceUp))
-				size += art.front;
-		}
-		for (const back of backs) size += images.get(back)!;
-		total += size;
-		check(size <= seatBudget && total <= revisionBudget);
-	}
-	return { cards, targets, budget };
+	return { cards, targets };
 }

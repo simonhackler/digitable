@@ -1,7 +1,7 @@
 import type { Execution } from '@digitable/rules-runtime';
 import type { RulesSetup } from '@svg-table/table/rules';
 import { validateState } from './engine';
-import { bytes, check, frameBytes, maxTokens, measureJson, sameJson } from './json';
+import { check, frameBytes, maxTokens, measureJson, sameJson } from './json';
 import { id, ids, integer, list, record, shape, text } from './schema';
 import { validateTable } from './table';
 
@@ -43,14 +43,12 @@ function validateSeats(
 			references.forEach(known);
 		}
 		const reveals = new Set(policy.faceUp);
-		const hidden = new Set(policy.hidden);
-		for (const key of hidden) check(!reveals.has(key));
+		for (const key of policy.hidden ?? []) check(!reveals.has(key));
 
 		const active = ctx.activePlayers
 			? Object.hasOwn(ctx.activePlayers, seat)
 			: ctx.currentPlayer === seat;
 		list(actions, ctx.gameover === undefined && active ? 256 : 0);
-		let aliases = actions.length;
 		for (const action of actions) {
 			shape(action, ['move', 'args'], ['label', 'ignoreStaleStateID']);
 			const { move, args, label, ignoreStaleStateID } = action;
@@ -67,7 +65,6 @@ function validateSeats(
 					if (label) text(`${label} · ${option.label}`);
 					ids(option.cardIds);
 					option.cardIds.forEach(known);
-					aliases += option.cardIds.length;
 				} else {
 					shape(option, ['type', 'cardId', 'targetNodeId']);
 					check(option.type === 'play');
@@ -75,19 +72,12 @@ function validateSeats(
 					known(option.cardId);
 					id(option.targetNodeId);
 					check(table.targets.has(option.targetNodeId));
-					aliases++;
 				}
 			}
 			const submission = measureJson({ revision, seat, action: { move, args } });
 			largestBytes = Math.max(largestBytes, submission.size);
 			largestTokens = Math.max(largestTokens, submission.tokens);
 		}
-		table.budget(
-			seat,
-			reveals,
-			hidden,
-			bytes(policy.status) + bytes(JSON.stringify(actions)) + aliases * 32
-		);
 	}
 
 	// Account for the runner envelope, including its extra level of nesting.

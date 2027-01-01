@@ -245,5 +245,5 @@ export function rulesInputs(snapshot: ProjectSnapshot, parse: (source: string) =
 	const table = compileTable(authored, decks);
 	if (Object.keys(table.nodes).length > 4096 || bytes(JSON.stringify(table)) > 2 * mib)
 		throw new Error('The compiled table exceeds the publication limits.');
-	return { table, layout: tableLayout(authored, null), ...readiness, bindings, entries };
+	return { table, layout: tableLayout(authored), ...readiness, bindings, entries };
 }

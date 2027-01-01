@@ -201,12 +201,10 @@ browser cache key as proof of ownership or expose it to players.
 | Private S3-compatible storage | Expiring uploads, normalized artwork and any required private source archive                           |
 | Game server                   | Live checkpoints, seat-bound offers, submission queue and filtered views; durable recovery follows     |
 
-For v1 keep the bounded bundle in PostgreSQL by digest. Have the app's private
-artifact reader return only artwork referenced by the room's verified manifest
-to the authenticated game server. Check bytes against the digest and enforce
-cache budgets. No general bucket read or client-selected object keys. On room
-start verify the publication and approved runtime profile; unavailable,
-corrupt or revoked artifacts block play. Never silently rebuild or upgrade.
+For v1 keep the bounded bundle in PostgreSQL by digest. On room start verify
+the publication and approved runtime profile. Never silently rebuild or upgrade.
+The app serves participants only WebPs from the playtest's verified manifest
+and checks each object's digest. The game server uses asset IDs throughout.
 **Starting a session must work with Automerge offline.**
 
 ## 4. Enforce the sandbox and player boundary
@@ -238,7 +236,7 @@ execution, identities, resource limits and what the frontend can interpret.
   base after awaiting the job. A timeout, invalid last seat or stale reply
   changes no state, offers, aliases or patches.
 - Send filtered Colyseus StateViews, plain text, supported choices and
-  authorized raster art only, including initial join and reconnect. Never send
+  visible face references only, including initial join and reconnect. Never send
   source, document URLs, bundles, private card fields, arbitrary asset URLs
   or executable markup. Invalid or incomplete artwork blocks publication even
   if the build succeeds.

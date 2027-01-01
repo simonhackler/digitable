@@ -3,8 +3,14 @@ import { verifyAndConsumeGameTicket } from '@svg-table/db/tickets';
 import { getPlaytestSetup, hashPassword, verifyPassword } from '@svg-table/db/private-rooms';
 
 import { StateView } from '@colyseus/schema';
-import { claimMatch, endMatch, saveMatch, type Publication } from '@svg-table/db/rules';
-import { artifacts, executor } from '../rules/host';
+import {
+	claimMatch,
+	endMatch,
+	loadPublication,
+	saveMatch,
+	type Publication
+} from '@svg-table/db/rules';
+import { executor } from '../rules/host';
 import { submissions } from '../rules/queue';
 import { projection } from '../sync/runtime';
 import { opaqueId } from '../sync/presentation';
@@ -119,12 +125,12 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 		const setup = await getPlaytestSetup(this.playtestId, this.privateRoomId);
 		if (!setup) throw new ServerError(403, 'Invalid playtest room');
 		if (setup.legacy) throw new ServerError(503, 'Rules migration required');
-		// Loading verified art and restoring a checkpoint may outlast the
+		// Loading the publication and restoring a checkpoint may outlast the
 		// initial seat reservation timer. Arm it only for a ready lobby.
 		if (setup.publicationId) this.autoDispose = false;
 		const game =
 			setup.publicationId &&
-			(await artifacts(setup.publicationId).catch(() => {
+			(await loadPublication(setup.publicationId).catch(() => {
 				throw new ServerError(503, 'Rules unavailable');
 			}));
 		const minPlayers = game?.minPlayers ?? requirePlayerLimit(options.minPlayers, 'minPlayers');
