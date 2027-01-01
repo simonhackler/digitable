@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import type { Execution } from '@digitable/rules-runtime';
 import type { RulesSetup } from '@svg-table/table/rules';
 import { db } from './client';
 import {
+	matchExpiry,
 	privateRooms,
 	rulesBundles,
 	rulesMatches,
@@ -136,6 +137,17 @@ async function activePublication(tx: Transaction, privateRoomId: string) {
 	return verifyManifest(row);
 }
 
+// Only a committed start or move renews the deadline. Recovery, rejected
+// moves and clients holding a connection open cannot keep a match alive.
+const unexpired = gt(rulesMatches.expiresAt, sql`now()`);
+
+export async function expireMatches() {
+	return db
+		.delete(rulesMatches)
+		.where(lte(rulesMatches.expiresAt, sql`now()`))
+		.returning({ roomId: rulesMatches.roomId, fence: rulesMatches.fence });
+}
+
 export async function activeMatches() {
 	return db
 		.select({
@@ -156,6 +168,7 @@ export async function activeMatches() {
 		.where(
 			and(
 				isNotNull(privateRooms.inviteCode),
+				unexpired,
 				isNotNull(rulesMatches.revision),
 				isNull(rulesPublications.revokedAt)
 			)
@@ -167,25 +180,33 @@ export async function claimMatch(
 	publicationId: string,
 	roomId: string,
 	roomName: string,
-	passwordHash: string | null = null
-): Promise<{ fence: string; passwordHash: string | null; match?: Match }> {
+	passwordHash: string | null = null,
+	recover = false
+): Promise<{ fence: string; passwordHash: string | null; match?: Match } | undefined> {
 	return db.transaction(async (tx) => {
 		const publication = await activePublication(tx, privateRoomId);
 		if (publication.id !== publicationId) throw new Error('Publication mismatch');
 		const fence = randomUUID();
-		const [row] = await tx
-			.insert(rulesMatches)
-			.values({ roomId, roomName, privateRoomId, publicationId, fence, passwordHash })
-			.onConflictDoUpdate({
-				target: rulesMatches.roomId,
-				set: { fence },
-				setWhere: and(
-					eq(rulesMatches.publicationId, publicationId),
-					eq(rulesMatches.privateRoomId, privateRoomId),
-					eq(rulesMatches.roomName, roomName)
-				)
-			})
-			.returning();
+		// If the sweep removed a match between enumeration and recovery, do
+		// not recreate it as a new, passwordless lobby.
+		const eligible = and(
+			unexpired,
+			eq(rulesMatches.publicationId, publicationId),
+			eq(rulesMatches.privateRoomId, privateRoomId),
+			eq(rulesMatches.roomName, roomName)
+		);
+		const [row] = recover
+			? await tx
+					.update(rulesMatches)
+					.set({ fence })
+					.where(and(eligible, eq(rulesMatches.roomId, roomId), isNotNull(rulesMatches.revision)))
+					.returning()
+			: await tx
+					.insert(rulesMatches)
+					.values({ roomId, roomName, privateRoomId, publicationId, fence, passwordHash })
+					.onConflictDoUpdate({ target: rulesMatches.roomId, set: { fence }, setWhere: eligible })
+					.returning();
+		if (!row && recover) return;
 		if (!row) throw new Error('Match publication mismatch');
 		const { revision, roster, names, seed, execution } = row;
 		if (revision === null && !execution && !roster && !names && seed === null)
@@ -244,10 +265,11 @@ export async function saveMatch(
 			throw new Error('Match does not fit publication');
 		const [saved] = await tx
 			.update(rulesMatches)
-			.set({ revision, execution, roster, names, seed })
+			.set({ revision, execution, roster, names, seed, expiresAt: matchExpiry })
 			.where(
 				and(
 					owner,
+					unexpired,
 					eq(rulesMatches.publicationId, publication.id),
 					expectedRevision === null
 						? isNull(rulesMatches.revision)

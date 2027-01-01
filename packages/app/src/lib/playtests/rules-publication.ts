@@ -1,7 +1,6 @@
 import { analyze } from '$lib/code-flow/source';
 import { ruleTitle, statusLabels, type RuleKey } from '$lib/code-flow/rules';
 import type { ProjectSnapshot } from '$lib/collaboration';
-import { svgFileMaterializer } from '$lib/collaboration/svg-file';
 import { gameMetadataMaterializer } from '$lib/collaboration/game-metadata';
 import { tableLayout } from '@svg-table/table/rules';
 import {
@@ -12,11 +11,12 @@ import {
 	type LoadedDeck
 } from '@svg-table/table/setup';
 import { svgElementToTable } from '../../routes/games/[gameName]/setup/table';
-import { cardFields } from './card-fields';
+import { snapshotDeck, snapshotTable } from '$lib/play/snapshot-deck';
+import { PublicationTooLarge } from '@digitable/project';
+import { artworkLimits, type ArtworkSlot } from './publication-contract';
 import z from 'zod';
 
 export type PlayMode = 'freeform' | 'rules';
-export type ArtworkSlot = { cardId?: string; side: 'front' | 'back' | 'background' };
 export type ArtworkEntry = ArtworkSlot & {
 	width: number;
 	height: number;
@@ -105,10 +105,10 @@ export function rulesReadiness(snapshot: ProjectSnapshot) {
 	const metadata = snapshot.member('game-metadata', 'game.json')?.document;
 	if (!metadata) throw new Error('Add game.json to the project.');
 	if (bytes(gameMetadataMaterializer.serialize(metadata)) > 65536)
-		throw new Error('game.json exceeds 64 KiB.');
+		throw new PublicationTooLarge('game.json exceeds 64 KiB.');
 	const source = snapshot.member('code-flow', 'game.ts')?.document.content;
 	if (!source?.trim()) throw new Error('Add game rules in Code Flow.');
-	if (bytes(source) > 2 * mib) throw new Error('game.ts exceeds 2 MiB.');
+	if (bytes(source) > 2 * mib) throw new PublicationTooLarge('game.ts exceeds 2 MiB.');
 	if (!snapshot.member('table-setup', 'setup/table.svg'))
 		throw new Error('Save a table in Setup before publishing.');
 
@@ -151,14 +151,7 @@ export function backgroundSize({ width, height }: { width: number; height: numbe
 	};
 }
 
-export function template(snapshot: ProjectSnapshot, deck: string, side: 'front' | 'back') {
-	const path = `components/${deck}/${side}.svg` as const;
-	const member = snapshot.member('component-svg', path);
-	if (!member) throw new Error(`Missing ${path}.`);
-	return svgFileMaterializer.serialize(member.document);
-}
-
-function faceSize(root: Element) {
+export function faceSize(root: Element) {
 	const box = root
 		.getAttribute('viewBox')
 		?.trim()
@@ -176,10 +169,12 @@ function faceSize(root: Element) {
 	};
 }
 
-export function rulesInputs(snapshot: ProjectSnapshot, parse: (source: string) => Element) {
+export function rulesInputs<T extends Element>(
+	snapshot: ProjectSnapshot,
+	parse: (source: string) => T
+) {
 	const readiness = rulesReadiness(snapshot);
-	const setup = snapshot.member('table-setup', 'setup/table.svg')!;
-	const root = parse(svgFileMaterializer.serialize(setup.document));
+	const root = snapshotTable(snapshot, parse);
 	const groups = new Set<string>();
 	const lengths = new Map<string, number>();
 	for (const el of Array.from(root.getElementsByTagName('*'))) {
@@ -206,18 +201,20 @@ export function rulesInputs(snapshot: ProjectSnapshot, parse: (source: string) =
 		throw new Error('Check table geometry and move any initial shuffle into game.ts.');
 	const bindings = generateSetup(authored);
 	if (bytes(bindings) + bytes(readiness.source) > 2 * mib)
-		throw new Error('game.ts and generated setup exceed 2 MiB.');
+		throw new PublicationTooLarge('game.ts and generated setup exceed 2 MiB.');
 
 	const entries: ArtworkEntry[] = [{ side: 'background', ...backgroundSize(authored.table) }];
 	const decks: LoadedDeck[] = [];
+	const templates = [];
 	const ids = new Set<string>();
 	for (const deckName of tableReferencedDeckNames(authored)) {
-		const fields = cardFields(snapshot, deckName);
+		const deck = snapshotDeck(snapshot, deckName, parse);
+		templates.push(deck);
+		const { fields } = deck;
 		if (!fields.size) throw new Error(`Missing or empty components/${deckName}/data.csv.`);
-		if (entries.length + 2 * fields.size > 4096) throw new Error('Artwork exceeds 4096 slots.');
-		const front = parse(template(snapshot, deckName, 'front'));
-		const back = parse(template(snapshot, deckName, 'back'));
-		const sizes = { front: faceSize(front), back: faceSize(back) };
+		if (entries.length + 2 * fields.size > artworkLimits.slots)
+			throw new PublicationTooLarge('Artwork exceeds 4096 slots.');
+		const sizes = { front: faceSize(deck.front), back: faceSize(deck.back) };
 		const { cardWidth: width, cardHeight: height } = sizes.front;
 		const cards = [];
 		for (const [cardId, row] of fields) {
@@ -241,9 +238,10 @@ export function rulesInputs(snapshot: ProjectSnapshot, parse: (source: string) =
 			0
 		) > 32768
 	)
-		throw new Error('The table has too many cards, slots or restrictions.');
+		throw new PublicationTooLarge('The table has too many cards, slots or restrictions.');
 	const table = compileTable(authored, decks);
 	if (Object.keys(table.nodes).length > 4096 || bytes(JSON.stringify(table)) > 2 * mib)
-		throw new Error('The compiled table exceeds the publication limits.');
-	return { table, layout: tableLayout(authored), ...readiness, bindings, entries };
+		throw new PublicationTooLarge('The compiled table exceeds the publication limits.');
+	const input = { table, layout: tableLayout(authored), ...readiness, bindings, entries };
+	return { input, root, authored, templates };
 }

@@ -57,6 +57,13 @@
 			"when": 1798571535087,
 			"tag": "0007_rules_publications",
 			"breakpoints": true
+		},
+		{
+			"idx": 8,
+			"version": "7",
+			"when": 1798835821081,
+			"tag": "0008_expire_rules_matches",
+			"breakpoints": true
 		}
 	]
 }

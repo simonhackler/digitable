@@ -1,17 +1,14 @@
-import { createCardRenderer, createFaceLoader } from '$lib/card-renderer';
+import { createCardRenderer } from '$lib/card-renderer';
 import { encodeText, hashBytes, type ProjectSnapshot } from '$lib/collaboration';
-import { loadRequiredTableSnapshot } from '$lib/play/table-surface';
-import { tableReferencedDeckNames } from '@svg-table/table/setup';
-import {
-	getProjectFilePath,
-	loadSpreadsheetDataFromDocument
-} from '../../routes/games/[gameName]/data-loader';
-import { getSvgDataMap, loadSvgTemplate } from '../../routes/games/[gameName]/svg-helpers';
-import { backgroundSvg } from './render-rules';
-import { rulesInputs, template, type ArtworkEntry, type ArtworkSlot } from './rules-publication';
+import { deckCards, prepareDeck } from '$lib/play/browser-deck';
+import { getProjectFilePath } from '../../routes/games/[gameName]/data-loader';
+import { loadSvgTemplate } from '../../routes/games/[gameName]/svg-helpers';
+import { backgroundSvg, sizeFace } from './render-rules';
+import { rulesInputs } from './rules-publication';
+import { artworkLimits, type ArtworkSlot, type ArtworkReference } from './publication-contract';
 
 export type Artwork = {
-	entries: (ArtworkSlot & ({ part: string } | { digest: string }))[];
+	entries: ArtworkReference[];
 	parts: Map<string, Blob>;
 	keys: (ArtworkSlot & { key: string })[];
 };
@@ -24,16 +21,12 @@ export async function renderPublication(
 	reuse: Map<string, string>,
 	signal: AbortSignal
 ): Promise<Artwork> {
-	const parser = new DOMParser();
-	const { entries } = rulesInputs(snapshot, (source) => {
-		const root = parser.parseFromString(source, 'image/svg+xml').documentElement;
-		if (!(root instanceof SVGSVGElement)) throw new Error('Invalid SVG template.');
-		return root;
+	const { root, authored, templates } = rulesInputs(snapshot, (source) => {
+		const svg = loadSvgTemplate(source);
+		if (!(svg instanceof SVGSVGElement)) throw new Error('Invalid SVG template.');
+		return svg;
 	});
-	const loaded = loadRequiredTableSnapshot(snapshot);
-	if (loaded.error) throw new Error(loaded.error.message);
-	const background = backgroundSvg(loaded.data);
-	if (!background) throw new Error('Missing setup/table.svg.');
+	const background = backgroundSvg(root, authored);
 	await document.fonts.ready;
 	const fonts = Array.from(document.fonts, (font) => [
 		font.family,
@@ -49,17 +42,15 @@ export async function renderPublication(
 	let pixels = 0;
 	let bytes = 0;
 
-	async function render(svg: SVGSVGElement, { width, height, side }: ArtworkEntry) {
+	async function render(svg: SVGSVGElement) {
 		signal.throwIfAborted();
-		// generateSvg gives previews a random DOM id. It isn't a render input.
-		if (side !== 'background') svg.removeAttribute('id');
-		if (!svg.hasAttribute('viewBox'))
-			svg.setAttribute(
-				'viewBox',
-				`0 0 ${parseFloat(svg.getAttribute('width')!)} ${parseFloat(svg.getAttribute('height')!)}`
-			);
-		svg.setAttribute('width', String(width));
-		svg.setAttribute('height', String(height));
+		const card = svg !== background;
+		if (card) {
+			// generateSvg gives previews a random DOM id. It isn't a render input.
+			sizeFace(svg).removeAttribute('id');
+		}
+		const width = svg.width.baseVal.value;
+		const height = svg.height.baseVal.value;
 		const dependencies = [];
 		for (const image of svg.querySelectorAll('image')) {
 			const ref = image.href.baseVal.trim();
@@ -79,7 +70,7 @@ export async function renderPublication(
 					'webp-v1',
 					navigator.userAgent,
 					fonts,
-					side === 'background',
+					!card,
 					width,
 					height,
 					new XMLSerializer().serializeToString(svg),
@@ -91,14 +82,15 @@ export async function renderPublication(
 		const identity = digest ?? key;
 		if (!distinct.has(identity)) {
 			distinct.add(identity);
-			if (distinct.size > 256) throw new Error('Artwork exceeds 256 distinct images.');
+			if (distinct.size > artworkLimits.images)
+				throw new Error('Artwork exceeds 256 distinct images.');
 			pixels += width * height;
-			if (pixels > 32_000_000) throw new Error('Artwork exceeds 32 megapixels.');
+			if (pixels > artworkLimits.pixels) throw new Error('Artwork exceeds 32 megapixels.');
 		}
 		if (digest) return { key, digest };
 		const cached = rendered.get(key);
 		if (cached) return { key, part: cached };
-		const canvas = await renderer.render(svg, side !== 'background');
+		const canvas = await renderer.render(svg, card);
 		if (canvas.width !== width || canvas.height !== height)
 			throw new Error('Unexpected artwork size.');
 		const blob = await new Promise<Blob>((resolve, reject) =>
@@ -108,11 +100,11 @@ export async function renderPublication(
 					else reject(new Error('WebP export failed.'));
 				},
 				'image/webp',
-				side === 'background' ? 0.9 : 0.8
+				card ? 0.8 : 0.9
 			)
 		);
 		bytes += blob.size;
-		if (blob.size > 4 * 1024 ** 2 || bytes > 8 * 1024 ** 2)
+		if (blob.size > artworkLimits.imageBytes || bytes > artworkLimits.totalBytes)
 			throw new Error('Artwork exceeds the upload limit.');
 		const part = `image${artwork.parts.size}`;
 		rendered.set(key, part);
@@ -131,30 +123,12 @@ export async function renderPublication(
 	}
 
 	try {
-		await bind({ side: 'background' }, render(background, entries[0]));
-		for (const deck of tableReferencedDeckNames(loaded.data.table)) {
-			const front = loadSvgTemplate(template(snapshot, deck, 'front'));
-			const back = loadSvgTemplate(template(snapshot, deck, 'back'));
-			const sheet = loadSpreadsheetDataFromDocument(
-				getSvgDataMap(front, back),
-				deck,
-				snapshot.member('component-data', `components/${deck}/data.csv`)?.document
-			);
-			if (sheet.error) throw new Error(sheet.error.message);
-			const headers = sheet.data.cols.map((column) => column.title as string);
-			const sizes = entries.slice(artwork.entries.length, artwork.entries.length + 2);
-			const faces = {
-				front: createFaceLoader(front, headers, '', (svg) => render(svg, sizes[0])),
-				back: createFaceLoader(back, headers, 'back_', (svg) => render(svg, sizes[1]))
-			};
-			for (const row of sheet.data.data) {
-				for (const side of ['front', 'back'] as const) {
-					const cardId = row[0];
-					const expected = entries[artwork.entries.length];
-					if (expected?.cardId !== cardId || expected.side !== side)
-						throw new Error(`Check card IDs in ${deck}.`);
-					await bind({ cardId, side }, faces[side](row));
-				}
+		await bind({ side: 'background' }, render(background));
+		for (const deck of templates) {
+			for (const { id, front, back } of deckCards(prepareDeck(deck), render)) {
+				if (!deck.fields.has(id)) throw new Error(`Check card IDs in ${deck.name}.`);
+				await bind({ cardId: id, side: 'front' }, front());
+				await bind({ cardId: id, side: 'back' }, back());
 			}
 		}
 		return artwork;

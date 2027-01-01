@@ -8,7 +8,7 @@ import {
 import { parseSvgDocument } from '@svg-table/svgeditor/document';
 import { DOMParser } from '@xmldom/xmldom';
 import { expect, it } from 'vitest';
-import { materialize } from './rules-input';
+import { materialize } from './rules/input';
 
 // Exercise the structured archive boundary without a browser, sync service or broker.
 const project = new URL('../../../../../projects/crazy-eights/', import.meta.url);

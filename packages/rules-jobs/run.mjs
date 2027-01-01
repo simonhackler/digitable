@@ -1,14 +1,11 @@
 import {
 	check,
 	frameBytes,
-	id,
 	integer,
-	list,
 	measureJson,
 	parseJson,
-	record,
 	shape,
-	text
+	validateOperation
 } from './protocol.mjs';
 import runtime from 'file:///game.js';
 
@@ -26,30 +23,10 @@ function execute(request) {
 	shape(request, ['v', 'op', 'input']);
 	const { v, op, input } = request;
 	check(v === 1);
-	switch (op) {
-		case 'initialize':
-			shape(input, ['table', 'numPlayers', 'seed']);
-			record(input.table);
-			integer(input.numPlayers, 1, 20);
-			if (typeof input.seed !== 'number') text(input.seed);
-			return runtime.initialize(input);
-		case 'move':
-			shape(input, ['checkpoint', 'submission']);
-			record(input.checkpoint);
-			shape(input.submission, ['revision', 'seat', 'action']);
-			integer(input.submission.revision);
-			id(input.submission.seat);
-			shape(input.submission.action, ['move', 'args']);
-			id(input.submission.action.move);
-			list(input.submission.action.args, 1);
-			return runtime.move(input.checkpoint, input.submission);
-		case 'restore':
-			shape(input, ['checkpoint']);
-			record(input.checkpoint);
-			return runtime.restore(input.checkpoint);
-		default:
-			throw new Error('Unsupported operation');
-	}
+	validateOperation(op, input);
+	if (op === 'initialize') return runtime.initialize(input);
+	if (op === 'move') return runtime.move(input.checkpoint, input.submission);
+	return runtime.restore(input.checkpoint);
 }
 
 try {

@@ -2,7 +2,8 @@ import { env } from '$env/dynamic/private';
 import { isCheckpointId, isProjectId, isPublicationDigest } from '@digitable/project/identifiers';
 import { parseJson } from '@digitable/rules-protocol';
 import { error, isHttpError, type RequestEvent, type RequestHandler } from '@sveltejs/kit';
-import { logWarn } from './otel-log';
+import { logWarn } from '../otel-log';
+import type { PublicationErrorCode } from '$lib/playtests/publication-contract';
 import z from 'zod';
 
 export const digest = z.string().refine(isPublicationDigest);
@@ -11,6 +12,11 @@ export const checkpoint = {
 	checkpointId: z.string().refine(isCheckpointId),
 	expectedDigest: digest
 };
+
+export function fail(status: number, code: PublicationErrorCode): never {
+	const body = { message: code, code };
+	error(status, body);
+}
 
 // Keep polling independent of upload/export capacity. The global minute budget
 // also bounds the number of rate records even with many different accounts.
@@ -31,15 +37,15 @@ export function rulesHandler(
 	let total = 0;
 	let concurrent = 0;
 	return async (event) => {
-		if (env.RULES_ENABLED !== '1') error(404, 'Not found');
+		if (env.RULES_ENABLED !== '1') fail(404, 'unavailable');
 		const userId = event.locals.user?.id;
-		if (!userId) error(401, 'Not authenticated');
+		if (!userId) fail(401, 'forbidden');
 		const headers = event.request.headers;
 		const origin = headers.get('origin');
 		if ((operation !== 'status' || origin !== null) && origin !== event.url.origin)
-			error(403, 'Invalid origin');
-		if (headers.get('sec-fetch-site') === 'cross-site') error(403, 'Invalid origin');
-		if (headers.has('content-encoding')) error(415, 'Unsupported encoding');
+			fail(403, 'forbidden');
+		if (headers.get('sec-fetch-site') === 'cross-site') fail(403, 'forbidden');
+		if (headers.has('content-encoding')) fail(415, 'invalid_request');
 
 		const now = Date.now();
 		if (now >= reset) {
@@ -55,7 +61,7 @@ export function rulesHandler(
 			concurrent >= limit.concurrent ||
 			pending >= 2
 		)
-			error(429, 'busy');
+			fail(429, 'busy');
 		total++;
 		counts.set(userId, count + 1);
 		concurrent++;
@@ -66,7 +72,7 @@ export function rulesHandler(
 			if (isHttpError(cause)) throw cause;
 			// A database exception can contain serialized private job parameters.
 			logWarn('rules request unavailable', { operation });
-			error(503, 'unavailable');
+			fail(503, 'unavailable');
 		} finally {
 			concurrent--;
 			const remaining = active.get(userId)! - 1;
@@ -80,7 +86,7 @@ export function decode<T>(bytes: Uint8Array, schema: z.ZodType<T>, status: 400 |
 	try {
 		return schema.parse(parseJson(bytes, bytes.length));
 	} catch {
-		error(status, status === 400 ? 'Invalid request' : 'unavailable');
+		fail(status, status === 400 ? 'invalid_request' : 'unavailable');
 	}
 }
 
@@ -91,13 +97,13 @@ type ReadUntil = (delimiter: string | null, max: number, allowEOF?: boolean) => 
 export async function readWire<T>(
 	source: Request | Response,
 	limit: number,
-	consume: (until: ReadUntil) => Promise<T>
+	consume: (until: ReadUntil) => Promise<T>,
+	deadline = AbortSignal.timeout(30_000)
 ) {
 	const length = source.headers.get('content-length');
-	if (length !== null && Number(length) > limit) error(413, 'Payload too large');
-	if (!source.body) error(400, 'Missing body');
+	if (length !== null && Number(length) > limit) fail(413, 'limit');
+	if (!source.body) fail(400, 'invalid_request');
 	const reader = source.body.getReader();
-	const deadline = AbortSignal.timeout(30_000);
 	const cancel = () => void reader.cancel().catch(() => {});
 	deadline.addEventListener('abort', cancel, { once: true });
 	let bytes = Buffer.alloc(Math.min(limit, 16 * 1024));
@@ -108,26 +114,26 @@ export async function readWire<T>(
 		for (;;) {
 			const end = delimiter ? bytes.subarray(0, size).indexOf(delimiter, scan) : -1;
 			if (end >= 0 && delimiter) {
-				if (end - start > max) error(413, 'Payload too large');
+				if (end - start > max) fail(413, 'limit');
 				const value = bytes.subarray(start, end);
 				start = end + delimiter.length;
 				return value;
 			}
 			// A partial delimiter at the end might still belong to the next part.
 			scan = delimiter ? Math.max(start, size - delimiter.length + 1) : size;
-			if (scan - start > max) error(413, 'Payload too large');
+			if (scan - start > max) fail(413, 'limit');
 			const chunk = await reader.read();
-			if (deadline.aborted) error(408, 'Request timed out');
+			if (deadline.aborted) fail(408, 'timeout');
 			if (chunk.done) {
-				if (size - start > max) error(413, 'Payload too large');
+				if (size - start > max) fail(413, 'limit');
 				if ((delimiter && !allowEOF) || (length !== null && size !== Number(length)))
-					error(400, 'Incomplete request');
+					fail(400, 'invalid_request');
 				const value = bytes.subarray(start, size);
 				start = size;
 				return value;
 			}
 			const next = size + chunk.value.byteLength;
-			if (next > limit) error(413, 'Payload too large');
+			if (next > limit) fail(413, 'limit');
 			if (next > bytes.length) {
 				const larger = Buffer.alloc(Math.min(limit, Math.max(next, bytes.length * 2)));
 				bytes.copy(larger, 0, 0, size);

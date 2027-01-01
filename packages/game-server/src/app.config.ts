@@ -1,7 +1,7 @@
 import config from '@colyseus/tools';
 import { playground } from '@colyseus/playground';
 import { LobbyRoom, matchMaker, ServerError } from 'colyseus';
-import { activeMatches } from '@svg-table/db/rules';
+import { activeMatches, expireMatches } from '@svg-table/db/rules';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -32,7 +32,12 @@ async function restoreMatches() {
 		for (const { roomId, ...options } of pending) {
 			if (matchMaker.getLocalRoomById(roomId)) continue;
 			try {
-				await matchMaker.handleCreateRoom('private_room', options, undefined, roomId);
+				await matchMaker.handleCreateRoom(
+					'private_room',
+					{ ...options, recover: true },
+					undefined,
+					roomId
+				);
 			} catch (error) {
 				if (error instanceof ServerError && error.code === 410) continue;
 				failed.push({ roomId, ...options });
@@ -42,6 +47,19 @@ async function restoreMatches() {
 		pending = failed;
 	}
 	console.error('Rules recovery incomplete', { failed: pending?.length });
+}
+
+async function sweepMatches() {
+	try {
+		for (const { roomId, fence } of await expireMatches()) {
+			const room = matchMaker.getLocalRoomById(roomId);
+			if (room instanceof PrivateCommandRoom) room.expire(fence);
+		}
+	} catch {
+		console.error('Rules match cleanup unavailable');
+	} finally {
+		setTimeout(sweepMatches, 60_000).unref();
+	}
 }
 
 export default config({
@@ -105,6 +123,9 @@ export default config({
 	},
 
 	beforeListen: () => {
-		if (process.env.RULES_ENABLED === '1') void restoreMatches();
+		if (process.env.RULES_ENABLED === '1') {
+			void sweepMatches();
+			void restoreMatches();
+		}
 	}
 });

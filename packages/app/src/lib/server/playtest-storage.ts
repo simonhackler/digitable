@@ -359,7 +359,7 @@ export async function savePlaytestProject(input: {
 
 export async function loadPlaytestMetadata(playtestId: string): Promise<PlaytestMetadata | null> {
 	if (process.env.RULES_ENABLED === '1') {
-		const { rulesMetadata } = await import('./rules-store');
+		const { rulesMetadata } = await import('./rules/submissions');
 		const metadata = await rulesMetadata(normalizePlaytestId(playtestId));
 		if (metadata) return metadata;
 	}

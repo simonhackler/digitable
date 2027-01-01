@@ -2,7 +2,12 @@ import { resolve } from '$app/paths';
 import type { ProjectSession, ProjectSnapshot, PublicationCapture } from '$lib/collaboration';
 import { del, get, set } from 'idb-keyval';
 import type { Artwork } from './render-publication';
-import type { ArtworkSlot } from './rules-publication';
+import {
+	messages,
+	slotKey,
+	type ArtworkSlot,
+	type PublicationErrorCode
+} from './publication-contract';
 import { registerPlaytestFeedbackImport } from './feedback';
 
 type Pin = Omit<PublicationCapture, 'snapshot'>;
@@ -18,7 +23,7 @@ type Draft = {
 type Status = {
 	state: 'queued' | 'building' | 'checking' | 'failed' | 'ready';
 	stage?: string;
-	code?: string;
+	code?: PublicationErrorCode;
 	playtestId?: string;
 	entries?: (ArtworkSlot & { digest: string })[];
 };
@@ -32,25 +37,15 @@ export type Progress =
 	| 'Ready';
 
 const errors = new Map([
-	['sync_pending', 'The checkpoint is still syncing. Retry this revision when connected.'],
-	['invalid_artwork', 'Check the card faces and table background.'],
-	['invalid_source', 'Check game.ts, the table setup and card fields in this checkpoint.'],
+	...Object.entries(messages),
 	['build', 'Could not build game.ts. Check the rules and setup references in Code Flow.'],
 	['image', 'Could not process the uploaded artwork. Check the card faces and background.'],
-	['preflight', 'Game setup failed. Test the rules locally at each supported player count.'],
-	['forbidden', 'Check that you still have publishing access to the project.'],
-	['timeout', 'Publishing timed out. Check the size of the artwork and the rules setup.'],
-	[
-		'limit',
-		'Publishing exceeded a resource limit. Check the size of the artwork and the rules setup.'
-	],
-	['unavailable', 'Rules publishing is temporarily unavailable.'],
-	['busy', 'The publishing service is busy. Please retry shortly.']
+	['preflight', 'Game setup failed. Test the rules locally at each supported player count.']
 ]);
 
 class PublicationError extends Error {
 	constructor(
-		readonly code: string,
+		readonly code: PublicationErrorCode,
 		fallback: string
 	) {
 		super(errors.get(code) ?? fallback);
@@ -66,18 +61,9 @@ async function request<T>(url: string, init: RequestInit): Promise<T> {
 	});
 	if (!response.ok) {
 		const failure = await response.json().catch(() => null);
-		const code = failure?.code ?? failure?.message;
+		const code: PublicationErrorCode | undefined = failure?.code;
 		if (response.status === 401) throw new Error('Sign in before publishing rules.');
-		if (response.status === 403 && code === 'Artwork unavailable for this project.')
-			throw new PublicationError(
-				'reuse_expired',
-				'Artwork reuse expired. Create a new playtest to refresh the images.'
-			);
-		if (response.status === 403)
-			throw new Error('Enable cloud sync in Share project and check your publishing access.');
-		if (response.status === 413) throw new Error('The publication exceeds the upload limit.');
-		if (response.status === 429) throw new Error('Too many requests. Please retry shortly.');
-		throw new PublicationError(code, `Could not publish this checkpoint (${response.status}).`);
+		throw new PublicationError(code ?? 'invalid_request', messages.invalid_request);
 	}
 	return response.json();
 }
@@ -87,10 +73,6 @@ export function artworkForm(pin: Pin, artwork: Artwork) {
 	form.append('manifest', JSON.stringify({ ...pin, entries: artwork.entries }));
 	for (const [part, blob] of artwork.parts) form.append(part, blob, `${part}.webp`);
 	return form;
-}
-
-function slotKey({ cardId, side }: ArtworkSlot) {
-	return JSON.stringify([cardId, side]);
 }
 
 // Keep retries bound to the same snapshot, upload and idempotency key. Only
@@ -111,6 +93,13 @@ export function rulesPublisher(session: ProjectSession, userId: string) {
 		needsPassword: job.protected && !password && !job.submissionId
 	});
 
+	async function discard() {
+		password = undefined;
+		snapshot = undefined;
+		draft = undefined;
+		await del(pending);
+	}
+
 	async function submit(job: Draft, update: (stage: Progress) => void) {
 		if (!job.artwork) {
 			update('Preparing artwork');
@@ -127,7 +116,10 @@ export function rulesPublisher(session: ProjectSession, userId: string) {
 				body: artworkForm(job.pin, job.artwork),
 				signal
 			}).catch(async (error) => {
-				if (error instanceof PublicationError && error.code === 'reuse_expired') await del(cache);
+				if (error instanceof PublicationError && error.code === 'reuse_expired') {
+					await del(cache);
+					await discard();
+				}
 				throw error;
 			});
 			job.artworkId = staged.artworkId;
@@ -150,13 +142,10 @@ export function rulesPublisher(session: ProjectSession, userId: string) {
 				await set(pending, job);
 				return;
 			} catch (error) {
-				if (
-					error instanceof PublicationError &&
-					['Artwork expired.', 'Artwork missing or expired.'].includes(error.code)
-				) {
+				if (error instanceof PublicationError && error.code === 'artwork_expired') {
 					job.artworkId = undefined;
 					await set(pending, job);
-					throw new Error('The upload expired. Retry to re-upload this revision.');
+					throw error;
 				}
 				if (!(error instanceof PublicationError) || error.code !== 'sync_pending' || attempt >= 4)
 					throw error;
@@ -172,26 +161,15 @@ export function rulesPublisher(session: ProjectSession, userId: string) {
 		},
 		current: () => draft && progress(draft),
 		stop: () => controller.abort(),
-		async discard() {
-			password = undefined;
-			snapshot = undefined;
-			draft = undefined;
-			await del(pending);
-		},
+		discard,
 		async run(update: (stage: Progress) => void, name?: string, secret?: string) {
 			if (!draft || secret) password = secret || undefined;
 			if (!draft) {
 				if (!name) throw new Error('Start a new playtest.');
 				update('Syncing');
-				const captured = await session.capturePublication();
-				const { projectId, checkpointId, expectedDigest } = captured;
-				snapshot = captured.snapshot;
-				draft = {
-					pin: { projectId, checkpointId, expectedDigest },
-					name,
-					protected: !!password,
-					key: crypto.randomUUID()
-				};
+				const { snapshot: captured, ...pin } = await session.capturePublication();
+				snapshot = captured;
+				draft = { pin, name, protected: !!password, key: crypto.randomUUID() };
 			}
 			const job = draft;
 			if (progress(job).needsPassword) throw new Error('Re-enter the playtest password to retry.');
@@ -203,9 +181,10 @@ export function rulesPublisher(session: ProjectSession, userId: string) {
 			for (;;) {
 				const status = await request<Status>(url, { signal });
 				if (status.state === 'failed') {
+					if (status.code === 'reuse_expired') await del(cache);
 					await this.discard();
 					throw new PublicationError(
-						status.code ?? '',
+						status.code ?? 'invalid',
 						errors.get(status.stage ?? '') ?? 'The publication failed. Check the rules and artwork.'
 					);
 				}
@@ -232,15 +211,11 @@ export function rulesPublisher(session: ProjectSession, userId: string) {
 					update('Ready');
 					return;
 				}
-				if (status.state !== 'queued' && status.state !== 'building' && status.state !== 'checking')
-					throw new Error('Could not read the publication status.');
-				update(
-					status.state === 'queued'
-						? 'Queued'
-						: status.state === 'building'
-							? 'Building'
-							: 'Checking'
-				);
+				const stage = ({ queued: 'Queued', building: 'Building', checking: 'Checking' } as const)[
+					status.state
+				];
+				if (!stage) throw new Error('Could not read the publication status.');
+				update(stage);
 				await new Promise((resolve) => setTimeout(resolve, 1500));
 			}
 		}

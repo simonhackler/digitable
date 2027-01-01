@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createConnection, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { check, frameBytes, measureJson, parseJson } from './json';
-import { decodeSources, id, integer, list, record, shape, text } from './schema';
+import { decodeSources, integer, shape, validateOperation } from './schema';
 
 const headerBytes = 4096;
 const artifactBytes = 4 * 1024 * 1024;
@@ -55,26 +55,9 @@ function request(
 		check(typeof bundleDigest === 'string' && digest.test(bundleDigest));
 		check(typeof runnerDigest === 'string' && digest.test(runnerDigest));
 		check(createHash('sha256').update(attachment).digest('hex') === bundleDigest);
-		if (op === 'initialize' || op === 'preflight') {
-			shape(input, ['table', 'numPlayers', 'seed']);
-			record(input.table);
-			integer(input.numPlayers, 1, 20);
-			if (typeof input.seed !== 'number') text(input.seed);
-		} else {
-			check(op === 'move' || op === 'restore');
-			shape(input, op === 'move' ? ['checkpoint', 'submission'] : ['checkpoint']);
-			record(input.checkpoint);
-			if (op === 'move') {
-				const { submission } = input;
-				shape(submission, ['revision', 'seat', 'action']);
-				integer(submission.revision);
-				id(submission.seat);
-				shape(submission.action, ['move', 'args']);
-				id(submission.action.move);
-				list(submission.action.args, 1);
-			}
-		}
-		measureJson({ v: 1, op: op === 'preflight' ? 'initialize' : op, input });
+		const operation = op === 'preflight' ? 'initialize' : op;
+		validateOperation(operation, input);
+		measureJson({ v: 1, op: operation, input });
 	}
 	const header = Buffer.from(
 		JSON.stringify({

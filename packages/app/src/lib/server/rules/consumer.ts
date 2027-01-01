@@ -12,33 +12,26 @@ import {
 	rulesObjects,
 	rulesPublications,
 	rulesSubmissions as jobs,
-	type Raster,
-	type RulesManifest,
-	type StagedSlot
+	type RulesManifest
 } from '@svg-table/db/schema';
 import type { RulesSetup } from '@svg-table/table/rules';
-import { logWarn } from './otel-log';
-import { preflight } from './rules-build';
-import {
-	assertPublisher,
-	bindArtwork,
-	collectArtifacts,
-	objectKey,
-	readObject,
-	reusable,
-	writeObject,
-	type ArchivedInput,
-	type Input
-} from './rules-store';
+import { logWarn } from '../otel-log';
+import { parseJson, validateExecution } from '@digitable/rules-protocol';
+import { assertPublisher, active as pending, type Transaction } from './access';
+import { collectArtifacts, objectKey, readObject } from './artifacts';
+import { artworkFor, normalize, reusable } from './artwork';
+import type { PublicationArchive } from './submissions';
+import type { PublicationErrorCode } from '$lib/playtests/publication-contract';
 
 const attempts = 3;
 const running = inArray(jobs.state, ['building', 'checking']);
-const pending = inArray(jobs.state, ['queued', 'building', 'checking']);
+
 const now = sql`clock_timestamp()`;
 const expired = lte(jobs.createdAt, sql`clock_timestamp() - interval '30 minutes'`);
 const released = { lease: null, artworkId: null, passwordHash: null };
-type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 type Claim = typeof jobs.$inferSelect & { lease: string };
+type NormalizedArtwork = Pick<RulesSetup, 'art'> & Pick<RulesManifest, 'images' | 'background'>;
 const owns = (row: Claim) =>
 	and(
 		eq(jobs.id, row.id),
@@ -87,59 +80,33 @@ async function claim() {
 	});
 }
 
-async function normalize(input: Input, slots: StagedSlot[], signal: AbortSignal) {
-	const bound = bindArtwork(input, slots);
-	const normalized = new Map<string, string>();
-	const images: Record<string, Raster> = {};
-	const art: RulesSetup['art'] = Object.create(null);
-	let total = 0;
-	let background: string | null = null;
-	for (const slot of bound) {
-		signal.throwIfAborted();
-		const { image, width, height, side, cardId } = slot;
-		if (!normalized.has(image)) {
-			const bytes = await readObject(slot.reuse ? 'art' : 'stage', slot.digest, signal);
-			if (bytes.byteLength !== slot.size) throw new JobError('invalid');
-			const raster = slot.reuse ? bytes : await job('image', { width, height }, bytes, { signal });
-			const digest = sha256(raster);
-			if (!images[digest]) {
-				total += raster.byteLength;
-				if (total > 8 * 1024 ** 2) throw new JobError('limit');
-				if (!slot.reuse) await writeObject('art', raster, signal);
-				images[digest] = { width, height, size: raster.byteLength };
-			}
-			if (images[digest].width !== width || images[digest].height !== height)
-				throw new JobError('invalid');
-			normalized.set(image, digest);
-		}
-		const digest = normalized.get(image)!;
-		if (side === 'background') {
-			background = digest;
-			continue;
-		}
-		if (!cardId || !slot.cardWidth || !slot.cardHeight) throw new JobError('invalid');
-		const card = (art[cardId] ??= {
-			width: slot.cardWidth,
-			height: slot.cardHeight,
-			front: '',
-			back: ''
-		});
-		card[side] = digest;
-	}
-	for (const card of Object.values(art)) {
-		if (!card.front || !card.back) throw new JobError('invalid');
-	}
-	return { art, images, background };
-}
-
 async function preparePublication(
 	row: Claim,
-	{ input, pin, projectName }: Omit<ArchivedInput, 'files'>,
-	{ art, images, background }: Awaited<ReturnType<typeof normalize>>,
+	{ input, pin, projectName }: PublicationArchive,
+	{ art, images, background }: NormalizedArtwork,
 	bundle: Uint8Array,
 	signal: AbortSignal
 ) {
-	const { setup, bundleDigest, runnerDigest } = await preflight(input, art, bundle, signal);
+	const runnerDigest = process.env.RULES_RUNNER_DIGEST;
+	if (process.env.RULES_ENABLED !== '1' || !runnerDigest) throw new Error('Rules unavailable');
+	const bundleDigest = sha256(bundle);
+	const setup: RulesSetup = { gameId: '', table: input.table, art };
+	for (let numPlayers = input.minPlayers; numPlayers <= input.maxPlayers; numPlayers++) {
+		const seed = randomUUID();
+		const result = await job('preflight', { table: input.table, numPlayers, seed }, bundle, {
+			signal,
+			runnerDigest,
+			bundleDigest
+		});
+		const execution = validateExecution(parseJson(result), {
+			op: 'initialize',
+			game: setup.gameId,
+			numPlayers,
+			setup,
+			seed
+		});
+		setup.gameId = execution.checkpoint.game;
+	}
 	const { id, projectId, checkpointId, expectedDigest, archiveDigest } = row;
 	const layout = input.layout;
 	const manifest: RulesManifest = {
@@ -175,24 +142,24 @@ async function preparePublication(
 		layout
 	};
 	verifyManifest(publication);
-	const keys = [
-		objectKey('archive', archiveDigest),
-		...Object.keys(images).map((digest) => objectKey('art', digest))
-	];
-	return { publication, keys, bundle };
+	return publication;
 }
 
 async function persistPublication(
 	tx: Transaction,
-	{ publication, keys, bundle }: Awaited<ReturnType<typeof preparePublication>>
+	publication: typeof rulesPublications.$inferInsert,
+	bundle: Uint8Array
 ) {
+	const { images, archiveDigest, bundleDigest } = publication.manifest;
+	const keys = [
+		objectKey('archive', archiveDigest),
+		...Object.keys(images).map((digest) => objectKey('art', digest))
+	];
 	const retained = await tx
 		.update(rulesObjects)
 		.set({ expiresAt: null })
-		.where(inArray(rulesObjects.key, keys))
-		.returning({ key: rulesObjects.key });
-	if (retained.length !== keys.length) throw new Error('Artifact reservation lost');
-	const { bundleDigest } = publication;
+		.where(inArray(rulesObjects.key, keys));
+	if (retained.rowCount !== keys.length) throw new Error('Artifact reservation lost');
 	await tx
 		.insert(rulesBundles)
 		.values({ digest: bundleDigest, bytes: Buffer.from(bundle) })
@@ -206,57 +173,50 @@ async function persistPublication(
 	await tx.insert(rulesPublications).values(publication);
 }
 
+function failureCode(cause: unknown, stage: string): PublicationErrorCode {
+	if (cause instanceof JobError) return cause.code;
+	if (isHttpError(cause, 403)) {
+		if ('code' in cause.body && cause.body.code === 'reuse_expired') return 'reuse_expired';
+		return 'forbidden';
+	}
+	return stage === 'build' || stage === 'preflight' ? 'invalid' : 'unavailable';
+}
+
 async function publish(row: Claim) {
 	const signal = AbortSignal.timeout(270_000);
 	let stage = 'archive';
-	async function progress(state: 'building' | 'checking') {
-		stage = state === 'building' ? 'build' : 'preflight';
-		const [current] = await db
-			.update(jobs)
-			.set({ state })
-			.where(owns(row))
-			.returning({ id: jobs.id });
-		if (!current) throw new Error('Lease expired');
+	async function progress(
+		state: 'building' | 'checking' | 'ready',
+		tx: Transaction | typeof db = db
+	) {
+		const values = state === 'ready' ? { state, ...released } : { state };
+		const result = await tx.update(jobs).set(values).where(owns(row));
+		if (!result.rowCount) throw new Error('Lease expired');
 	}
 	try {
-		const { id, ownerId, projectId, checkpointId, expectedDigest, archiveDigest, passwordHash } =
-			row;
+		const { id, ownerId, projectId, archiveDigest, passwordHash } = row;
 		await assertPublisher(ownerId, projectId);
-		const [art] = await db
-			.select()
-			.from(rulesArtwork)
-			.where(
-				and(
-					eq(rulesArtwork.id, row.artworkId!),
-					eq(rulesArtwork.ownerId, ownerId),
-					eq(rulesArtwork.projectId, projectId),
-					eq(rulesArtwork.checkpointId, checkpointId),
-					eq(rulesArtwork.expectedDigest, expectedDigest)
-				)
-			);
+		const [art] = await db.select().from(rulesArtwork).where(artworkFor(ownerId, row));
 		if (!art) throw new JobError('invalid');
 		const bytes = await readObject('archive', archiveDigest, signal);
-		const { input, pin, projectName } = JSON.parse(bytes.toString('utf8')) as ArchivedInput;
+		const archive = JSON.parse(bytes.toString('utf8')) as PublicationArchive;
+		const { input } = archive;
 		const reused = [...new Set(art.slots.filter((slot) => slot.reuse).map((slot) => slot.digest))];
 		stage = 'image';
 		await reusable(projectId, reused);
 		const artwork = await normalize(input, art.slots, signal);
+		stage = 'build';
 		await progress('building');
 		const bundle = await buildJob(input.source, input.bindings, signal);
+		stage = 'preflight';
 		await progress('checking');
-		const prepared = await preparePublication(
-			row,
-			{ input, pin, projectName },
-			artwork,
-			bundle,
-			signal
-		);
+		const prepared = await preparePublication(row, archive, artwork, bundle, signal);
 		stage = 'publication';
 		await db.transaction(async (tx) => {
 			await assertPublisher(ownerId, projectId, tx);
 			await reusable(projectId, reused, tx);
 			signal.throwIfAborted();
-			await persistPublication(tx, prepared);
+			await persistPublication(tx, prepared, bundle);
 			const [room] = await tx
 				.insert(privateRooms)
 				.values({
@@ -272,23 +232,10 @@ async function publish(row: Claim) {
 			// This is the commit fence. Use the database wall clock after every
 			// blocking write; rollback also removes the invitation and membership.
 			signal.throwIfAborted();
-			const [ready] = await tx
-				.update(jobs)
-				.set({ state: 'ready', ...released })
-				.where(owns(row))
-				.returning({ id: jobs.id });
-			if (!ready) throw new Error('Lease expired');
+			await progress('ready', tx);
 		});
 	} catch (cause) {
-		const code = signal.aborted
-			? 'timeout'
-			: cause instanceof JobError
-				? cause.code
-				: isHttpError(cause, 403)
-					? 'forbidden'
-					: stage === 'build' || stage === 'preflight'
-						? 'invalid'
-						: 'unavailable';
+		const code = signal.aborted ? 'timeout' : failureCode(cause, stage);
 		const retry = row.attempts < attempts && (code === 'busy' || code === 'unavailable');
 		await db
 			.update(jobs)

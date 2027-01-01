@@ -7,15 +7,17 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { matchMaker } from 'colyseus';
 import { join } from 'node:path';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { db } from '@svg-table/db/client';
 import {
 	privateRooms,
 	rulesBundles,
+	rulesMatches,
 	rulesPublications,
 	type RulesManifest
 } from '@svg-table/db/schema';
 import {
+	activeMatches,
 	claimMatch,
 	loadPublication,
 	manifestDigest,
@@ -68,7 +70,7 @@ async function restore(
 		await matchMaker.setup();
 		matchMaker.defineRoomType('private_room', PrivateCommandRoom);
 		await matchMaker.accept(true);
-		const options = { privateRoomId, playtestId, roomName: 'Test' };
+		const options = { privateRoomId, playtestId, roomName: 'Test', recover: true };
 		await matchMaker.handleCreateRoom('private_room', options, undefined, roomId);
 		const room = matchMaker.getLocalRoomById(roomId) as PrivateCommandRoom;
 		assert.equal(room.state.phase, 'playing');
@@ -163,10 +165,39 @@ async function recovery() {
 		await assert.rejects(
 			saveMatch(roomId, restored.fence, 1, { ...snapshot(2), roster: ['b', 'a'] })
 		);
+		const deadline = async () => {
+			const [row] = await db
+				.select({ expiresAt: rulesMatches.expiresAt })
+				.from(rulesMatches)
+				.where(eq(rulesMatches.roomId, roomId));
+			return row.expiresAt;
+		};
+		await db
+			.update(rulesMatches)
+			.set({ expiresAt: sql`now() + interval '1 minute'` })
+			.where(eq(rulesMatches.roomId, roomId));
 		await saveMatch(roomId, restored.fence, 1, snapshot(2));
+		const renewed = await deadline();
+		assert.ok(renewed.getTime() > Date.now() + 23 * 3600_000);
 		assert.equal((await claimMatch(id, id, randomUUID(), 'Another')).match, undefined);
 		const latest = await claim();
 		assert.deepEqual(latest.match, snapshot(2));
+		assert.deepEqual(await deadline(), renewed);
+		const expired = randomUUID();
+		const abandoned = await claimMatch(id, id, expired, 'Abandoned');
+		await saveMatch(expired, abandoned.fence, null, snapshot(0));
+		await db
+			.update(rulesMatches)
+			.set({ expiresAt: sql`now()` })
+			.where(eq(rulesMatches.roomId, expired));
+		assert.deepEqual(
+			(await activeMatches()).filter((row) => row.privateRoomId === id).map((row) => row.roomId),
+			[roomId]
+		);
+		assert.equal(await claimMatch(id, id, expired, 'Abandoned', null, true), undefined);
+		await assert.rejects(saveMatch(expired, abandoned.fence, 0, snapshot(1)));
+		assert.equal(await claimMatch(id, id, randomUUID(), 'Gone', null, true), undefined);
+		assert.deepEqual(await deadline(), renewed);
 		await db
 			.update(rulesPublications)
 			.set({ revokedAt: new Date() })

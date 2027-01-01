@@ -1,7 +1,7 @@
 import { error, json } from '@sveltejs/kit';
 import z from 'zod';
-import { rulesHandler } from '$lib/server/rules-request';
-import { status } from '$lib/server/rules-store';
+import { rulesHandler } from '$lib/server/rules/request';
+import { status } from '$lib/server/rules/submissions';
 
 export const GET = rulesHandler('status', async (userId, { params }) => {
 	const id = z.uuid().safeParse(params.submissionId);

@@ -83,7 +83,9 @@ test('only the owner can stage artwork and retry publication while the checkpoin
 	});
 	await expect(registered).toBeOK();
 	expect((await upload({ image0: image, manifest })).status()).toBe(400);
-	expect((await upload({ manifest: manifest.padEnd(256 * 1024 + 1) })).status()).toBe(413);
+	const oversized = await upload({ manifest: manifest.padEnd(256 * 1024 + 1) });
+	expect(oversized.status()).toBe(413);
+	expect(await oversized.json()).toMatchObject({ code: 'limit' });
 	expect(
 		(await upload({ manifest: manifest.replace('"back"', '"front"'), image0: image })).status()
 	).toBe(400);
@@ -96,6 +98,14 @@ test('only the owner can stage artwork and retry publication while the checkpoin
 	).toBe(413);
 	const staged = await upload({ manifest, image0: image });
 	await expect(staged).toBeOK();
+	const unavailable = await upload({
+		manifest: JSON.stringify({
+			...pin,
+			entries: [{ side: 'background', digest: pin.expectedDigest }]
+		})
+	});
+	expect(unavailable.status()).toBe(403);
+	expect(await unavailable.json()).toMatchObject({ code: 'reuse_expired' });
 	const receipt = await staged.json();
 	expect(receipt).toEqual({ artworkId: expect.any(String) });
 	const submission = {
@@ -106,6 +116,12 @@ test('only the owner can stage artwork and retry publication while the checkpoin
 	expect(pending.status()).toBe(409);
 	expect(await pending.json()).toEqual({ code: 'sync_pending' });
 	expect((await request.post(route, submission)).status()).toBe(409);
+	const expired = await request.post(route, {
+		...submission,
+		data: { ...pin, artworkId: randomUUID() }
+	});
+	expect(expired.status()).toBe(400);
+	expect(await expired.json()).toMatchObject({ code: 'artwork_expired' });
 
 	await signUp(page.request, 'Project editor');
 	const invitation = await request.post('/app/api/project-access', {

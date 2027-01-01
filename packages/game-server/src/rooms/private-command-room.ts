@@ -22,6 +22,7 @@ const PRIVATE_ROOM_RECONNECTION_SECONDS = 60;
 const MAX_PLAYERS = 20;
 
 type JoinOptions = {
+	recover?: boolean;
 	privateRoomId?: string;
 	playtestId?: string;
 	roomName?: string;
@@ -170,13 +171,16 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 				);
 			});
 			try {
-				const { fence, match, passwordHash } = await claimMatch(
+				const claim = await claimMatch(
 					this.privateRoomId,
 					game.id,
 					this.roomId,
 					roomName,
-					this.passwordHash
+					this.passwordHash,
+					options.recover
 				);
+				if (!claim) throw new ServerError(410, 'Match ended');
+				const { fence, match, passwordHash } = claim;
 				this.fence = fence;
 				this.passwordHash = passwordHash;
 				if (!match) this.autoDispose = true;
@@ -398,7 +402,14 @@ export class PrivateCommandRoom extends CommandRoom<PrivateRoomMetadata, Private
 		});
 	}
 
-	private stop(reason: 'save' | 'projection') {
+	expire(fence: string) {
+		// The sweep already deleted this exact owner. Never close a newer room.
+		if (this.fence !== fence || this.disposed) return;
+		this.fence = undefined;
+		this.stop('expired');
+	}
+
+	private stop(reason: 'save' | 'projection' | 'expired') {
 		if (this.disposed) return;
 		this.recoverable = reason === 'save';
 		this.queue?.close();

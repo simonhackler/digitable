@@ -1,6 +1,8 @@
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { signUp } from './helpers/auth';
 import { createPlaytestRoom, joinPlaytestRoom } from './helpers/playtest-room';
+import { randomUUID } from 'node:crypto';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { pixiState, waitForPixi } from './helpers/pixi';
 import { readOpfsText, seedPixiProject, writeOpfsText } from './helpers/opfs';
 
@@ -111,9 +113,9 @@ test('rules retry pins the original checkpoint, survives reload and reuses artwo
 	expect(original.entries.every((entry) => entry.part && !entry.digest)).toBe(true);
 	const retry = page.getByRole('button', { name: 'Retry this revision' });
 	await expect(retry).toBeVisible();
-	const source = await readOpfsText(page, '/crazy-eights/game.ts');
-	expect(source).toContain('i < 5');
-	await writeOpfsText(page, '/crazy-eights/game.ts', source.replace('i < 5', 'i < 7'));
+	const code = await readOpfsText(page, '/crazy-eights/game.ts');
+	expect(code).toContain('i < 5');
+	await writeOpfsText(page, '/crazy-eights/game.ts', code.replace('i < 5', 'i < 7'));
 	const repeated = page.waitForRequest(artwork);
 	const accepted = page.waitForResponse(
 		(response) => response.url().endsWith('/api/playtests/rules') && response.status() === 202,
@@ -175,6 +177,57 @@ test('rules retry pins the original checkpoint, survives reload and reuses artwo
 	await expect(ready).toBeOK();
 	expect(ready.headers()['cache-control']).toContain('no-store');
 	expect((await guest.request.get(status)).status()).toBe(404);
+	// A frequently reused background must not crowd a rarer face out of the lookup.
+	const { db } = await import('../packages/db/src/client');
+	const { rulesPublications, rulesMatches } = await import('../packages/db/src/schema');
+	const { manifestDigest, sha256 } = await import('../packages/db/src/rules');
+	const [source] = await db
+		.select()
+		.from(rulesPublications)
+		.where(eq(rulesPublications.id, submissionId));
+	const background = source.manifest.background!;
+	const rare = sha256(randomUUID());
+	const copies = Array.from({ length: 258 }, (_, i) => {
+		const id = randomUUID();
+		const image = source.manifest.images[background];
+		const digest = i === 257 ? rare : background;
+		const manifest = {
+			...source.manifest,
+			id,
+			images: { [digest]: image },
+			background: digest,
+			// Old editions built with an incompatible toolchain must be skipped.
+			builderDigest: i === 0 ? sha256('old builder') : source.manifest.builderDigest
+		};
+		return {
+			...source,
+			id,
+			manifest,
+			manifestDigest: manifestDigest(manifest),
+			pin: {},
+			setup: { ...source.setup, art: {}, table: { rootId: '', nodes: {} } }
+		};
+	});
+	await db.insert(rulesPublications).values(copies);
+	try {
+		const { projectId, checkpointId, expectedDigest } = body;
+		const entries = [
+			{ side: 'background', digest: background },
+			{ cardId: 'ha', side: 'front', digest: rare }
+		];
+		const upload = await page.request.post('/app/api/playtests/rules/artwork', {
+			headers: { origin: new URL(first).origin },
+			multipart: { manifest: JSON.stringify({ projectId, checkpointId, expectedDigest, entries }) }
+		});
+		await expect(upload).toBeOK();
+	} finally {
+		await db.delete(rulesPublications).where(
+			inArray(
+				rulesPublications.id,
+				copies.map((row) => row.id)
+			)
+		);
+	}
 	const next = await publish('Seven-card rules');
 	expect(next.checkpointId).not.toBe(original.checkpointId);
 	expect(next.entries).toHaveLength(original.entries.length);
@@ -195,5 +248,18 @@ test('rules retry pins the original checkpoint, survives reload and reuses artwo
 	await expect(guest.getByRole('button', { name: 'Draw a card' })).toBeEnabled();
 	await play(first, 'Original after edit', 5);
 	await play(second, 'New edition', 7);
-	await Promise.all([host.close(), guest.close()]);
+	const abandoned = new URL(host.url()).pathname.split('/').pop()!;
+	await guest.close();
+	const match = () =>
+		db
+			.select({ id: rulesMatches.roomId })
+			.from(rulesMatches)
+			.where(eq(rulesMatches.roomId, abandoned));
+	expect(await match()).toHaveLength(1);
+	await db.execute(
+		sql`update rules_match set expires_at = now() - interval '1 minute' where room_id = ${abandoned}`
+	);
+	await expect.poll(match, { timeout: 70_000 }).toHaveLength(0);
+	await expect(host.getByLabel('Move status')).toContainText('Connection lost');
+	await host.close();
 });

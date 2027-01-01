@@ -40,6 +40,28 @@ export function ids(value: unknown, max = 4096): asserts value is string[] {
 	check(new Set(value).size === value.length);
 }
 
+// Shared by the socket client and the isolated Deno entry point.
+export function validateOperation(op: unknown, input: unknown) {
+	if (op === 'initialize') {
+		shape(input, ['table', 'numPlayers', 'seed']);
+		record(input.table);
+		integer(input.numPlayers, 1, 20);
+		if (typeof input.seed !== 'number') text(input.seed);
+		return;
+	}
+	check(op === 'move' || op === 'restore');
+	shape(input, op === 'move' ? ['checkpoint', 'submission'] : ['checkpoint']);
+	record(input.checkpoint);
+	if (op === 'restore') return;
+	const { submission } = input;
+	shape(submission, ['revision', 'seat', 'action']);
+	integer(submission.revision);
+	id(submission.seat);
+	shape(submission.action, ['move', 'args']);
+	id(submission.action.move);
+	list(submission.action.args, 1);
+}
+
 export function decodeSources(input: unknown, data: Uint8Array) {
 	shape(input, ['gameBytes', 'setupBytes']);
 	const { gameBytes, setupBytes } = input;

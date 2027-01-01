@@ -104,7 +104,10 @@ before enabling publication. Missing or failing checks block rollout.
 The [browser tests](../../e2e/rules-publication.md) run in the normal devenv
 stack with Garage and the `#rules-dev` broker VM.
 
-Apply migration `0007_rules_publications` before enabling hosted rules.
+Apply migrations through `0008_expire_rules_matches` before enabling hosted rules.
+Matches expire 24 hours after creation or the last committed start or move.
+Reconnecting and restarting the server do not extend that deadline. The game
+server skips expired matches during recovery and sweeps them every minute.
 Legacy invitations with `private_room.rules` still set remain unavailable
 until migrated separately.
 

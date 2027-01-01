@@ -1,0 +1,2 @@
+ALTER TABLE "rules_match" ADD COLUMN "expires_at" timestamp with time zone DEFAULT now() + interval '24 hours' NOT NULL;--> statement-breakpoint
+CREATE INDEX "rules_match_expiry" ON "rules_match" USING btree ("expires_at");

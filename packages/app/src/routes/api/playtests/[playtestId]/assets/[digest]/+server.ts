@@ -5,7 +5,7 @@ import { manifestFields, verifyManifest } from '@svg-table/db/rules';
 import { privateRoomMembers, privateRooms, rulesPublications } from '@svg-table/db/schema';
 import { isPublicationDigest } from '@digitable/project/identifiers';
 import { hasPlaytestAccess } from '$lib/server/playtest-access';
-import { readObject } from '$lib/server/rules-store';
+import { readObject } from '$lib/server/rules/artifacts';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ params, locals, cookies, request }) => {

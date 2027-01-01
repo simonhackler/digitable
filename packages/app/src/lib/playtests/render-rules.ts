@@ -1,28 +1,22 @@
-import type { Texture } from 'pixi.js';
 import { createCardRenderer } from '$lib/card-renderer';
 import { compileTable, setupReferences, tableReferencedDeckNames } from '@svg-table/table/setup';
 import { cardArtwork, tableLayout } from '@svg-table/table/rules';
 import type { ProjectSnapshot } from '$lib/collaboration';
-import { createCardLoader } from '$lib/play/pixi-card-loader';
-import { loadRequiredTableSnapshot, type LocalTable } from '$lib/play/table-surface';
-import { cardFields } from './card-fields';
-import { backgroundSize } from './rules-publication';
+import { svgElementToTable, type Table } from '../../routes/games/[gameName]/setup/table';
+import { loadSvgTemplate } from '../../routes/games/[gameName]/svg-helpers';
+import { snapshotTable } from '$lib/play/snapshot-deck';
+import { browserDeck, deckCards } from '$lib/play/browser-deck';
+import { backgroundSize, faceSize } from './rules-publication';
 
-function compactFace(texture: Texture) {
-	const source = texture.source.resource;
-	if (!(source instanceof HTMLCanvasElement)) throw new Error('Missing card canvas.');
-	const canvas = document.createElement('canvas');
-	canvas.width = 250;
-	canvas.height = Math.min(500, Math.round((250 * source.height) / source.width));
-	const ctx = canvas.getContext('2d')!;
-	ctx.imageSmoothingQuality = 'high';
-	ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-	return canvas;
+export function sizeFace(svg: SVGSVGElement) {
+	const { width, height, cardWidth, cardHeight } = faceSize(svg);
+	if (!svg.hasAttribute('viewBox')) svg.setAttribute('viewBox', `0 0 ${cardWidth} ${cardHeight}`);
+	svg.setAttribute('width', String(width));
+	svg.setAttribute('height', String(height));
+	return svg;
 }
 
-export function backgroundSvg({ customTableSvg, table }: LocalTable) {
-	if (!customTableSvg) return null;
-	const svg = new DOMParser().parseFromString(customTableSvg, 'image/svg+xml').documentElement;
+export function backgroundSvg(svg: Element, table: Table) {
 	if (!(svg instanceof SVGSVGElement)) throw new Error('Invalid table artwork.');
 	svg
 		.querySelectorAll('[data-digitable-kind="placement"], [data-deck-stack]')
@@ -41,54 +35,34 @@ export function backgroundSvg({ customTableSvg, table }: LocalTable) {
 	return svg;
 }
 
-async function renderBackground(projectName: string, snapshot: ProjectSnapshot, local: LocalTable) {
-	const svg = backgroundSvg(local);
-	if (!svg) return null;
-	const renderer = createCardRenderer(projectName, snapshot);
-	try {
-		return await renderer.render(svg);
-	} finally {
-		renderer.destroy();
-	}
-}
-
 export async function renderRules(projectName: string, snapshot: ProjectSnapshot) {
-	const loaded = loadRequiredTableSnapshot(snapshot);
-	if (loaded.error) throw new Error(loaded.error.message);
-	const { table } = loaded.data;
-	const background = await renderBackground(projectName, snapshot, loaded.data);
-	const loader = createCardLoader(projectName, snapshot);
+	const root = snapshotTable(snapshot, loadSvgTemplate);
+	const table = svgElementToTable(root);
+	const renderer = createCardRenderer(projectName, snapshot);
 	const images = new Map<string, HTMLCanvasElement>();
-	const ids = new Map<Texture, string>();
-	function asset(texture: Texture) {
-		const cached = ids.get(texture);
-		if (cached) return cached;
+	async function asset(svg: SVGSVGElement) {
+		const canvas = await renderer.render(sizeFace(svg), true);
 		const id = String(images.size);
-		images.set(id, compactFace(texture));
-		ids.set(texture, id);
+		images.set(id, canvas);
 		return id;
 	}
 	try {
+		images.set('background', await renderer.render(backgroundSvg(root, table)));
 		const decks = [];
 		for (const deckName of tableReferencedDeckNames(table)) {
-			const definitions = await loader.load(deckName);
-			const fields = cardFields(snapshot, deckName);
+			const definitions = deckCards(browserDeck(snapshot, deckName), asset);
 			const cards = await Promise.all(
-				definitions.map(async (card) => ({
-					id: card.id,
-					fields: fields.get(card.id),
-					width: card.width,
-					height: card.height,
-					front: asset(await card.front()),
-					back: asset(await card.back())
+				definitions.map(async ({ front, back, ...card }) => ({
+					...card,
+					front: await front(),
+					back: await back()
 				}))
 			);
 			decks.push({ deckName, cards });
 		}
-		if (background) images.set('background', background);
 		const setupData = compileTable(table, decks);
 		return {
-			layout: { ...tableLayout(table), images, background: background ? 'background' : null },
+			layout: { ...tableLayout(table), images, background: 'background' },
 			physical: { gameId: projectName, table: setupData, art: cardArtwork(decks) },
 			preview: {
 				generated: { table, setup: setupReferences(table) },
@@ -97,6 +71,6 @@ export async function renderRules(projectName: string, snapshot: ProjectSnapshot
 			}
 		};
 	} finally {
-		loader.destroy();
+		renderer.destroy();
 	}
 }
