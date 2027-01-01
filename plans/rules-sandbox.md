@@ -45,7 +45,7 @@ Trusted storage     ◄── immutable publication: bundle + setup + art + vers
 Game server         ── pinned bundle + one call ► isolated execution
                     ◄── untrusted JSON result ───┘
                     validate → prepare all seats → commit one revision
-Player              ◄── filtered Colyseus StateView + approved artwork
+Player              ◄── filtered Colyseus StateView + shared WebP catalog from app
                     ── { revision, id } ────────► authenticated room
 ```
 
@@ -154,7 +154,7 @@ decide whether the author chose the correct next state.
    `select` and `play` shapes. Resolve references against that seat's projected
    cards and targets. Ensure the checkpoint plus the largest offered action
    fits the next request. Never pass arbitrary arguments to the client. Limit
-   choices, strings, geometry and artwork expansion across all seats.
+   choices, strings and geometry across all seats.
 
 **Exit:** Round-trip real seeded executions. Fuzz framing and schema limits;
 include disconnected cycles, forged seat counts, oversized fan-out and a valid
@@ -172,7 +172,7 @@ and [presentation](../packages/game-server/src/sync/presentation.ts).
    then bind the call to the latest committed checkpoint and its revision.
    Serialize execution **through commit**; another seat submitting is never
    a reason to return `busy`.
-2. Validate the result and resource limits using the actual artwork. Recheck
+2. Validate the result and resource limits against the pinned setup. Recheck
    the revision, roster and session after execution. Prepare aliases, filtered
    choices and animation hints without creating a temporary Colyseus room.
 3. Conditionally persist the checkpoint, update the live table and its filtered
@@ -250,13 +250,13 @@ integration VM. Keep one process per call and the deadline. Divide the same
 two CPUs between two play slots (0.5 each), publication (0.75) and the
 broker (0.25).
 
-| Scope      | Hard ceilings                                                                                                                          |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Execution  | 256 MiB, 0.5 CPU, 64 tasks, no swap; 5 s initialize/restore, 1 s move including startup                                                |
-| Build      | 1 GiB, 0.75 CPU, 128 tasks, 30 s, 64 MiB scratch; 128 files, 2 MiB source, 4 MiB bundle                                                |
-| Image      | 256 MiB, 0.5 CPU, 64 tasks, 5 s; cap decoded pixels before allocation                                                                  |
-| Protocol   | 2 MiB per execution frame, 8 KiB stderr per job, depth 64, 100,000 JSON tokens                                                         |
-| Projection | 20 seats, 4,096 nodes, 256 offers per seat, 1,024 bytes per displayed string; artwork and choices: 8 MiB per seat, 32 MiB per revision |
+| Scope      | Hard ceilings                                                                           |
+| ---------- | --------------------------------------------------------------------------------------- |
+| Execution  | 256 MiB, 0.5 CPU, 64 tasks, no swap; 5 s initialize/restore, 1 s move including startup |
+| Build      | 1 GiB, 0.75 CPU, 128 tasks, 30 s, 64 MiB scratch; 128 files, 2 MiB source, 4 MiB bundle |
+| Image      | 256 MiB, 0.5 CPU, 64 tasks, 5 s; cap decoded pixels before allocation                   |
+| Protocol   | 2 MiB per execution frame, 8 KiB stderr per job, depth 64, 100,000 JSON tokens          |
+| Projection | 20 seats, 4,096 nodes, 256 offers per seat, 1,024 bytes per displayed string            |
 
 Measure the app, game server, Postgres, sync, Caddy and OS under peak load.
 Reserve that capacity plus headroom first. Set `MemoryHigh`, `MemoryMax`,
@@ -358,7 +358,7 @@ Follow the [checkpoint publication plan](rules-publication.md) and
   with bounded isolated decoding and a fixed encoder that accepts only the
   expected RGBA bytes. No templates, fonts or spreadsheet rows enter image
   jobs. Reject malformed, animated or oversized input. Only normalized assets
-  enter the art manifest. Keep source, bundles, private faces and raw uploads
+  enter the art manifest. Keep source, bundles, hidden card associations and raw uploads
   out of invitation downloads and public caches.
 - Write and verify immutable objects first. Atomically bind the ready manifest,
   invitation and player limits in storage; garbage-collect abandoned uploads.
@@ -367,7 +367,7 @@ Follow the [checkpoint publication plan](rules-publication.md) and
 
 **Exit:** Two revisions with identical game names resolve to different pinned
 bundles. A failed build, image conversion or storage write creates no usable
-invitation. An invited player cannot fetch source, the bundle or private art.
+invitation. An invited player cannot fetch source, the bundle or raw uploads.
 
 ### 7. Cut over multiplayer
 
@@ -393,7 +393,7 @@ Player UI consumes only fixed schema fields, plain text, opaque choices and
 host-approved raster art. No project HTML, SVG, CSS, script, navigation or
 asset URLs. Test malicious labels, layout and artwork in real browsers with
 network observation, including reconnect. Inspect raw patches for unintended
-faces, identifiers, private arguments and shuffled order.
+face associations, identifiers, private arguments and shuffled order.
 
 **Product gate:** Modify Crazy Eights, publish without registration or a
 server deployment, and play through an invitation in two browsers. Republish

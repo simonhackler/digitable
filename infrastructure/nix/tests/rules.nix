@@ -85,9 +85,8 @@ in
         # Load the production SSR module (including TypeScript) without an
         # authenticated session or starting an actual publication.
         server.succeed("test $(curl -s -o /dev/null -w '%{http_code}' -XPOST -H 'Content-Type: application/json' http://localhost/app/api/playtests/rules) = 401")
-        server.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://localhost/app/api/internal/rules/art/test) = 404")
+        server.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://localhost/app/api/playtests/test/assets/test) = 401")
         server.succeed("test $(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Encoding:gzip' -XPOST http://localhost/app/api/playtests/rules) = 415")
-        server.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/app/api/internal/rules/art/test) = 401")
         for user in ["app", "studio", "game-server", "sync-server", "db-migrate"]:
             server.succeed("runuser -u " + user + " -- psql -U app -d app -c 'select 1'")
         for user in ["rules-broker", "rules-publish0", "rules-play0", "rules-play1"]:

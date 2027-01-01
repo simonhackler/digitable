@@ -50,9 +50,6 @@ function addTracewayHeader(response: Response, traceId: string | null) {
 }
 
 export const handle: Handle = async ({ event, resolve }) => {
-	// Service credentials only. Never pass the internal bearer token through
-	// browser session middleware, tracing or request logs.
-	if (event.route.id === '/api/internal/rules/art/[digest]') return resolve(event);
 	const route = routeName(event);
 	const method = event.request.method;
 	const frontendTraceId = event.request.headers.get('traceway-trace-id');

@@ -20,8 +20,7 @@ const { WebSocketTransport } = requireFromColyseusCore(
 	'@colyseus/ws-transport'
 ) as typeof import('@colyseus/ws-transport');
 
-// Startup may race the app's private art endpoint. Retry only failed rooms,
-// with one restore in flight, without holding up freeform matchmaking.
+// Retry failed rooms one at a time without holding up freeform matchmaking.
 async function restoreMatches() {
 	await matchMaker.onReady;
 	let pending: Awaited<ReturnType<typeof activeMatches>> | undefined;

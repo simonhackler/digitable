@@ -33,21 +33,25 @@ function drawTableBounds(table: Table) {
 		.stroke({ color: 0x475569, width: 2, alpha: 0.65 });
 }
 
-export async function createTableLayer(input: { table: Table; customTableSvg: string | null }) {
+export async function createTableLayer(
+	input: { table: Table; customTableSvg: string | null },
+	background?: Promise<Texture>
+) {
 	const layer = new Container();
 	layer.eventMode = 'none';
 	layer.interactiveChildren = false;
 	layer.addChild(drawTableBounds(input.table));
 
-	if (input.customTableSvg) {
+	if (background || input.customTableSvg) {
 		try {
-			const texture = await svgStringToTexture(stripGeneratedPlacements(input.customTableSvg));
+			const texture = await (background ??
+				svgStringToTexture(stripGeneratedPlacements(input.customTableSvg!)));
 			const sprite = new Sprite(texture);
 			sprite.width = input.table.table.width;
 			sprite.height = input.table.table.height;
 			layer.addChild(sprite);
 		} catch (error) {
-			console.warn('Failed to render custom table SVG in play mode.', error);
+			console.warn('Failed to render table background.', error);
 		}
 	}
 

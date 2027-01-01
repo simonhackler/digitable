@@ -1,6 +1,7 @@
 import type { Texture } from 'pixi.js';
 import { createCardRenderer } from '$lib/card-renderer';
-import { tableReferencedDeckNames } from '$lib/play/table-play';
+import { compileTable, setupReferences, tableReferencedDeckNames } from '@svg-table/table/setup';
+import { cardArtwork, tableLayout } from '@svg-table/table/rules';
 import type { ProjectSnapshot } from '$lib/collaboration';
 import { createCardLoader } from '$lib/play/pixi-card-loader';
 import { loadRequiredTableSnapshot, type LocalTable } from '$lib/play/table-surface';
@@ -16,7 +17,7 @@ function compactFace(texture: Texture) {
 	const ctx = canvas.getContext('2d')!;
 	ctx.imageSmoothingQuality = 'high';
 	ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-	return canvas.toDataURL('image/webp', 0.8);
+	return canvas;
 }
 
 export function backgroundSvg({ customTableSvg, table }: LocalTable) {
@@ -45,19 +46,28 @@ async function renderBackground(projectName: string, snapshot: ProjectSnapshot, 
 	if (!svg) return null;
 	const renderer = createCardRenderer(projectName, snapshot);
 	try {
-		const canvas = await renderer.render(svg);
-		return canvas.toDataURL('image/webp', 0.9);
+		return await renderer.render(svg);
 	} finally {
 		renderer.destroy();
 	}
 }
 
-export async function renderRules(projectName: string, snapshot: ProjectSnapshot, gameId: string) {
+export async function renderRules(projectName: string, snapshot: ProjectSnapshot) {
 	const loaded = loadRequiredTableSnapshot(snapshot);
 	if (loaded.error) throw new Error(loaded.error.message);
 	const { table } = loaded.data;
 	const background = await renderBackground(projectName, snapshot, loaded.data);
 	const loader = createCardLoader(projectName, snapshot);
+	const images = new Map<string, HTMLCanvasElement>();
+	const ids = new Map<Texture, string>();
+	function asset(texture: Texture) {
+		const cached = ids.get(texture);
+		if (cached) return cached;
+		const id = String(images.size);
+		images.set(id, compactFace(texture));
+		ids.set(texture, id);
+		return id;
+	}
 	try {
 		const decks = [];
 		for (const deckName of tableReferencedDeckNames(table)) {
@@ -69,13 +79,23 @@ export async function renderRules(projectName: string, snapshot: ProjectSnapshot
 					fields: fields.get(card.id),
 					width: card.width,
 					height: card.height,
-					front: compactFace(await card.front()),
-					back: compactFace(await card.back())
+					front: asset(await card.front()),
+					back: asset(await card.back())
 				}))
 			);
 			decks.push({ deckName, cards });
 		}
-		return { rules: { gameId, table, decks, background } };
+		if (background) images.set('background', background);
+		const setupData = compileTable(table, decks);
+		return {
+			layout: { ...tableLayout(table), images, background: background ? 'background' : null },
+			physical: { gameId: projectName, table: setupData, art: cardArtwork(decks) },
+			preview: {
+				generated: { table, setup: setupReferences(table) },
+				setupData,
+				labels: new Map<string, string>()
+			}
+		};
 	} finally {
 		loader.destroy();
 	}
